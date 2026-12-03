@@ -11,6 +11,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as x509 from '@peculiar/x509';
 import {
   isBrowserCompatible,
   generateKeyPair,
@@ -20,6 +21,8 @@ import {
   sanitizeErrorMessage,
   getSecurityLevel,
   getGenerationTime,
+  DEFAULT_KEY_TYPE,
+  KEY_TYPE_OPTIONS,
 } from './csrGenerator';
 import type {
   KeyType,
@@ -66,6 +69,31 @@ describe('csrGenerator', () => {
         {
           name: 'RSASSA-PKCS1-v1_5',
           modulusLength: 2048,
+          publicExponent: new Uint8Array([1, 0, 1]),
+          hash: 'SHA-256',
+        },
+        true,
+        ['sign', 'verify'],
+      );
+      expect(keyPair).toEqual(mockKeyPair);
+    });
+
+    it('should generate RSA-3072 key pair', async () => {
+      const mockKeyPair = {
+        privateKey: { type: 'private' } as CryptoKey,
+        publicKey: { type: 'public' } as CryptoKey,
+      };
+
+      vi.spyOn(crypto.subtle, 'generateKey').mockResolvedValue(
+        mockKeyPair as CryptoKeyPair,
+      );
+
+      const keyPair = await generateKeyPair('RSA-3072');
+
+      expect(crypto.subtle.generateKey).toHaveBeenCalledWith(
+        {
+          name: 'RSASSA-PKCS1-v1_5',
+          modulusLength: 3072,
           publicExponent: new Uint8Array([1, 0, 1]),
           hash: 'SHA-256',
         },
@@ -287,6 +315,10 @@ describe('csrGenerator', () => {
       expect(getSecurityLevel('RSA-2048')).toBe('~112-bit security');
     });
 
+    it('should return correct security level for RSA-3072', () => {
+      expect(getSecurityLevel('RSA-3072')).toBe('~128-bit security');
+    });
+
     it('should return correct security level for RSA-4096', () => {
       expect(getSecurityLevel('RSA-4096')).toBe('~152-bit security');
     });
@@ -313,6 +345,10 @@ describe('csrGenerator', () => {
       expect(getGenerationTime('RSA-2048')).toBe('~1-2 seconds');
     });
 
+    it('should return correct generation time for RSA-3072', () => {
+      expect(getGenerationTime('RSA-3072')).toBe('~1-3 seconds');
+    });
+
     it('should return correct generation time for RSA-4096', () => {
       expect(getGenerationTime('RSA-4096')).toBe('~2-5 seconds');
     });
@@ -327,6 +363,61 @@ describe('csrGenerator', () => {
 
     it('should return "Unknown" for invalid key type', () => {
       expect(getGenerationTime('INVALID' as KeyType)).toBe('Unknown');
+    });
+  });
+
+  describe('key type options', () => {
+    it('defaults to ECDSA-P384', () => {
+      expect(DEFAULT_KEY_TYPE).toBe('ECDSA-P384');
+      expect(KEY_TYPE_OPTIONS[0]).toBe('ECDSA-P384');
+    });
+
+    it('offers RSA-3072 and keeps ECDSA-P256', () => {
+      expect([...KEY_TYPE_OPTIONS].sort()).toEqual(
+        ['ECDSA-P256', 'ECDSA-P384', 'RSA-2048', 'RSA-3072', 'RSA-4096'].sort(),
+      );
+    });
+  });
+
+  describe('generateCsr (real WebCrypto)', () => {
+    const subject: CsrSubjectFields = { commonName: 'example.com' };
+    const sans: CsrSanFields = {
+      dnsNames: ['www.example.com'],
+      ipAddresses: [],
+      emailAddresses: [],
+    };
+
+    beforeEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('generates an ECDSA P-384 CSR signed with SHA-384', async () => {
+      const result = await generateCsr('ECDSA-P384', subject, sans);
+      expect(result.algorithm).toBe('ECDSA');
+      expect(result.keySize).toBe(384);
+      const csr = new x509.Pkcs10CertificateRequest(result.csrPem);
+      expect(await csr.verify()).toBe(true);
+      expect(csr.publicKey.algorithm).toMatchObject({
+        name: 'ECDSA',
+        namedCurve: 'P-384',
+      });
+      expect(csr.signatureAlgorithm).toMatchObject({
+        name: 'ECDSA',
+        hash: { name: 'SHA-384' },
+      });
+    });
+
+    it('generates an RSA 3072 CSR', { timeout: 30000 }, async () => {
+      const result = await generateCsr('RSA-3072', subject, sans);
+      expect(result.algorithm).toBe('RSA');
+      expect(result.keySize).toBe(3072);
+      expect(result.keyType).toBe('RSA-3072');
+      const csr = new x509.Pkcs10CertificateRequest(result.csrPem);
+      expect(await csr.verify()).toBe(true);
+      expect(csr.publicKey.algorithm).toMatchObject({
+        name: 'RSASSA-PKCS1-v1_5',
+        modulusLength: 3072,
+      });
     });
   });
 
