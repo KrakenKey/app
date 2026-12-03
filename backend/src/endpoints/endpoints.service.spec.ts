@@ -650,14 +650,20 @@ describe('EndpointsService', () => {
         .mockResolvedValue(rows.map((r) => ({ ...r })));
     });
 
-    it('adds keyExchange, keyExchangePostQuantum and certKeyCurve to CSV', async () => {
+    it('appends keyExchange, keyExchangePostQuantum and certKeyCurve to CSV', async () => {
       const { data } = await service.exportResults('ep-uuid-1', userId, 'csv');
       const [header, first, second] = data
         .split('\n')
         .map((line) => line.split(','));
       const col = (name: string) => header.indexOf(name);
 
-      expect(col('keyExchange')).toBeGreaterThan(-1);
+      // New columns go last, so existing columns keep their positions
+      expect(header.slice(-3)).toEqual([
+        'keyExchange',
+        'keyExchangePostQuantum',
+        'certKeyCurve',
+      ]);
+      expect(col('certSans')).toBe(header.length - 4);
       expect(first[col('keyExchange')]).toBe('X25519MLKEM768');
       expect(first[col('keyExchangePostQuantum')]).toBe('true');
       expect(first[col('certKeyCurve')]).toBe('P-256');

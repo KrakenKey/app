@@ -488,8 +488,6 @@ export class EndpointsService {
         'tlsVersion',
         'cipherSuite',
         'ocspStapled',
-        'keyExchange',
-        'keyExchangePostQuantum',
         'certSubject',
         'certIssuer',
         'certNotBefore',
@@ -497,13 +495,17 @@ export class EndpointsService {
         'certDaysUntilExpiry',
         'certKeyType',
         'certKeySize',
-        'certKeyCurve',
         'certSignatureAlgorithm',
         'certFingerprint',
         'certChainDepth',
         'certChainComplete',
         'certTrusted',
         'certSans',
+        // Added in a later release: kept at the end so existing columns
+        // stay where CSV consumers expect them.
+        'keyExchange',
+        'keyExchangePostQuantum',
+        'certKeyCurve',
       ];
       const csvRows = [headers.join(',')];
       for (const r of results) {
@@ -518,8 +520,6 @@ export class EndpointsService {
           r.tlsVersion ?? '',
           r.cipherSuite ?? '',
           r.ocspStapled?.toString() ?? '',
-          r.keyExchange ?? '',
-          r.keyExchangePostQuantum?.toString() ?? '',
           this.csvEscape(r.certSubject),
           this.csvEscape(r.certIssuer),
           r.certNotBefore?.toISOString() ?? '',
@@ -527,13 +527,15 @@ export class EndpointsService {
           r.certDaysUntilExpiry?.toString() ?? '',
           r.certKeyType ?? '',
           r.certKeySize?.toString() ?? '',
-          r.certKeyCurve ?? '',
           r.certSignatureAlgorithm ?? '',
           r.certFingerprint ?? '',
           r.certChainDepth?.toString() ?? '',
           r.certChainComplete?.toString() ?? '',
           r.certTrusted?.toString() ?? '',
           this.csvEscape(r.certSans?.join('; ')),
+          r.keyExchange ?? '',
+          r.keyExchangePostQuantum?.toString() ?? '',
+          r.certKeyCurve ?? '',
         ];
         csvRows.push(row.join(','));
       }
