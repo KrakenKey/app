@@ -17,6 +17,7 @@ import { PLAN_LIMITS } from '../billing/constants/plan-limits';
 import { CreateEndpointDto } from './dto/create-endpoint.dto';
 import { UpdateEndpointDto } from './dto/update-endpoint.dto';
 import { planLabel, type SubscriptionPlan } from '@krakenkey/shared';
+import { withKeyExchangePostQuantum } from '../probes/key-exchange';
 
 @Injectable()
 export class EndpointsService {
@@ -435,7 +436,7 @@ export class EndpointsService {
       skip: (page - 1) * limit,
       take: limit,
     });
-    return { data, total };
+    return { data: data.map(withKeyExchangePostQuantum), total };
   }
 
   async getLatestResults(
@@ -452,11 +453,12 @@ export class EndpointsService {
       .orderBy('sub."probeId"')
       .addOrderBy('sub."scannedAt"', 'DESC');
 
-    return this.scanResultRepo
+    const results = await this.scanResultRepo
       .createQueryBuilder('r')
       .where('r.id IN (' + latestIds.getQuery() + ')')
       .setParameters({ endpointId })
       .getMany();
+    return results.map(withKeyExchangePostQuantum);
   }
 
   async exportResults(
@@ -465,10 +467,12 @@ export class EndpointsService {
     format: 'json' | 'csv' = 'json',
   ): Promise<{ data: string; contentType: string; filename: string }> {
     const endpoint = await this.findOne(endpointId, userId);
-    const results = await this.scanResultRepo.find({
-      where: { endpointId },
-      order: { scannedAt: 'DESC' },
-    });
+    const results = (
+      await this.scanResultRepo.find({
+        where: { endpointId },
+        order: { scannedAt: 'DESC' },
+      })
+    ).map(withKeyExchangePostQuantum);
 
     const filename = `${endpoint.host}_${endpoint.port}_scan_results`;
 
@@ -484,6 +488,8 @@ export class EndpointsService {
         'tlsVersion',
         'cipherSuite',
         'ocspStapled',
+        'keyExchange',
+        'keyExchangePostQuantum',
         'certSubject',
         'certIssuer',
         'certNotBefore',
@@ -491,6 +497,7 @@ export class EndpointsService {
         'certDaysUntilExpiry',
         'certKeyType',
         'certKeySize',
+        'certKeyCurve',
         'certSignatureAlgorithm',
         'certFingerprint',
         'certChainDepth',
@@ -511,6 +518,8 @@ export class EndpointsService {
           r.tlsVersion ?? '',
           r.cipherSuite ?? '',
           r.ocspStapled?.toString() ?? '',
+          r.keyExchange ?? '',
+          r.keyExchangePostQuantum?.toString() ?? '',
           this.csvEscape(r.certSubject),
           this.csvEscape(r.certIssuer),
           r.certNotBefore?.toISOString() ?? '',
@@ -518,6 +527,7 @@ export class EndpointsService {
           r.certDaysUntilExpiry?.toString() ?? '',
           r.certKeyType ?? '',
           r.certKeySize?.toString() ?? '',
+          r.certKeyCurve ?? '',
           r.certSignatureAlgorithm ?? '',
           r.certFingerprint ?? '',
           r.certChainDepth?.toString() ?? '',

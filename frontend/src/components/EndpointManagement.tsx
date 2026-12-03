@@ -35,6 +35,11 @@ import { formatRelative } from '../utils/connectors';
 import { Table, TableHeader, TableRow, TableHead, TableCell } from './ui/Table';
 import { PageHeader } from './ui/PageHeader';
 import { EmptyState } from './ui/EmptyState';
+import {
+  KeyExchangeCell,
+  LeafKeyCell,
+  LeafKeyNote,
+} from './endpoints/ScanCrypto';
 
 function ProbeSourceBadge({ result }: { result: ProbeScanResult }) {
   if (result.probeMode === 'hosted') {
@@ -158,6 +163,8 @@ function ScanResultsPanel({ endpointId }: { endpointId: string }) {
         </div>
       </div>
 
+      <LeafKeyNote results={results} />
+
       {/* Results table */}
       <Table>
         <TableHeader>
@@ -165,7 +172,9 @@ function ScanResultsPanel({ endpointId }: { endpointId: string }) {
           <TableHead>Source</TableHead>
           <TableHead>Region</TableHead>
           <TableHead>TLS</TableHead>
+          <TableHead>Key exchange</TableHead>
           <TableHead>Cert Subject</TableHead>
+          <TableHead>Key</TableHead>
           <TableHead>Expiry</TableHead>
           <TableHead>Trusted</TableHead>
           <TableHead>Latency</TableHead>
@@ -196,11 +205,17 @@ function ScanResultsPanel({ endpointId }: { endpointId: string }) {
                   <Badge variant="danger">Failed</Badge>
                 )}
               </TableCell>
+              <TableCell>
+                <KeyExchangeCell result={r} />
+              </TableCell>
               <TableCell
                 className="text-zinc-300 text-xs max-w-[180px] truncate"
                 title={r.certSubject ?? undefined}
               >
                 {r.certSubject || '-'}
+              </TableCell>
+              <TableCell>
+                <LeafKeyCell result={r} />
               </TableCell>
               <TableCell>
                 <CertExpiryBadge days={r.certDaysUntilExpiry} />

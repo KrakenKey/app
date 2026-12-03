@@ -90,6 +90,20 @@ export class ProbeScanResult {
   @Column({ nullable: true })
   ocspStapled?: boolean;
 
+  /**
+   * Negotiated key exchange group (`X25519MLKEM768`, `X25519`, `P-256`).
+   * Null for probes that don't report it, failed connections and TLS 1.2
+   * RSA key exchange.
+   */
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  keyExchange?: string | null;
+
+  /**
+   * Not stored: set by the API from `keyExchange` when results are read
+   * (see withKeyExchangePostQuantum).
+   */
+  keyExchangePostQuantum?: boolean | null;
+
   // --- Certificate ---
   @Column({ nullable: true })
   certSubject?: string;
@@ -117,6 +131,10 @@ export class ProbeScanResult {
 
   @Column({ type: 'int', nullable: true })
   certKeySize?: number;
+
+  /** Curve of an ECDSA leaf key (`P-256`, `P-384`, `P-521`). */
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  certKeyCurve?: string | null;
 
   @Column({ nullable: true })
   certSignatureAlgorithm?: string;

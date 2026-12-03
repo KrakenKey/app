@@ -575,5 +575,109 @@ describe('EndpointsService', () => {
 
       expect(result).toEqual({ data: [], total: 0 });
     });
+
+    it('works out keyExchangePostQuantum from keyExchange', async () => {
+      endpointRepo.findOne.mockResolvedValue(mockEndpoint);
+      scanResultRepo.findAndCount.mockResolvedValue([
+        [
+          { id: 'r1', keyExchange: 'X25519MLKEM768' },
+          { id: 'r2', keyExchange: 'X25519' },
+          { id: 'r3', keyExchange: null },
+          { id: 'r4' },
+        ],
+        4,
+      ]);
+
+      const result = await service.getResults('ep-uuid-1', userId, 1, 20);
+
+      expect(result.data.map((r) => [r.id, r.keyExchangePostQuantum])).toEqual([
+        ['r1', true],
+        ['r2', false],
+        ['r3', null],
+        ['r4', null],
+      ]);
+    });
+  });
+
+  describe('getLatestResults', () => {
+    it('works out keyExchangePostQuantum from keyExchange', async () => {
+      endpointRepo.findOne.mockResolvedValue(mockEndpoint);
+      const qb = {
+        select: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
+        setParameters: jest.fn().mockReturnThis(),
+        getQuery: jest.fn().mockReturnValue('SELECT 1'),
+        getMany: jest.fn().mockResolvedValue([
+          { id: 'r1', keyExchange: 'SecP384r1MLKEM1024' },
+          { id: 'r2', keyExchange: 'P-256' },
+        ]),
+      };
+      scanResultRepo.createQueryBuilder.mockReturnValue(qb);
+
+      const result = await service.getLatestResults('ep-uuid-1', userId);
+
+      expect(result.map((r) => r.keyExchangePostQuantum)).toEqual([
+        true,
+        false,
+      ]);
+    });
+  });
+
+  describe('exportResults', () => {
+    const rows = [
+      {
+        probeId: 'probe-1',
+        connectionSuccess: true,
+        scannedAt: new Date('2026-12-01T00:00:00Z'),
+        keyExchange: 'X25519MLKEM768',
+        certKeyType: 'ECDSA',
+        certKeySize: 256,
+        certKeyCurve: 'P-256',
+      },
+      {
+        probeId: 'probe-2',
+        connectionSuccess: true,
+        scannedAt: new Date('2026-11-30T00:00:00Z'),
+      },
+    ];
+
+    beforeEach(() => {
+      endpointRepo.findOne.mockResolvedValue(mockEndpoint);
+      scanResultRepo.find = jest
+        .fn()
+        .mockResolvedValue(rows.map((r) => ({ ...r })));
+    });
+
+    it('adds keyExchange, keyExchangePostQuantum and certKeyCurve to CSV', async () => {
+      const { data } = await service.exportResults('ep-uuid-1', userId, 'csv');
+      const [header, first, second] = data
+        .split('\n')
+        .map((line) => line.split(','));
+      const col = (name: string) => header.indexOf(name);
+
+      expect(col('keyExchange')).toBeGreaterThan(-1);
+      expect(first[col('keyExchange')]).toBe('X25519MLKEM768');
+      expect(first[col('keyExchangePostQuantum')]).toBe('true');
+      expect(first[col('certKeyCurve')]).toBe('P-256');
+      // Results from probes that don't report them leave the cells empty
+      expect(second[col('keyExchange')]).toBe('');
+      expect(second[col('keyExchangePostQuantum')]).toBe('');
+      expect(second[col('certKeyCurve')]).toBe('');
+      expect(second).toHaveLength(header.length);
+    });
+
+    it('adds keyExchangePostQuantum to JSON', async () => {
+      const { data } = await service.exportResults('ep-uuid-1', userId, 'json');
+      const parsed = JSON.parse(data) as Record<string, unknown>[];
+
+      expect(parsed[0]).toMatchObject({
+        keyExchange: 'X25519MLKEM768',
+        keyExchangePostQuantum: true,
+        certKeyCurve: 'P-256',
+      });
+      expect(parsed[1].keyExchangePostQuantum).toBeNull();
+    });
   });
 });
