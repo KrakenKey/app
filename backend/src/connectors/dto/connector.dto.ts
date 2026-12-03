@@ -18,15 +18,24 @@ import {
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   API_KEY_RESTRICTION_LIMITS,
+  CONNECTOR_KEY_ALGORITHMS,
   CONNECTOR_SCOPES,
+  type ConnectorKeyAlgorithm,
   type ConnectorScope,
 } from '@krakenkey/shared';
 import {
+  ANY_PUBLIC_KEY_PATTERN,
+  ANY_SIGNATURE_PATTERN,
   NONCE_PATTERN,
-  PUBLIC_KEY_PATTERN,
-  SIGNATURE_PATTERN,
   TIMESTAMP_PATTERN,
 } from '../connector-crypto';
+
+const PUBLIC_KEY_DESCRIPTION =
+  'Ed25519: standard base64 (padded) of the raw 32-byte key. ECDSA P-384: standard base64 of the SubjectPublicKeyInfo DER (120 bytes, uncompressed point).';
+const PUBLIC_KEY_MESSAGE = (field: string) =>
+  `${field} must be an Ed25519 key (base64 of the raw 32 bytes) or an ECDSA P-384 key (base64 of its SPKI DER)`;
+const SIGNATURE_MESSAGE = (field: string) =>
+  `${field} must be the standard base64 of an Ed25519 signature (64 bytes) or an ECDSA P-384 signature (DER)`;
 
 /** Printable ASCII without spaces, for version, os and arch. */
 const AGENT_INFO_PATTERN = /^[\x21-\x7E]+$/;
@@ -175,13 +184,19 @@ export class ConnectorEnrollDto {
   @MaxLength(128)
   token: string;
 
-  @ApiProperty({
+  @ApiPropertyOptional({
+    enum: CONNECTOR_KEY_ALGORITHMS,
+    default: 'ed25519',
     description:
-      'Standard base64 (padded) of the raw 32-byte Ed25519 public key',
+      'Algorithm of publicKey. Left out, the key is Ed25519 (connectors from before P-384).',
   })
-  @Matches(PUBLIC_KEY_PATTERN, {
-    message: 'publicKey must be the base64 of a 32-byte Ed25519 public key',
-  })
+  @IsOptional()
+  @IsIn(CONNECTOR_KEY_ALGORITHMS)
+  keyAlgorithm?: ConnectorKeyAlgorithm;
+
+  @ApiProperty({ description: PUBLIC_KEY_DESCRIPTION })
+  @IsString()
+  @Matches(ANY_PUBLIC_KEY_PATTERN, { message: PUBLIC_KEY_MESSAGE('publicKey') })
   publicKey: string;
 
   @ApiProperty({ example: '0.2.0', maxLength: 64 })
@@ -227,23 +242,42 @@ class SignedConnectorRequestDto {
   nonce: string;
 
   @ApiProperty({
-    description: 'Standard base64 of the 64-byte Ed25519 signature',
+    description:
+      'Standard base64 of the signature by the current key: 64 bytes for Ed25519, ASN.1 DER for ECDSA P-384 (SHA-384). Verified with the algorithm stored for the connector.',
   })
-  @Matches(SIGNATURE_PATTERN, {
-    message: 'signature must be the base64 of a 64-byte Ed25519 signature',
-  })
+  @IsString()
+  @Matches(ANY_SIGNATURE_PATTERN, { message: SIGNATURE_MESSAGE('signature') })
   signature: string;
 }
 
 export class ConnectorTokenDto extends SignedConnectorRequestDto {}
 
 export class ConnectorRotateDto extends SignedConnectorRequestDto {
-  @ApiProperty({
+  @ApiPropertyOptional({
+    enum: CONNECTOR_KEY_ALGORITHMS,
+    default: 'ed25519',
     description:
-      'The new key: standard base64 (padded) of the raw 32-byte Ed25519 public key',
+      'Algorithm of newPublicKey. Left out, the new key is Ed25519. A rotation to a weaker algorithm is refused.',
   })
-  @Matches(PUBLIC_KEY_PATTERN, {
-    message: 'newPublicKey must be the base64 of a 32-byte Ed25519 public key',
+  @IsOptional()
+  @IsIn(CONNECTOR_KEY_ALGORITHMS)
+  newKeyAlgorithm?: ConnectorKeyAlgorithm;
+
+  @ApiProperty({ description: `The new key. ${PUBLIC_KEY_DESCRIPTION}` })
+  @IsString()
+  @Matches(ANY_PUBLIC_KEY_PATTERN, {
+    message: PUBLIC_KEY_MESSAGE('newPublicKey'),
   })
   newPublicKey: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Signature by the new key over the same message (V2), proving the connector holds it. Required unless both keys are Ed25519.',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(ANY_SIGNATURE_PATTERN, {
+    message: SIGNATURE_MESSAGE('newKeySignature'),
+  })
+  newKeySignature?: string;
 }

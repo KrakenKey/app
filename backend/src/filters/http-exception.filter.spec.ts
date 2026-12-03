@@ -122,6 +122,29 @@ describe('HttpExceptionFilter', () => {
     expect(body).not.toHaveProperty('limit');
   });
 
+  it('keeps the code and accepted algorithms of a refused connector key algorithm', () => {
+    filter.catch(
+      new HttpException(
+        {
+          message: 'Ed25519 connector keys are no longer accepted',
+          error: 'Forbidden',
+          code: 'connector_key_algorithm_not_allowed',
+          keyAlgorithms: ['ecdsa-p384'],
+          limit: 3,
+        },
+        403,
+      ),
+      mockHost,
+    );
+    const body = mockResponse.json.mock.calls[0][0];
+    expect(body).toMatchObject({
+      statusCode: 403,
+      code: 'connector_key_algorithm_not_allowed',
+      keyAlgorithms: ['ecdsa-p384'],
+    });
+    expect(body).not.toHaveProperty('limit');
+  });
+
   it('handles non-HttpException errors with 500 status', () => {
     const exception = new Error('Something broke');
 

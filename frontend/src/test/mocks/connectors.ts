@@ -51,6 +51,7 @@ export const activeConnector: Connector = {
   version: '0.3.0',
   os: 'linux',
   arch: 'amd64',
+  keyAlgorithm: 'ecdsa-p384',
   createdAt: ago(49 * HOUR),
   deploymentSummary: { certificates: 1, targets: 2, failing: 1 },
 };
@@ -68,6 +69,7 @@ export const waitingConnector: Connector = {
   version: null,
   os: null,
   arch: null,
+  keyAlgorithm: null,
   createdAt: ago(HOUR),
   deploymentSummary: { certificates: 0, targets: 0, failing: 0 },
 };

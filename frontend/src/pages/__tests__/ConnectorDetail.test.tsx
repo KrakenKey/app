@@ -81,6 +81,7 @@ describe('ConnectorDetail', () => {
     // Checked in recently, but a target is failing: health, not recency.
     expect(screen.getByText('Targets failing')).toBeInTheDocument();
     expect(screen.getByText('linux/amd64')).toBeInTheDocument();
+    expect(screen.getByText('ECDSA P-384')).toBeInTheDocument();
     expect(screen.getByText('certs:read, certs:renew')).toBeInTheDocument();
     // Names come from the certificate and domain lists.
     // Once in the restrictions, once per deployment row.
@@ -100,6 +101,27 @@ describe('ConnectorDetail', () => {
     expect(
       screen.queryByRole('button', { name: /New enrollment token/ }),
     ).toBeNull();
+  });
+
+  it('shows a legacy Ed25519 identity key and that it will move to P-384', async () => {
+    current = { ...current, keyAlgorithm: 'ed25519' };
+    renderPage(activeConnector.id);
+    expect(await screen.findByText(/^Ed25519/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '(moves to ECDSA P-384 the next time an updated connector starts)',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('shows no identity key for an older API without the field', async () => {
+    const older: Partial<Connector> = { ...current };
+    delete older.keyAlgorithm;
+    current = older as Connector;
+    renderPage(activeConnector.id);
+    await screen.findByRole('heading', { name: 'web-01' });
+    expect(screen.getByText('Identity key:')).toBeInTheDocument();
+    expect(screen.queryByText('ECDSA P-384')).toBeNull();
   });
 
   it('renames and clears the client label', async () => {

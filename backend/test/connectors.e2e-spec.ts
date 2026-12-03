@@ -34,10 +34,14 @@ import {
   FakeNonceStore,
   connectorKey,
   newNonce,
+  p384ConnectorKey,
   rfc3339,
   rotateRequest,
+  rotateRequestV2,
   tokenRequest,
+  tokenRequestFor,
 } from './helpers/connector-fakes';
+import type { ConnectorKey as ConnectorKeyType } from './helpers/connector-fakes';
 import { MOCK_USER } from './helpers/mock-data';
 
 const DOMAIN_ID = '11111111-1111-4111-8111-111111111111';
@@ -91,6 +95,14 @@ describe('Connectors (e2e)', () => {
     isLockedOut: jest.fn().mockResolvedValue(false),
     recordFailure: jest.fn(),
   };
+  // Settings ConnectorsService reads; the strategies get the issuer URL
+  const env: Record<string, string> = {};
+  const config = {
+    get: (k: string) =>
+      k.startsWith('KK_CONNECTOR_')
+        ? env[k]
+        : 'https://auth.example.com/application/o/kk/',
+  };
 
   const tlsService = {
     findAll: jest.fn().mockResolvedValue(CERTS),
@@ -139,6 +151,7 @@ describe('Connectors (e2e)', () => {
       },
       { provide: AuthService, useValue: auth },
       { provide: ConnectorNonceStore, useValue: nonces },
+      { provide: ConfigService, useValue: config },
       { provide: AlertsService, useValue: alerts },
       { provide: EmailService, useValue: email },
       { provide: ConnectorAlertGate, useValue: new FakeAlertGate() },
@@ -194,10 +207,7 @@ describe('Connectors (e2e)', () => {
         JwtStrategy,
         { provide: TlsService, useValue: tlsService },
         { provide: ApiKeySecurityService, useValue: security },
-        {
-          provide: ConfigService,
-          useValue: { get: () => 'https://auth.example.com/application/o/kk/' },
-        },
+        { provide: ConfigService, useValue: config },
         {
           provide: MetricsService,
           useValue: { authTotal: { inc: jest.fn() } },
@@ -377,7 +387,11 @@ describe('Connectors (e2e)', () => {
         .post('/connectors/enroll')
         .send(enrollBody(enrollmentToken))
         .expect(200);
-      expect(res.body).toEqual({ connectorId: connector.id, name: 'web-01' });
+      expect(res.body).toEqual({
+        connectorId: connector.id,
+        name: 'web-01',
+        keyAlgorithm: 'ed25519',
+      });
 
       const again = await anon()
         .post('/connectors/enroll')
@@ -634,6 +648,201 @@ describe('Connectors (e2e)', () => {
         .post('/connectors/rotate')
         .send({ ...body, newPublicKey: connectorKey().publicB64 })
         .expect(401);
+    });
+  });
+
+  describe('ECDSA P-384 identity', () => {
+    afterEach(() => {
+      delete env.KK_CONNECTOR_ED25519_ALLOWED;
+    });
+
+    async function enrolledWith(key: ConnectorKeyType) {
+      const { connector, enrollmentToken } = await createConnector();
+      const res = await anon()
+        .post('/connectors/enroll')
+        .send({
+          ...enrollBody(enrollmentToken, key.publicB64),
+          keyAlgorithm: key.algorithm,
+        })
+        .expect(200);
+      expect(res.body.keyAlgorithm).toBe(key.algorithm);
+      return connector.id;
+    }
+
+    it('enrolls, gets keys and shows its algorithm', async () => {
+      const key = p384ConnectorKey();
+      const id = await enrolledWith(key);
+      const res = await anon()
+        .post('/connectors/token')
+        .send(tokenRequestFor(key, id))
+        .expect(200);
+      expect(res.body).toMatchObject({
+        keyAlgorithm: 'ecdsa-p384',
+        keyAlgorithms: ['ecdsa-p384', 'ed25519'],
+      });
+      await anon()
+        .get('/certs/tls/7')
+        .set('Authorization', `Bearer ${res.body.apiKey}`)
+        .expect(200);
+      const shown = await session().get(`/connectors/${id}`).expect(200);
+      expect(shown.body.keyAlgorithm).toBe('ecdsa-p384');
+    });
+
+    it('enrolls an Ed25519 key sent without keyAlgorithm, as before', async () => {
+      const { id } = await enrolled();
+      const shown = await session().get(`/connectors/${id}`).expect(200);
+      expect(shown.body.keyAlgorithm).toBe('ed25519');
+      const res = await anon()
+        .post('/connectors/token')
+        .send(tokenRequest(connectorKey(), id))
+        .expect(401);
+      expect(res.body).not.toHaveProperty('code');
+    });
+
+    it('400s a key that is not of the named algorithm without using up the token', async () => {
+      const { enrollmentToken } = await createConnector();
+      for (const [keyAlgorithm, publicKey] of [
+        ['ecdsa-p384', connectorKey().publicB64],
+        ['ed25519', p384ConnectorKey().publicB64],
+        ['rsa', p384ConnectorKey().publicB64],
+      ]) {
+        await anon()
+          .post('/connectors/enroll')
+          .send({ ...enrollBody(enrollmentToken, publicKey), keyAlgorithm })
+          .expect(400);
+      }
+      await anon()
+        .post('/connectors/enroll')
+        .send({
+          ...enrollBody(enrollmentToken, p384ConnectorKey().publicB64),
+          keyAlgorithm: 'ecdsa-p384',
+        })
+        .expect(200);
+    });
+
+    it('refuses replays and stale timestamps', async () => {
+      const key = p384ConnectorKey();
+      const id = await enrolledWith(key);
+      const body = tokenRequestFor(key, id);
+      await anon().post('/connectors/token').send(body).expect(200);
+      await anon().post('/connectors/token').send(body).expect(401);
+      await anon()
+        .post('/connectors/token')
+        .send(tokenRequestFor(key, id, { timestamp: rfc3339(-305) }))
+        .expect(401);
+    });
+
+    it('never verifies with an algorithm other than the stored one', async () => {
+      const p384 = p384ConnectorKey();
+      const p384Id = await enrolledWith(p384);
+      const ed = connectorKey();
+      const { id: edId } = await enrolled();
+      // P-384 signatures against an Ed25519 connector (its key is another one,
+      // but the signature must not even be read as P-384)
+      await anon()
+        .post('/connectors/token')
+        .send(tokenRequestFor(p384, edId))
+        .expect(401);
+      // Ed25519 signatures, over either message, against a P-384 connector
+      await anon()
+        .post('/connectors/token')
+        .send(tokenRequest(ed, p384Id))
+        .expect(401);
+      await anon()
+        .post('/connectors/token')
+        .send(tokenRequest(p384, p384Id))
+        .expect(401);
+    });
+
+    it('rotates an Ed25519 connector to P-384, revoking keys issued under the old key', async () => {
+      const { id, key } = await enrolled();
+      const res = await anon()
+        .post('/connectors/token')
+        .send(tokenRequest(key, id))
+        .expect(200);
+      expect(res.body.keyAlgorithm).toBe('ed25519');
+      const bearer = `Bearer ${res.body.apiKey}`;
+      const next = p384ConnectorKey();
+
+      // Without the new key's signature, it is refused
+      const unsigned = rotateRequestV2(key, next, id);
+      await anon()
+        .post('/connectors/rotate')
+        .send({ ...unsigned, newKeySignature: undefined })
+        .expect(401);
+
+      await anon()
+        .post('/connectors/rotate')
+        .send(rotateRequestV2(key, next, id))
+        .expect(204);
+      await anon().get('/certs/tls/7').set('Authorization', bearer).expect(401);
+      await anon()
+        .post('/connectors/token')
+        .send(tokenRequest(key, id))
+        .expect(401);
+      const after = await anon()
+        .post('/connectors/token')
+        .send(tokenRequestFor(next, id))
+        .expect(200);
+      expect(after.body.keyAlgorithm).toBe('ecdsa-p384');
+      const shown = await session().get(`/connectors/${id}`).expect(200);
+      expect(shown.body.keyAlgorithm).toBe('ecdsa-p384');
+
+      // And not back to Ed25519
+      await anon()
+        .post('/connectors/rotate')
+        .send(rotateRequestV2(next, connectorKey(), id))
+        .expect(400);
+    });
+
+    describe('with KK_CONNECTOR_ED25519_ALLOWED=false', () => {
+      it('refuses Ed25519 enrollment and key exchange with a clear 403', async () => {
+        const { id, key } = await enrolled();
+        env.KK_CONNECTOR_ED25519_ALLOWED = 'false';
+
+        const { enrollmentToken } = await createConnector();
+        const enroll = await anon()
+          .post('/connectors/enroll')
+          .send(enrollBody(enrollmentToken))
+          .expect(403);
+        expect(enroll.body).toMatchObject({
+          code: 'connector_key_algorithm_not_allowed',
+          keyAlgorithms: ['ecdsa-p384'],
+        });
+        expect(enroll.body.message).toContain('Ed25519');
+        // The token still works for a P-384 key
+        await anon()
+          .post('/connectors/enroll')
+          .send({
+            ...enrollBody(enrollmentToken, p384ConnectorKey().publicB64),
+            keyAlgorithm: 'ecdsa-p384',
+          })
+          .expect(200);
+
+        const token = await anon()
+          .post('/connectors/token')
+          .send(tokenRequest(key, id))
+          .expect(403);
+        expect(token.body.code).toBe('connector_key_algorithm_not_allowed');
+      });
+
+      it('still lets an Ed25519 connector rotate to P-384', async () => {
+        const { id, key } = await enrolled();
+        env.KK_CONNECTOR_ED25519_ALLOWED = 'false';
+        await anon()
+          .post('/connectors/rotate')
+          .send(rotateRequest(key, id, connectorKey().publicB64))
+          .expect(403);
+        const next = p384ConnectorKey();
+        await anon()
+          .post('/connectors/rotate')
+          .send(rotateRequestV2(key, next, id))
+          .expect(204);
+        await anon()
+          .post('/connectors/token')
+          .send(tokenRequestFor(next, id))
+          .expect(200);
+      });
     });
   });
 
