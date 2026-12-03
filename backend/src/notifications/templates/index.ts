@@ -500,6 +500,38 @@ export function domainVerificationFailedTemplate(
   ctx: DomainVerificationFailedContext,
   brand: EmailBranding,
 ): EmailContent {
+  if (ctx.dnsError) {
+    const days = ctx.failedChecks ?? 3;
+    return render(
+      {
+        tone: 'danger',
+        label: 'Verification lost',
+        title: `${ctx.hostname} is no longer verified`,
+        preheader: `We could not look up the DNS TXT record for ${days} days. New certificates are blocked until the domain is verified again.`,
+        blocks: [
+          para(
+            `Hi ${ctx.username}, our daily check could not look up the DNS records for ${ctx.hostname} on ${days} days in a row, so the domain has been marked as unverified. The DNS servers did not give an answer (last error: ${ctx.dnsError}); this usually means the domain's nameservers are not responding or DNSSEC validation is failing.`,
+          ),
+          para(
+            'Existing certificates keep working, but new certificate requests for this domain are blocked until it is verified again.',
+          ),
+          details(
+            ['Domain', ctx.hostname, true],
+            ['Record type', 'TXT'],
+            ['Expected value', ctx.verificationCode, true],
+            ['Last DNS error', ctx.dnsError, true],
+          ),
+          para(
+            "Check that the domain's DNS answers and the record is still in place, then verify the domain again.",
+          ),
+          button('Go to domains', `${brand.appUrl}/dashboard/domains`),
+        ],
+        reason: ACCOUNT_REASON,
+        manageable: true,
+      },
+      brand,
+    );
+  }
   return render(
     {
       tone: 'danger',
