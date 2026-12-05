@@ -60,6 +60,7 @@ CREATE TABLE "domain" (
   "hostname" VARCHAR NOT NULL,                    -- FQDN (max 253 chars)
   "verificationCode" VARCHAR NOT NULL,            -- DNS TXT value (hidden from API)
   "isVerified" BOOLEAN DEFAULT FALSE,
+  "verificationCheckFailures" INTEGER NOT NULL DEFAULT 0, -- consecutive re-checks with no DNS answer (hidden from API)
   "userId" TEXT NOT NULL REFERENCES "user"(id),
   "createdAt" TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   "updatedAt" TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -74,7 +75,8 @@ CREATE INDEX idx_domain_user_verified ON domain("userId", "isVerified");
 
 **Verification:**
 - A daily cron job at 02:00 UTC re-checks DNS TXT records
-- If the record is missing, `isVerified` is set to `false` and an email notification is sent
+- If DNS answers without the record (no matching TXT, `ENODATA`, or NXDOMAIN), `isVerified` is set to `false` and an email notification is sent
+- If the lookup gets no answer (`ESERVFAIL`, `ETIMEOUT`, `ECONNREFUSED`, ...) after a few retries, the domain stays verified and `verificationCheckFailures` goes up by one; at 3 it is unverified with an email saying the record could not be checked. Any definitive answer resets it to 0
 - Parent domain verification covers subdomains (verifying `example.com` authorizes `sub.example.com`)
 
 ---
@@ -419,7 +421,7 @@ CREATE TABLE "report_host" (
 
 ### Connector
 
-A customer-hosted connector (migration `AddConnectors1786000000000`). Created with a single-use enrollment token, stored only as an HMAC-SHA256 keyed with `KK_HMAC_SECRET` (the token is 256 random bits, so a fast keyed hash is enough and keeps the public enroll route cheap) and cleared when used, replaced or revoked. Enrollment stores the connector's Ed25519 public key. Revoked rows are kept.
+A customer-hosted connector (migration `AddConnectors1786000000000`). Created with a single-use enrollment token, stored only as an HMAC-SHA256 keyed with `KK_HMAC_SECRET` (the token is 256 random bits, so a fast keyed hash is enough and keeps the public enroll route cheap) and cleared when used, replaced or revoked. Enrollment stores the connector's public key and its algorithm (`keyAlgorithm`, migration `AddConnectorKeyAlgorithm1792000000000`; rows from before it are `ed25519`). Signed requests are verified with the stored algorithm. Revoked rows are kept.
 
 ```sql
 CREATE TABLE "connector" (
@@ -430,7 +432,8 @@ CREATE TABLE "connector" (
   "scopes" TEXT[] NOT NULL,                       -- certs:read, optionally certs:renew
   "allowedCertIds" INTEGER[],
   "allowedDomainIds" UUID[],                      -- at least one of the two is set
-  "publicKey" TEXT,                               -- base64 of the raw Ed25519 key (never small order)
+  "publicKey" TEXT,                               -- Ed25519: base64 of the raw key (never small order); ECDSA P-384: base64 of the SPKI DER
+  "keyAlgorithm" VARCHAR(32) NOT NULL DEFAULT 'ed25519', -- 'ed25519' or 'ecdsa-p384'; meaningless while publicKey is NULL
   "enrollmentTokenHash" TEXT,                      -- unique where not null
   "enrollmentTokenExpiresAt" TIMESTAMP,
   "enrolledAt" TIMESTAMP,

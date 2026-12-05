@@ -388,7 +388,11 @@ Trigger DNS TXT verification for a domain. Checks for the verification code in D
 
 **Response** (200): Updated domain object with `isVerified: true` on success.
 
-**Error** (400): Verification failed — TXT record not found or incorrect.
+**Error** (400): Verification failed. The `message` says which case applies:
+
+- `Verification TXT record not found...`: DNS answered, but no TXT record on the name carries the code (or the name has no TXT records).
+- `DNS lookup failed: <host> does not exist in DNS (ENOTFOUND)...`: the name does not exist (NXDOMAIN).
+- `DNS lookup failed: could not look up TXT records for <host> (<code>)...`: the lookup got no answer (`ESERVFAIL`, `ETIMEOUT`, `ECONNREFUSED`, ...). This is usually temporary; try again in a few minutes.
 
 ### DELETE /domains/:id
 
@@ -908,7 +912,7 @@ Remove a hosted region.
 
 ## Connectors
 
-A connector is an agent that runs on your own machines. It keeps private keys there, renews certificates with fresh CSRs, and installs them on local targets. It has no long-lived credential: it enrolls once with a single-use token, keeps an Ed25519 key pair, and signs a request for a short-lived API key whenever it needs one.
+A connector is an agent that runs on your own machines. It keeps private keys there, renews certificates with fresh CSRs, and installs them on local targets. It has no long-lived credential: it enrolls once with a single-use token, keeps an identity key pair (ECDSA P-384; Ed25519 for connectors enrolled before P-384 support), and signs a request for a short-lived API key whenever it needs one. See [Connector identity keys](#connector-identity-keys).
 
 Connectors belong to the user who creates them, like API keys and GitHub trust policies. Active (not revoked) connectors are limited by plan and counted across the organization's members (Starter 1, Pro 5, Business 50, Enterprise unlimited); one more returns `402` with `code: "plan_limit_exceeded"` and a message naming the plan that raises the limit. See [Billing](./BILLING.md#per-plan-feature-limits).
 
@@ -947,11 +951,12 @@ Enroll and rotate are limited to 10 requests per minute per IP each, token excha
   "version": "0.2.0",
   "os": "linux",
   "arch": "amd64",
+  "keyAlgorithm": "ecdsa-p384",
   "createdAt": "2026-10-10T13:55:00.000Z"
 }
 ```
 
-`lastSeenAt` is the last enrollment, key exchange, rotation or status report. `version`, `os` and `arch` are what the connector last sent. `GET /connectors/:id` adds `deployments`, every target the connector last reported (see [below](#post-connectorsreport)) for certificates the caller can still see: the owner's or their current organization's, and within an API key's certificate and domain restrictions. The list does not include deployments. Instead, each connector in `GET /connectors` has `deploymentSummary`: `{ "certificates": 2, "targets": 3, "failing": 1 }`, counted over the same deployments `GET /connectors/:id` would show the caller, where `failing` counts targets in `failed` or `rolled_back`.
+`keyAlgorithm` is the algorithm of the connector's identity key, `ecdsa-p384` or `ed25519`, and `null` until it enrolls. `lastSeenAt` is the last enrollment, key exchange, rotation or status report. `version`, `os` and `arch` are what the connector last sent. `GET /connectors/:id` adds `deployments`, every target the connector last reported (see [below](#post-connectorsreport)) for certificates the caller can still see: the owner's or their current organization's, and within an API key's certificate and domain restrictions. The list does not include deployments. Instead, each connector in `GET /connectors` has `deploymentSummary`: `{ "certificates": 2, "targets": 3, "failing": 1 }`, counted over the same deployments `GET /connectors/:id` would show the caller, where `failing` counts targets in `failed` or `rolled_back`.
 
 `GET /connectors/:id` also adds `configSummary`, `configHash` and `configReportedAt`: the config summary the connector last shared (see [below](#put-connectorsconfig)), its hash and when it arrived, or `null` for all three when it has not shared one. The list does not include them.
 
@@ -1009,31 +1014,47 @@ Changing scopes or either restriction revokes every live key the connector was i
 
 Revokes the connector: it can no longer enroll, get keys or rotate, and every key it was issued stops working at once. The connector stays listed with `revokedAt` set. Revoking a revoked connector returns `204` again.
 
+### Connector identity keys
+
+Two algorithms are accepted. The server stores the algorithm with the key at enrollment and rotation, and verifies every signed request with the stored algorithm only; a request can't pick another one.
+
+| `keyAlgorithm` | Public key | Signature | Messages |
+|----------------|------------|-----------|----------|
+| `ecdsa-p384` | Standard base64 of the SubjectPublicKeyInfo DER, 120 bytes with an uncompressed point (160 characters, starting `MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE`). The point must be on the curve and the encoding canonical | ECDSA with SHA-384, ASN.1 DER (`SEQUENCE { r, s }`, strict DER, 1 <= r, s < n), standard base64 | `V2`: the second line names the algorithm |
+| `ed25519` | Standard base64 with padding (44 characters) of the raw 32 bytes, a canonical point outside the small-order subgroup; the eight small-order points (the identity and the all-zero key among them) are refused, since signatures under them can be forged | 64 bytes, standard base64 | `V1`, unchanged, so connectors already running keep working |
+
+New connectors use `ecdsa-p384`. Ed25519 connectors move to P-384 by themselves: connector releases with P-384 support rotate their key the first time they start against an API that offers it (see [POST /connectors/token](#post-connectorstoken)). Rotations never go from P-384 back to Ed25519. Another algorithm (for example ML-DSA) can be added later as a new `keyAlgorithm` value with its own name on the V2 lines, without changing the routes.
+
+`KK_CONNECTOR_ED25519_ALLOWED=false` stops accepting Ed25519 for enrollment and key exchange: both answer `403` with `code: "connector_key_algorithm_not_allowed"` and `keyAlgorithms` (the accepted algorithms, preferred first). The key exchange answers it only after the signature checks out, so nobody else learns it. Rotating an Ed25519 key to P-384 keeps working, so the remaining connectors can finish moving.
+
 ### POST /connectors/enroll
 
 ```json
 {
   "token": "kkce_...",
-  "publicKey": "<base64 of the raw 32-byte Ed25519 public key>",
+  "keyAlgorithm": "ecdsa-p384",
+  "publicKey": "<base64 of the P-384 SPKI DER>",
   "version": "0.2.0",
   "os": "linux",
   "arch": "amd64"
 }
 ```
 
-`publicKey` is standard base64 with padding (44 characters) of a canonical point outside the small-order subgroup; the eight small-order points (the identity and the all-zero key among them) are refused, since signatures under them can be forged. `version` (up to 64 characters), `os` and `arch` (up to 32) are printable ASCII without spaces. A malformed field is a `400` and does not use up the token.
+`keyAlgorithm` is `ecdsa-p384` or `ed25519`; when left out the key is read as Ed25519, as connectors from before it send it. `publicKey` follows the rules of that algorithm (see [Connector identity keys](#connector-identity-keys)); a key that doesn't match the named algorithm is a `400`. `version` (up to 64 characters), `os` and `arch` (up to 32) are printable ASCII without spaces. A malformed field, or a refused algorithm (`403`), does not use up the token.
 
-**Response `200`:** `{ "connectorId": "uuid", "name": "web-01" }`
+**Response `200`:** `{ "connectorId": "uuid", "name": "web-01", "keyAlgorithm": "ecdsa-p384" }`
+
+An API without P-384 support answers a P-384 enrollment with `400` (`publicKey must be the base64 of a 32-byte Ed25519 public key`) before looking at the token. The connector takes that as "not supported", logs a warning and enrolls with Ed25519 using the same token.
 
 The token is consumed by a single conditional update, so of several requests with the same token exactly one succeeds. An unknown, expired, already used or replaced token, or one for a revoked connector, returns `401` `Invalid enrollment token` with no further detail.
 
 ### Signed requests
 
-`/connectors/token` and `/connectors/rotate` carry an Ed25519 signature instead of a bearer token:
+`/connectors/token` and `/connectors/rotate` carry a signature by the connector's identity key instead of a bearer token:
 
 - `timestamp`: RFC 3339 UTC with second precision, `2026-10-10T14:00:00Z`. Refused when more than 300 seconds from the server's clock.
 - `nonce`: base64url without padding of at least 16 random bytes, at most 64 characters. Each nonce works once per connector; used nonces are kept for 11 minutes (twice the allowed skew plus a minute), longer than any timestamp stays acceptable.
-- `signature`: standard base64 of the 64-byte signature over the UTF-8 message below, lines joined with `\n` and no trailing newline.
+- `signature`: standard base64 of the signature over the UTF-8 message below, lines joined with `\n` and no trailing newline, in the format of the connector's stored algorithm.
 
 Any failure (unknown, unenrolled or revoked connector, bad signature, stale timestamp, reused nonce) returns `401` `Invalid connector credentials`. Malformed fields return `400`. If the nonce store (Redis) is unavailable the request fails with `503` rather than skipping the replay check.
 
@@ -1043,7 +1064,17 @@ Any failure (unknown, unenrolled or revoked connector, bad signature, stale time
 { "connectorId": "uuid", "timestamp": "2026-10-10T14:00:00Z", "nonce": "...", "signature": "..." }
 ```
 
-Signed message:
+Signed message, for an `ecdsa-p384` connector:
+
+```
+KRAKENKEY-CONNECTOR-TOKEN-V2
+ecdsa-p384
+<connectorId>
+<timestamp>
+<nonce>
+```
+
+and for an `ed25519` connector, as before:
 
 ```
 KRAKENKEY-CONNECTOR-TOKEN-V1
@@ -1052,17 +1083,48 @@ KRAKENKEY-CONNECTOR-TOKEN-V1
 <nonce>
 ```
 
-**Response `200`:** `{ "apiKey": "kk_...", "expiresAt": "2026-10-10T15:00:00.000Z" }`
+**Response `200`:**
+
+```json
+{
+  "apiKey": "kk_...",
+  "expiresAt": "2026-10-10T15:00:00.000Z",
+  "keyAlgorithm": "ed25519",
+  "keyAlgorithms": ["ecdsa-p384", "ed25519"]
+}
+```
+
+`keyAlgorithm` is the algorithm stored for the connector. `keyAlgorithms` lists the algorithms accepted for a new key, preferred first. This is how a connector learns that the API supports P-384: when its own key is not the first algorithm in the list that it supports, it rotates to that one. APIs from before P-384 send neither field.
 
 The key lasts one hour and carries the connector's scopes, `allowedCertIds` and `allowedDomainIds`, enforced by the same guards as any other key. Like GitHub OIDC keys, it is not listed under `GET /auth/api-keys`, doesn't count toward the plan's key limit, and is deleted an hour after it expires.
 
 ### POST /connectors/rotate
 
 ```json
-{ "connectorId": "uuid", "newPublicKey": "...", "timestamp": "...", "nonce": "...", "signature": "..." }
+{
+  "connectorId": "uuid",
+  "newKeyAlgorithm": "ecdsa-p384",
+  "newPublicKey": "...",
+  "timestamp": "...",
+  "nonce": "...",
+  "signature": "...",
+  "newKeySignature": "..."
+}
 ```
 
-Signed with the **current** key over:
+When the new key or the current key is P-384, both keys sign this message: the **current** key in `signature` (verified with the stored algorithm) and the **new** key in `newKeySignature`, which proves the connector holds it:
+
+```
+KRAKENKEY-CONNECTOR-ROTATE-V2
+<current keyAlgorithm>
+<newKeyAlgorithm>
+<connectorId>
+<newPublicKey>
+<timestamp>
+<nonce>
+```
+
+An Ed25519 connector rotating to another Ed25519 key (no `newKeyAlgorithm`, as older connectors send it) signs with the current key only, over:
 
 ```
 KRAKENKEY-CONNECTOR-ROTATE-V1
@@ -1072,7 +1134,7 @@ KRAKENKEY-CONNECTOR-ROTATE-V1
 <nonce>
 ```
 
-Returns `204`. From then on only the new key is accepted, and every API key issued to the connector so far is revoked, so rotating after a suspected compromise of the host also cuts off any key taken from it. The connector gets a fresh key with the new key pair. `newPublicKey` must differ from the current key (`400`) and follows the same rules as at enrollment.
+Returns `204`. From then on only the new key is accepted, and every API key issued to the connector so far is revoked, so rotating after a suspected compromise of the host also cuts off any key taken from it. The connector gets a fresh key with the new key pair. `newPublicKey` must differ from the current key (`400`) and follows the rules of `newKeyAlgorithm` (default `ed25519`). A missing or wrong `newKeySignature` is the usual `401`. Rotating from P-384 to Ed25519 is a `400`, and rotating to Ed25519 while `KK_CONNECTOR_ED25519_ALLOWED=false` is a `403`.
 
 A key issued to a connector that has been revoked or has expired gets `401` but does not count toward the per-IP failed-key lockout (10 failures in 15 minutes): it is a known key, not a guess, and many connectors at one site using their keys after a revocation must not lock that site's address out of API key auth. Failed `/connectors/token` and `/connectors/rotate` requests don't count toward it either.
 
@@ -1243,7 +1305,7 @@ URLs and webhook secrets are stored encrypted (AES-256-GCM, key derived from `KK
 | `cert.expiring` | The daily expiry check found a certificate inside its renewal window |
 | `cert.revoked` | A certificate was revoked |
 | `cert.replacement_requested` | The CA asked for early replacement (ACME ARI) |
-| `domain.verification_failed` | A verified domain failed its daily TXT re-check |
+| `domain.verification_failed` | A verified domain failed its daily TXT re-check: the record is gone (`reason: TXT verification record not found`), or DNS lookups for it got no answer on 3 daily checks in a row (`reason` says it could not be checked, `dnsError` has the last DNS error code) |
 | `endpoint.scan_failed` | A monitored endpoint started failing: connection error, incomplete or untrusted chain, or expired certificate. Sent when a probe's result changes from healthy (or no previous result) to failing, not on every failing scan. |
 | `deploy.failed` | A connector reported a target entering `failed` or `rolled_back` (see [Connector alerts](#connector-alerts)) |
 | `connector.stale` | A connector has not been seen for 24 hours; once per outage |

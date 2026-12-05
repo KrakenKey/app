@@ -17,6 +17,35 @@ import type {
 } from '@krakenkey/shared';
 
 /**
+ * Key size in bits (RSA modulus or ECDSA curve size) for each key type
+ */
+const KEY_SIZES: Record<KeyType, number> = {
+  'RSA-2048': 2048,
+  'RSA-3072': 3072,
+  'RSA-4096': 4096,
+  'ECDSA-P256': 256,
+  'ECDSA-P384': 384,
+};
+
+/**
+ * Key type the CSR generator selects by default. P-384 is one of the two
+ * curves (with P-521) that the NSA's December 2026 post-quantum advisory
+ * lists for ECDSA, so it is the default as a precaution.
+ */
+export const DEFAULT_KEY_TYPE: KeyType = 'ECDSA-P384';
+
+/**
+ * Key types offered by the CSR generator, in display order (default first)
+ */
+export const KEY_TYPE_OPTIONS: KeyType[] = [
+  'ECDSA-P384',
+  'ECDSA-P256',
+  'RSA-3072',
+  'RSA-4096',
+  'RSA-2048',
+];
+
+/**
  * Checks if WebCrypto API is available in the current browser
  */
 export function isBrowserCompatible(): boolean {
@@ -31,7 +60,7 @@ export function isBrowserCompatible(): boolean {
  * Generates a cryptographic key pair based on the selected key type
  * Uses WebCrypto API for secure key generation
  *
- * @param keyType - The type of key to generate (RSA-2048, RSA-4096, ECDSA-P256, ECDSA-P384)
+ * @param keyType - The type of key to generate (RSA-2048, RSA-3072, RSA-4096, ECDSA-P256, ECDSA-P384)
  * @returns Promise<CryptoKeyPair> - Key pair with private and public keys
  * @throws Error if key generation fails or browser doesn't support the algorithm
  */
@@ -53,6 +82,18 @@ export async function generateKeyPair(
             hash: 'SHA-256',
           },
           true, // extractable
+          ['sign', 'verify'],
+        )) as CryptoKeyPair;
+
+      case 'RSA-3072':
+        return (await crypto.subtle.generateKey(
+          {
+            name: 'RSASSA-PKCS1-v1_5',
+            modulusLength: 3072,
+            publicExponent: new Uint8Array([1, 0, 1]),
+            hash: 'SHA-256',
+          },
+          true,
           ['sign', 'verify'],
         )) as CryptoKeyPair;
 
@@ -298,14 +339,7 @@ export async function generateCsr(
 
     // Determine algorithm and key size
     const algorithm = keyType.startsWith('RSA') ? 'RSA' : 'ECDSA';
-    const keySize =
-      keyType === 'RSA-2048'
-        ? 2048
-        : keyType === 'RSA-4096'
-          ? 4096
-          : keyType === 'ECDSA-P256'
-            ? 256
-            : 384; // ECDSA-P384
+    const keySize = KEY_SIZES[keyType];
 
     return {
       csrPem,
@@ -354,6 +388,8 @@ export function getSecurityLevel(keyType: KeyType): string {
   switch (keyType) {
     case 'RSA-2048':
       return '~112-bit security';
+    case 'RSA-3072':
+      return '~128-bit security';
     case 'RSA-4096':
       return '~152-bit security';
     case 'ECDSA-P256':
@@ -372,6 +408,8 @@ export function getGenerationTime(keyType: KeyType): string {
   switch (keyType) {
     case 'RSA-2048':
       return '~1-2 seconds';
+    case 'RSA-3072':
+      return '~1-3 seconds';
     case 'RSA-4096':
       return '~2-5 seconds';
     case 'ECDSA-P256':

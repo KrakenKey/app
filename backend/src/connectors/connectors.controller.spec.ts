@@ -30,6 +30,7 @@ describe('ConnectorsController config summary', () => {
       {} as any,
       {} as any,
       {} as any,
+      { get: () => undefined } as any,
     );
     controller = new ConnectorsController(service, {} as any);
   });

@@ -6,7 +6,11 @@ export interface ApiErrorResponse {
   error: string;
   timestamp: string;
   path: string;
-  /** `plan_limit_exceeded` when a plan limit refused the request. */
+  /**
+   * `plan_limit_exceeded` when a plan limit refused the request;
+   * `connector_key_algorithm_not_allowed` when a connector's key algorithm
+   * is no longer accepted.
+   */
   code?: string;
   /** For plan limit errors: the limit, current usage and plan. */
   limit?: number;
@@ -14,6 +18,11 @@ export interface ApiErrorResponse {
   plan?: SubscriptionPlan;
   /** For plan limit errors: the next plan up, or null on the largest. */
   upgradeTo?: SubscriptionPlan | null;
+  /**
+   * For `connector_key_algorithm_not_allowed`: the key algorithms accepted,
+   * preferred first.
+   */
+  keyAlgorithms?: string[];
 }
 
 export interface PlanLimitExceededResponse {

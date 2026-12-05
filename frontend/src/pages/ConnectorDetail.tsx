@@ -40,6 +40,28 @@ import {
   TableCell,
 } from '../components/ui/Table';
 
+/** The connector's identity key algorithm, with a note for legacy Ed25519. */
+function IdentityKey({ algorithm }: { algorithm?: string | null }) {
+  switch (algorithm) {
+    case 'ecdsa-p384':
+      return <span>ECDSA P-384</span>;
+    case 'ed25519':
+      return (
+        <span>
+          Ed25519{' '}
+          <span className="text-zinc-500">
+            (moves to ECDSA P-384 the next time an updated connector starts)
+          </span>
+        </span>
+      );
+    case null:
+    case undefined:
+      return <span className="text-zinc-500">&mdash;</span>;
+    default:
+      return <span className="font-mono text-xs">{algorithm}</span>;
+  }
+}
+
 export default function ConnectorDetail() {
   const { id = '' } = useParams();
   const [connector, setConnector] = useState<Connector | null>(null);
@@ -307,6 +329,9 @@ export default function ConnectorDetail() {
             ) : (
               <span className="text-zinc-500">&mdash;</span>
             )}
+          </Field>
+          <Field label="Identity key">
+            <IdentityKey algorithm={connector.keyAlgorithm} />
           </Field>
         </div>
 

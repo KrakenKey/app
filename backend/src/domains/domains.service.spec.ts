@@ -24,6 +24,12 @@ jest.mock('crypto', () => {
   };
 });
 
+function dnsError(code: string): NodeJS.ErrnoException {
+  const err: NodeJS.ErrnoException = new Error(`queryTxt ${code} example.com`);
+  err.code = code;
+  return err;
+}
+
 describe('DomainsService', () => {
   let service: DomainsService;
   let mockRepository: Record<string, jest.Mock>;
@@ -248,26 +254,117 @@ describe('DomainsService', () => {
         BadRequestException,
       );
     });
+
+    it('says the record is not found when the name has no TXT records (ENODATA)', async () => {
+      mockRepository.findOne.mockResolvedValue({ ...mockDomain });
+      mockResolveTxt.mockRejectedValue(dnsError('ENODATA'));
+
+      await expect(service.verify(userId, 'domain-uuid-1')).rejects.toThrow(
+        'Verification TXT record not found',
+      );
+      expect(mockRepository.save).not.toHaveBeenCalled();
+    });
+
+    it('says the name does not exist on NXDOMAIN (ENOTFOUND)', async () => {
+      mockRepository.findOne.mockResolvedValue({ ...mockDomain });
+      mockResolveTxt.mockRejectedValue(dnsError('ENOTFOUND'));
+
+      await expect(service.verify(userId, 'domain-uuid-1')).rejects.toThrow(
+        'example.com does not exist in DNS (ENOTFOUND)',
+      );
+    });
+
+    it.each(['ESERVFAIL', 'ETIMEOUT', 'ECONNREFUSED'])(
+      'asks to try again when the lookup gets no answer (%s)',
+      async (code) => {
+        mockRepository.findOne.mockResolvedValue({ ...mockDomain });
+        mockResolveTxt.mockRejectedValue(dnsError(code));
+
+        const err: unknown = await service
+          .verify(userId, 'domain-uuid-1')
+          .catch((e: unknown) => e);
+
+        expect(err).toBeInstanceOf(BadRequestException);
+        const message = (err as BadRequestException).message;
+        expect(message).toContain(
+          `could not look up TXT records for example.com (${code})`,
+        );
+        expect(message).toContain('try again');
+        expect(message).not.toContain('not found');
+        expect(mockRepository.save).not.toHaveBeenCalled();
+      },
+    );
   });
 
   // ─── checkVerificationRecord ──────────────────────────────────────────
   describe('checkVerificationRecord', () => {
-    it('returns true when TXT record present', async () => {
-      mockResolveTxt.mockResolvedValue([[mockDomain.verificationCode]]);
+    it('is verified when a TXT record carries the code', async () => {
+      mockResolveTxt.mockResolvedValue([
+        ['v=spf1 -all'],
+        [mockDomain.verificationCode],
+      ]);
 
-      expect(await service.checkVerificationRecord(mockDomain)).toBe(true);
+      expect(await service.checkVerificationRecord(mockDomain)).toEqual({
+        status: 'verified',
+      });
     });
 
-    it('returns false when TXT record missing', async () => {
-      mockResolveTxt.mockResolvedValue([['unrelated']]);
+    it('is verified when the code is split across TXT chunks', async () => {
+      const code = mockDomain.verificationCode;
+      mockResolveTxt.mockResolvedValue([[code.slice(0, 10), code.slice(10)]]);
 
-      expect(await service.checkVerificationRecord(mockDomain)).toBe(false);
+      expect(await service.checkVerificationRecord(mockDomain)).toEqual({
+        status: 'verified',
+      });
     });
 
-    it('returns false on DNS error', async () => {
+    it('is missing when TXT records exist but none carry the code', async () => {
+      mockResolveTxt.mockResolvedValue([
+        ['unrelated'],
+        ['krakenkey-site-verification=other'],
+      ]);
+
+      expect(await service.checkVerificationRecord(mockDomain)).toEqual({
+        status: 'missing',
+      });
+    });
+
+    it.each(['ENODATA', 'ENOTFOUND'])(
+      'is missing on a definitive DNS answer (%s)',
+      async (code) => {
+        mockResolveTxt.mockRejectedValue(dnsError(code));
+
+        expect(await service.checkVerificationRecord(mockDomain)).toEqual({
+          status: 'missing',
+          errorCode: code,
+        });
+      },
+    );
+
+    it.each([
+      'ESERVFAIL',
+      'ETIMEOUT',
+      'ECONNREFUSED',
+      'EREFUSED',
+      'ECONNRESET',
+      'EBADRESP',
+      'ECANCELLED',
+    ])('is inconclusive when the lookup gets no answer (%s)', async (code) => {
+      mockResolveTxt.mockRejectedValue(dnsError(code));
+
+      expect(await service.checkVerificationRecord(mockDomain)).toEqual({
+        status: 'inconclusive',
+        errorCode: code,
+      });
+    });
+
+    it('is inconclusive on an error without a code', async () => {
       mockResolveTxt.mockRejectedValue(new Error('SERVFAIL'));
 
-      expect(await service.checkVerificationRecord(mockDomain)).toBe(false);
+      expect(await service.checkVerificationRecord(mockDomain)).toEqual({
+        status: 'inconclusive',
+        errorCode: 'UNKNOWN',
+      });
     });
   });
 

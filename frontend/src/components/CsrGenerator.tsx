@@ -15,6 +15,8 @@ import type {
 } from '@krakenkey/shared';
 import { useDomains } from '../hooks/useDomains';
 import {
+  DEFAULT_KEY_TYPE,
+  KEY_TYPE_OPTIONS,
   generateCsr,
   isBrowserCompatible,
   getSecurityLevel,
@@ -57,7 +59,7 @@ export default function CsrGenerator({
   const [sanIpAddresses, setSanIpAddresses] = useState<string[]>([]);
   const [sanEmailAddresses, setSanEmailAddresses] = useState<string[]>([]);
 
-  const [keyType, setKeyType] = useState<KeyType>('ECDSA-P384');
+  const [keyType, setKeyType] = useState<KeyType>(DEFAULT_KEY_TYPE);
 
   // Generation state
   const [generating, setGenerating] = useState(false);
@@ -558,9 +560,7 @@ export default function CsrGenerator({
         </h4>
 
         <div className="space-y-2">
-          {(
-            ['ECDSA-P384', 'ECDSA-P256', 'RSA-4096', 'RSA-2048'] as KeyType[]
-          ).map((kt) => (
+          {KEY_TYPE_OPTIONS.map((kt) => (
             <label
               key={kt}
               className={`flex items-center gap-3 p-3 rounded-lg border-2 cursor-pointer transition-colors ${
@@ -584,7 +584,7 @@ export default function CsrGenerator({
               <span className="text-xs text-zinc-500 ml-auto">
                 {getSecurityLevel(kt)} &bull; {getGenerationTime(kt)}
               </span>
-              {kt === 'ECDSA-P384' && (
+              {kt === DEFAULT_KEY_TYPE && (
                 <Badge variant="success">Recommended</Badge>
               )}
             </label>
@@ -595,8 +595,17 @@ export default function CsrGenerator({
           <div className="mt-3 bg-amber-500/10 border border-amber-500/30 rounded-lg p-3 text-sm text-amber-400 flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
             RSA 2048 is the minimum strength allowed by Let's Encrypt. For
-            better security, we recommend RSA 4096 or ECDSA P-384.
+            better security, we recommend ECDSA P-384, or RSA 3072 if you need
+            RSA.
           </div>
+        )}
+
+        {keyType === 'ECDSA-P256' && (
+          <p className="mt-3 text-sm text-zinc-400">
+            P-256 still works. The NSA's December 2026 post-quantum advisory
+            lists only P-384 and P-521 for ECDSA, so we recommend P-384 as a
+            precaution.
+          </p>
         )}
       </Card>
 

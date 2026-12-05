@@ -164,6 +164,12 @@ Sells plans through a SaaS contract listing in AWS Marketplace. See [Integration
 
 Links in emails point at `https://<KK_APP_DOMAIN>`.
 
+### Connectors
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `KK_CONNECTOR_ED25519_ALLOWED` | No | `true` | `false` stops accepting Ed25519 connector identity keys: enrolling with one and exchanging one for a short-lived key answer `403` with `code: "connector_key_algorithm_not_allowed"` and the accepted `keyAlgorithms`. An Ed25519 connector can still rotate to ECDSA P-384, so connectors that update finish moving by themselves. Turn it off only once the connector list shows no Ed25519 connector left that still runs, since connectors too old to rotate stop getting keys. See [API_REFERENCE.md](API_REFERENCE.md#connector-identity-keys) |
+
 ### Probe Service Keys
 
 | Variable | Required | Default | Description |

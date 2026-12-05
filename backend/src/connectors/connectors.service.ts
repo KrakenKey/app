@@ -8,10 +8,14 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { ConfigService } from '@nestjs/config';
 import { IsNull, Repository } from 'typeorm';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, type KeyObject } from 'node:crypto';
 import {
   CONNECTOR_ENROLLMENT_TOKEN_PREFIX,
+  CONNECTOR_KEY_ALGORITHM_NOT_ALLOWED,
+  CONNECTOR_KEY_ALGORITHMS,
+  CONNECTOR_PREFERRED_KEY_ALGORITHM,
   CONNECTOR_ENROLLMENT_TOKEN_TTL_SECONDS,
   CONNECTOR_KEY_TTL_SECONDS,
   CONNECTOR_MAX_CLOCK_SKEW_SECONDS,
@@ -19,6 +23,7 @@ import {
   type ConnectorConfigSummary,
   type ConnectorEnrollResponse,
   type ConnectorEnrollmentTokenResponse,
+  type ConnectorKeyAlgorithm,
   type ConnectorScope,
   type ConnectorTokenResponse,
   type CreateConnectorResponse,
@@ -28,11 +33,13 @@ import { AuthService } from '../auth/auth.service';
 import { PlanLimitsService } from '../billing/limits/plan-limits.service';
 import { ConnectorNonceStore } from './connector-nonce.store';
 import {
-  parsePublicKey,
+  isKeyAlgorithm,
+  parseConnectorPublicKey,
   parseTimestamp,
-  rotateMessage,
-  tokenMessage,
-  verifySignature,
+  rotateMessageFor,
+  rotationUsesV2,
+  tokenMessageFor,
+  verifyConnectorSignature,
 } from './connector-crypto';
 import type {
   ConnectorEnrollDto,
@@ -52,6 +59,34 @@ export const INVALID_CONNECTOR_CREDENTIALS = 'Invalid connector credentials';
 /** Source recorded on keys issued to connectors. */
 export const CONNECTOR_KEY_SOURCE = 'connector';
 
+/**
+ * Strength order of key algorithms: a rotation may not go to a lower one.
+ * A new algorithm gets the next number.
+ */
+const KEY_ALGORITHM_RANK: Record<ConnectorKeyAlgorithm, number> = {
+  ed25519: 0,
+  'ecdsa-p384': 1,
+};
+
+const KEY_ALGORITHM_NAMES: Record<ConnectorKeyAlgorithm, string> = {
+  ed25519: 'Ed25519',
+  'ecdsa-p384': 'ECDSA P-384',
+};
+
+/**
+ * Whether Ed25519 connector keys are still accepted for enrollment and key
+ * exchange. On unless KK_CONNECTOR_ED25519_ALLOWED=false. Rotating away
+ * from Ed25519 always works, so connectors can finish moving to P-384
+ * after it is turned off.
+ */
+export function ed25519Allowed(config: ConfigService): boolean {
+  return (
+    (config.get<string>('KK_CONNECTOR_ED25519_ALLOWED') ?? '')
+      .trim()
+      .toLowerCase() !== 'false'
+  );
+}
+
 /** kkce_ + base64url of 32 random bytes. */
 function newEnrollmentToken(): string {
   return `${CONNECTOR_ENROLLMENT_TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`;
@@ -67,7 +102,40 @@ export class ConnectorsService {
     private readonly authService: AuthService,
     private readonly planLimits: PlanLimitsService,
     private readonly nonces: ConnectorNonceStore,
+    private readonly config: ConfigService,
   ) {}
+
+  /** Algorithms accepted for new keys, preferred first. */
+  acceptedKeyAlgorithms(): ConnectorKeyAlgorithm[] {
+    const all = [
+      CONNECTOR_PREFERRED_KEY_ALGORITHM,
+      ...CONNECTOR_KEY_ALGORITHMS.filter(
+        (a) => a !== CONNECTOR_PREFERRED_KEY_ALGORITHM,
+      ),
+    ];
+    return ed25519Allowed(this.config)
+      ? all
+      : all.filter((a) => a !== 'ed25519');
+  }
+
+  /**
+   * 403 with code connector_key_algorithm_not_allowed and the accepted
+   * algorithms, so a connector knows to rotate.
+   */
+  private refuseAlgorithm(
+    algorithm: ConnectorKeyAlgorithm,
+    what: string,
+  ): never {
+    const accepted = this.acceptedKeyAlgorithms();
+    throw new ForbiddenException({
+      message: `${KEY_ALGORITHM_NAMES[algorithm]} connector keys are no longer accepted for ${what}; use ${accepted
+        .map((a) => KEY_ALGORITHM_NAMES[a])
+        .join(' or ')} (update the connector; it moves its key by itself)`,
+      error: 'Forbidden',
+      code: CONNECTOR_KEY_ALGORITHM_NOT_ALLOWED,
+      keyAlgorithms: accepted,
+    });
+  }
 
   // --- Dashboard ------------------------------------------------------------
 
@@ -361,10 +429,22 @@ export class ConnectorsService {
     dto: ConnectorEnrollDto,
     ip?: string,
   ): Promise<ConnectorEnrollResponse> {
-    if (!parsePublicKey(dto.publicKey)) {
+    // Connectors from before keyAlgorithm send none: they are Ed25519
+    const keyAlgorithm = dto.keyAlgorithm ?? 'ed25519';
+    if (!isKeyAlgorithm(keyAlgorithm)) {
+      throw new BadRequestException('keyAlgorithm is not supported');
+    }
+    if (!parseConnectorPublicKey(keyAlgorithm, dto.publicKey)) {
       throw new BadRequestException(
-        'publicKey is not a valid Ed25519 public key',
+        `publicKey is not a valid ${KEY_ALGORITHM_NAMES[keyAlgorithm]} public key`,
       );
+    }
+    // Before the token is touched, so a refused algorithm does not use it up
+    if (!this.acceptedKeyAlgorithms().includes(keyAlgorithm)) {
+      this.logger.warn(
+        `Connector enrollment refused${ip ? ` from ${ip}` : ''}: ${keyAlgorithm} keys are not accepted`,
+      );
+      this.refuseAlgorithm(keyAlgorithm, 'enrollment');
     }
     // Every token, well-formed or not, gets the same HMAC and the same
     // conditional UPDATE, so a refusal takes the same work whatever the
@@ -377,6 +457,7 @@ export class ConnectorsService {
         enrollmentTokenHash: null,
         enrollmentTokenExpiresAt: null,
         publicKey: dto.publicKey,
+        keyAlgorithm,
         enrolledAt: now,
         lastSeenAt: now,
         staleAlertedAt: null,
@@ -403,9 +484,9 @@ export class ConnectorsService {
       );
     }
     this.logger.log(
-      `Connector ${row.id} (user ${row.userId}) enrolled${ip ? ` from ${ip}` : ''}`,
+      `Connector ${row.id} (user ${row.userId}) enrolled with ${keyAlgorithm}${ip ? ` from ${ip}` : ''}`,
     );
-    return { connectorId: row.id, name: row.name };
+    return { connectorId: row.id, name: row.name, keyAlgorithm };
   }
 
   private refuseEnrollment(reason: string, ip?: string): never {
@@ -422,9 +503,22 @@ export class ConnectorsService {
   ): Promise<ConnectorTokenResponse> {
     const connector = await this.authenticate(
       dto,
-      tokenMessage(dto.connectorId, dto.timestamp, dto.nonce),
+      (c) =>
+        tokenMessageFor(
+          c.keyAlgorithm,
+          dto.connectorId,
+          dto.timestamp,
+          dto.nonce,
+        ),
       ip,
     );
+    // After the signature, so only the connector itself learns this
+    if (!this.acceptedKeyAlgorithms().includes(connector.keyAlgorithm)) {
+      this.logger.warn(
+        `Connector ${connector.id} refused${ip ? ` from ${ip}` : ''}: ${connector.keyAlgorithm} keys are not accepted`,
+      );
+      this.refuseAlgorithm(connector.keyAlgorithm, 'key exchange');
+    }
 
     const key = await this.authService.createEphemeralApiKey(
       connector.userId,
@@ -454,46 +548,80 @@ export class ConnectorsService {
     this.logger.log(
       `Connector ${connector.id} (user ${connector.userId}) got key ${key.id}${ip ? ` from ${ip}` : ''}`,
     );
-    return { apiKey: key.apiKey, expiresAt: key.expiresAt.toISOString() };
+    return {
+      apiKey: key.apiKey,
+      expiresAt: key.expiresAt.toISOString(),
+      keyAlgorithm: connector.keyAlgorithm,
+      keyAlgorithms: this.acceptedKeyAlgorithms(),
+    };
   }
 
   /**
-   * Replaces the connector's public key, signed by the current one, and
-   * revokes every key issued so far. Rotating is what a connector does
-   * after a suspected compromise of its host, so keys minted under the old
-   * key must not outlive it; the connector gets a fresh one with the new
-   * key right after.
+   * Replaces the connector's public key and revokes every key issued so
+   * far. Rotating is what a connector does after a suspected compromise of
+   * its host, so keys minted under the old key must not outlive it; the
+   * connector gets a fresh one with the new key right after.
+   *
+   * The current key always signs, verified with the stored algorithm.
+   * Ed25519 to Ed25519 keeps the V1 message for connectors in the field.
+   * Every other rotation (Ed25519 to P-384, P-384 to P-384) signs the V2
+   * message, which names both algorithms, with both keys: the new key's
+   * signature proves the connector holds it. A rotation to a weaker
+   * algorithm is refused.
    */
   async rotate(dto: ConnectorRotateDto, ip?: string): Promise<void> {
-    if (!parsePublicKey(dto.newPublicKey)) {
+    const newKeyAlgorithm = dto.newKeyAlgorithm ?? 'ed25519';
+    if (!isKeyAlgorithm(newKeyAlgorithm)) {
+      throw new BadRequestException('newKeyAlgorithm is not supported');
+    }
+    const newKey = parseConnectorPublicKey(newKeyAlgorithm, dto.newPublicKey);
+    if (!newKey) {
       throw new BadRequestException(
-        'newPublicKey is not a valid Ed25519 public key',
+        `newPublicKey is not a valid ${KEY_ALGORITHM_NAMES[newKeyAlgorithm]} public key`,
       );
     }
     const connector = await this.authenticate(
       dto,
-      rotateMessage(
-        dto.connectorId,
-        dto.newPublicKey,
-        dto.timestamp,
-        dto.nonce,
-      ),
+      (c) =>
+        rotateMessageFor(
+          c.keyAlgorithm,
+          newKeyAlgorithm,
+          dto.connectorId,
+          dto.newPublicKey,
+          dto.timestamp,
+          dto.nonce,
+        ),
       ip,
+      (c, message) =>
+        this.newKeySigned(c, newKeyAlgorithm, newKey, message, dto),
     );
-    // Checked after the signature, so only the connector learns this
+    // Checked after the signatures, so only the connector learns these
     if (dto.newPublicKey === connector.publicKey) {
       throw new BadRequestException(
         'newPublicKey must differ from the current key',
       );
     }
+    if (
+      KEY_ALGORITHM_RANK[newKeyAlgorithm] <
+      KEY_ALGORITHM_RANK[connector.keyAlgorithm]
+    ) {
+      throw new BadRequestException(
+        `A ${KEY_ALGORITHM_NAMES[connector.keyAlgorithm]} key can't be rotated to ${KEY_ALGORITHM_NAMES[newKeyAlgorithm]}`,
+      );
+    }
+    if (!this.acceptedKeyAlgorithms().includes(newKeyAlgorithm)) {
+      this.refuseAlgorithm(newKeyAlgorithm, 'new keys');
+    }
     const result = await this.connectorRepo.update(
       {
         id: connector.id,
         publicKey: connector.publicKey!,
+        keyAlgorithm: connector.keyAlgorithm,
         revokedAt: IsNull(),
       },
       {
         publicKey: dto.newPublicKey,
+        keyAlgorithm: newKeyAlgorithm,
         lastSeenAt: new Date(),
         staleAlertedAt: null,
       },
@@ -503,15 +631,41 @@ export class ConnectorsService {
     }
     const keys = await this.authService.revokeConnectorKeys(connector.id);
     this.logger.log(
-      `Connector ${connector.id} rotated its key${ip ? ` from ${ip}` : ''}; ${keys} live key(s) revoked`,
+      `Connector ${connector.id} rotated its key (${connector.keyAlgorithm} to ${newKeyAlgorithm})${ip ? ` from ${ip}` : ''}; ${keys} live key(s) revoked`,
+    );
+  }
+
+  /**
+   * The new key's proof of possession for a V2 rotation: its signature
+   * over the same message. V1 (Ed25519 to Ed25519) has none, as before.
+   */
+  private newKeySigned(
+    connector: Connector,
+    newKeyAlgorithm: ConnectorKeyAlgorithm,
+    newKey: KeyObject,
+    message: string,
+    dto: ConnectorRotateDto,
+  ): boolean {
+    if (!rotationUsesV2(connector.keyAlgorithm, newKeyAlgorithm)) {
+      return true;
+    }
+    return (
+      typeof dto.newKeySignature === 'string' &&
+      verifyConnectorSignature(
+        newKeyAlgorithm,
+        newKey,
+        message,
+        dto.newKeySignature,
+      )
     );
   }
 
   /**
    * Checks a signed request: the connector exists, is enrolled and not
    * revoked, the timestamp is within CONNECTOR_MAX_CLOCK_SKEW_SECONDS, the
-   * signature is valid for its current key, and the nonce is new. Every
-   * failure is the same 401.
+   * signature is valid for its current key under the algorithm stored for
+   * it (the message is built for that algorithm too), any extra check
+   * passes, and the nonce is new. Every failure is the same 401.
    */
   private async authenticate(
     dto: {
@@ -520,8 +674,9 @@ export class ConnectorsService {
       nonce: string;
       signature: string;
     },
-    message: string,
+    messageFor: (connector: Connector) => string,
     ip?: string,
+    extraCheck?: (connector: Connector, message: string) => boolean,
   ): Promise<Connector> {
     const connector = await this.connectorRepo.findOne({
       where: { id: dto.connectorId },
@@ -548,9 +703,21 @@ export class ConnectorsService {
       );
     }
 
-    const publicKey = parsePublicKey(connector.publicKey);
-    if (!publicKey || !verifySignature(publicKey, message, dto.signature)) {
+    // The stored algorithm, never one the request names
+    const algorithm = connector.keyAlgorithm;
+    if (!isKeyAlgorithm(algorithm)) {
+      this.refuseCredentials(connector.id, 'unknown stored key algorithm', ip);
+    }
+    const message = messageFor(connector);
+    const publicKey = parseConnectorPublicKey(algorithm, connector.publicKey);
+    if (
+      !publicKey ||
+      !verifyConnectorSignature(algorithm, publicKey, message, dto.signature)
+    ) {
       this.refuseCredentials(connector.id, 'bad signature', ip);
+    }
+    if (extraCheck && !extraCheck(connector, message)) {
+      this.refuseCredentials(connector.id, 'bad new key signature', ip);
     }
 
     // Only after the signature, so nobody else can use up a nonce
@@ -663,6 +830,7 @@ export function toDto(c: Connector): ConnectorDto {
     version: c.version,
     os: c.os,
     arch: c.arch,
+    keyAlgorithm: c.publicKey ? c.keyAlgorithm : null,
     createdAt: c.createdAt.toISOString(),
   };
 }

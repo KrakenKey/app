@@ -34,7 +34,7 @@ Three connector categories use the same limit on every tier:
 Why these numbers:
 
 - **Enroll and rotate** happen once per connector install and rarely after, so 10 a minute per address is plenty and keeps token guessing (pointless against 256-bit tokens anyway) and junk traffic cheap to absorb.
-- **Token exchange** happens about once an hour per connector (keys last an hour). An MSP can run up to 50 connectors behind one NAT address, and after a power cut or a host image update they all restart and ask for a key within the same minute. 60 a minute per address lets all 50 through with room for retries, while each request still costs a forger a valid Ed25519 signature, so a higher limit doesn't weaken anything.
+- **Token exchange** happens about once an hour per connector (keys last an hour). An MSP can run up to 50 connectors behind one NAT address, and after a power cut or a host image update they all restart and ask for a key within the same minute. 60 a minute per address lets all 50 through with room for retries, while each request still costs a forger a valid signature by the connector's identity key, so a higher limit doesn't weaken anything.
 - **Reports** are counted per connector, keyed by the connector behind the `kk_` key (`connector:<id>`), not against the owner's write bucket, so one busy connector can't use up the owner's other API requests and 50 connectors don't share one budget. A connector reports after each step of a deployment run (pending, staged, activated, verified) plus a periodic check-in, which fits in 60 an hour with headroom. A key that isn't a connector's (the route refuses it with `403`) is tracked by IP.
 
 ---

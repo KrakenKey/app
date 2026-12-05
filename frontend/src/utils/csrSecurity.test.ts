@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { sanitizeErrorMessage } from './csrGenerator';
+import { DEFAULT_KEY_TYPE, sanitizeErrorMessage } from './csrGenerator';
 import {
   validateCommonName,
   validateOrganization,
@@ -198,11 +198,9 @@ MIIDXTCCAkWgAwIBAgIJAJC1HiIAZAiUMA0GCSqGSIb3Qw0BAQsFADA=
   });
 
   describe('Key Type Security', () => {
-    it('should default to ECDSA-P384 (strongest option)', () => {
-      // Verify the default key type is the strongest available
-      // This test validates the component's default state
-      const defaultKeyType = 'ECDSA-P384';
-      expect(defaultKeyType).toBe('ECDSA-P384');
+    it('should default to ECDSA-P384', () => {
+      // The CSR generator component starts with this key type selected
+      expect(DEFAULT_KEY_TYPE).toBe('ECDSA-P384');
     });
   });
 });

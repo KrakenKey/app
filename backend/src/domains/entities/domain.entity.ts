@@ -29,6 +29,16 @@ export class Domain {
   @Column({ default: false })
   isVerified: boolean;
 
+  /**
+   * Consecutive daily re-checks whose DNS lookup failed without an answer
+   * (SERVFAIL, timeout, refused, ...). Reset to 0 by any definitive answer.
+   * The domain is unverified once it reaches the monitor's limit. Internal
+   * state for DomainMonitorService: not loaded unless asked for.
+   */
+  @ApiHideProperty()
+  @Column({ type: 'integer', default: 0, select: false })
+  verificationCheckFailures?: number;
+
   @ManyToOne(() => User, (user) => user.domains)
   @JoinColumn({ name: 'userId' })
   owner: User;

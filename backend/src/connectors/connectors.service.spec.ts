@@ -10,7 +10,12 @@ import {
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { ConnectorsService } from './connectors.service';
 import { PlanLimitsService } from '../billing/limits/plan-limits.service';
-import { rotateMessage, tokenMessage } from './connector-crypto';
+import {
+  rotateMessage,
+  rotateMessageFor,
+  tokenMessage,
+  tokenMessageFor,
+} from './connector-crypto';
 
 const ID = '3f1c2b9e-1111-4111-8111-111111111111';
 
@@ -41,6 +46,34 @@ function signed(
   return { connectorId: ID, timestamp, nonce, signature };
 }
 
+function p384Pair() {
+  const { publicKey, privateKey } = generateKeyPairSync('ec', {
+    namedCurve: 'P-384',
+  });
+  return {
+    privateKey,
+    publicB64: publicKey
+      .export({ format: 'der', type: 'spki' })
+      .toString('base64'),
+  };
+}
+
+type AnyKey = ReturnType<typeof keyPair> | ReturnType<typeof p384Pair>;
+
+/** Signs as the given algorithm would: Ed25519, or ECDSA SHA-384 DER. */
+function signAs(
+  algorithm: 'ed25519' | 'ecdsa-p384',
+  key: AnyKey,
+  msg: string,
+): string {
+  const data = Buffer.from(msg, 'utf8');
+  return (
+    algorithm === 'ed25519'
+      ? sign(null, data, key.privateKey)
+      : sign('sha384', data, { key: key.privateKey, dsaEncoding: 'der' })
+  ).toString('base64');
+}
+
 describe('ConnectorsService', () => {
   const key = keyPair();
   let row: Record<string, any>;
@@ -52,6 +85,7 @@ describe('ConnectorsService', () => {
     getResourceCountUserIds: jest.Mock;
   };
   let nonces: { claim: jest.Mock };
+  let env: Record<string, string>;
   let svc: ConnectorsService;
 
   const enrolled = (over: Record<string, unknown> = {}) => ({
@@ -63,6 +97,7 @@ describe('ConnectorsService', () => {
     allowedCertIds: [7],
     allowedDomainIds: null,
     publicKey: key.publicB64,
+    keyAlgorithm: 'ed25519',
     enrolledAt: new Date(),
     revokedAt: null,
     lastSeenAt: null,
@@ -120,6 +155,7 @@ describe('ConnectorsService', () => {
       getResourceCountUserIds: jest.fn().mockResolvedValue(['u1']),
     };
     nonces = { claim: jest.fn().mockResolvedValue(true) };
+    env = {};
     // The real limit check, counting through the connector repository
     const users = {
       findOne: jest.fn().mockResolvedValue({ id: 'u1', organizationId: null }),
@@ -141,6 +177,7 @@ describe('ConnectorsService', () => {
       auth as any,
       planLimits,
       nonces as any,
+      { get: (k: string) => env[k] } as any,
     );
   });
 
@@ -433,6 +470,7 @@ describe('ConnectorsService', () => {
       await expect(svc.enroll(dto())).resolves.toEqual({
         connectorId: ID,
         name: 'web-01',
+        keyAlgorithm: 'ed25519',
       });
       expect(qb.where).toHaveBeenCalledWith('"enrollmentTokenHash" = :hash', {
         hash: `hash(${token})`,
@@ -447,6 +485,7 @@ describe('ConnectorsService', () => {
         expect.objectContaining({
           enrollmentTokenHash: null,
           publicKey: key.publicB64,
+          keyAlgorithm: 'ed25519',
           enrolledAt: expect.any(Date),
           version: '0.2.0',
         }),
@@ -494,6 +533,8 @@ describe('ConnectorsService', () => {
       await expect(svc.exchangeToken(signed(key))).resolves.toEqual({
         apiKey: 'kk_short',
         expiresAt: '2026-10-10T15:00:00.000Z',
+        keyAlgorithm: 'ed25519',
+        keyAlgorithms: ['ecdsa-p384', 'ed25519'],
       });
       expect(auth.createEphemeralApiKey).toHaveBeenCalledWith(
         'u1',
@@ -647,6 +688,392 @@ describe('ConnectorsService', () => {
       await expect(svc.rotate(rotateDto(key, 'AAAA'))).rejects.toThrow(
         BadRequestException,
       );
+    });
+  });
+
+  describe('key algorithms', () => {
+    const p384 = p384Pair();
+    const token = `kkce_${'b'.repeat(43)}`;
+    const at = (s: number) =>
+      new Date(Date.now() + s * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+    /** A token request signed as `algorithm` with `signer`. */
+    const tokenDto = (
+      algorithm: 'ed25519' | 'ecdsa-p384',
+      signer: AnyKey,
+      over: { timestamp?: string; nonce?: string } = {},
+    ) => {
+      const timestamp = over.timestamp ?? now();
+      const nonce = over.nonce ?? NONCE;
+      return {
+        connectorId: ID,
+        timestamp,
+        nonce,
+        signature: signAs(
+          algorithm,
+          signer,
+          tokenMessageFor(algorithm, ID, timestamp, nonce),
+        ),
+      };
+    };
+
+    /**
+     * A rotation from `current` (held by `oldKey`) to a new P-384 key,
+     * signed by both keys over the V2 message unless told otherwise.
+     */
+    const rotateDto = (
+      current: 'ed25519' | 'ecdsa-p384',
+      oldKey: AnyKey,
+      newKey: AnyKey = p384Pair(),
+      over: {
+        newKeyAlgorithm?: 'ed25519' | 'ecdsa-p384';
+        newKeySigner?: AnyKey | null;
+        messageCurrent?: 'ed25519' | 'ecdsa-p384';
+      } = {},
+    ) => {
+      const newKeyAlgorithm = over.newKeyAlgorithm ?? 'ecdsa-p384';
+      const timestamp = now();
+      const msg = rotateMessageFor(
+        over.messageCurrent ?? current,
+        newKeyAlgorithm,
+        ID,
+        newKey.publicB64,
+        timestamp,
+        NONCE,
+      );
+      const newKeySigner =
+        over.newKeySigner === undefined ? newKey : over.newKeySigner;
+      return {
+        connectorId: ID,
+        newKeyAlgorithm,
+        newPublicKey: newKey.publicB64,
+        timestamp,
+        nonce: NONCE,
+        signature: signAs(current, oldKey, msg),
+        ...(newKeySigner
+          ? { newKeySignature: signAs(newKeyAlgorithm, newKeySigner, msg) }
+          : {}),
+      };
+    };
+
+    const refusedToken = async (dto: any) => {
+      const err = await svc.exchangeToken(dto).catch((e) => e);
+      expect(err).toBeInstanceOf(UnauthorizedException);
+      expect(err.message).toBe('Invalid connector credentials');
+      expect(auth.createEphemeralApiKey).not.toHaveBeenCalled();
+    };
+
+    it('enrolls a P-384 key and stores its algorithm', async () => {
+      qb.execute.mockResolvedValue({
+        raw: [{ id: ID, name: 'web-01', userId: 'u1' }],
+      });
+      await expect(
+        svc.enroll({
+          token,
+          keyAlgorithm: 'ecdsa-p384',
+          publicKey: p384.publicB64,
+          version: '0.4.0',
+          os: 'linux',
+          arch: 'amd64',
+        } as any),
+      ).resolves.toEqual({
+        connectorId: ID,
+        name: 'web-01',
+        keyAlgorithm: 'ecdsa-p384',
+      });
+      expect(qb.set).toHaveBeenCalledWith(
+        expect.objectContaining({
+          publicKey: p384.publicB64,
+          keyAlgorithm: 'ecdsa-p384',
+        }),
+      );
+    });
+
+    it('refuses a key that does not match the named algorithm, before the token', async () => {
+      for (const [keyAlgorithm, publicKey] of [
+        ['ecdsa-p384', key.publicB64],
+        ['ed25519', p384.publicB64],
+        [undefined, p384.publicB64],
+        ['rsa', p384.publicB64],
+      ]) {
+        await expect(
+          svc.enroll({
+            token,
+            keyAlgorithm,
+            publicKey,
+            version: 'v',
+            os: 'o',
+            arch: 'a',
+          } as any),
+        ).rejects.toThrow(BadRequestException);
+      }
+      expect(qb.execute).not.toHaveBeenCalled();
+    });
+
+    it('issues a key for a P-384 signature over the V2 message', async () => {
+      row = enrolled({ publicKey: p384.publicB64, keyAlgorithm: 'ecdsa-p384' });
+      await expect(
+        svc.exchangeToken(tokenDto('ecdsa-p384', p384)),
+      ).resolves.toEqual(
+        expect.objectContaining({
+          apiKey: 'kk_short',
+          keyAlgorithm: 'ecdsa-p384',
+          keyAlgorithms: ['ecdsa-p384', 'ed25519'],
+        }),
+      );
+      expect(nonces.claim).toHaveBeenCalledWith(ID, NONCE);
+    });
+
+    it('verifies with the stored algorithm only', async () => {
+      // A P-384 signature claimed against an Ed25519 connector
+      await refusedToken(tokenDto('ecdsa-p384', p384));
+      // An Ed25519 signature against a P-384 connector, over either message
+      row = enrolled({ publicKey: p384.publicB64, keyAlgorithm: 'ecdsa-p384' });
+      await refusedToken(tokenDto('ed25519', key));
+      await refusedToken(signed(key));
+      // A P-384 key's signature over the V1 message (no algorithm line)
+      const timestamp = now();
+      await refusedToken({
+        connectorId: ID,
+        timestamp,
+        nonce: NONCE,
+        signature: signAs(
+          'ecdsa-p384',
+          p384,
+          tokenMessage(ID, timestamp, NONCE),
+        ),
+      });
+      // The stored key is P-384 but the row says Ed25519, or something unknown
+      row = enrolled({ publicKey: p384.publicB64, keyAlgorithm: 'ed25519' });
+      await refusedToken(tokenDto('ecdsa-p384', p384));
+      row = enrolled({ publicKey: p384.publicB64, keyAlgorithm: 'mldsa' });
+      await refusedToken(tokenDto('ecdsa-p384', p384));
+      expect(nonces.claim).not.toHaveBeenCalled();
+    });
+
+    it('still checks timestamp and nonce for P-384', async () => {
+      row = enrolled({ publicKey: p384.publicB64, keyAlgorithm: 'ecdsa-p384' });
+      await refusedToken(tokenDto('ecdsa-p384', p384, { timestamp: at(-302) }));
+      await refusedToken(tokenDto('ecdsa-p384', p384, { timestamp: at(302) }));
+      const s = tokenDto('ecdsa-p384', p384);
+      await refusedToken({ ...s, nonce: 'BBBBBBBBBBBBBBBBBBBBBB' });
+      expect(nonces.claim).not.toHaveBeenCalled();
+      nonces.claim.mockResolvedValue(false);
+      await refusedToken(tokenDto('ecdsa-p384', p384));
+    });
+
+    it('rotates Ed25519 to P-384 with both signatures and revokes live keys', async () => {
+      const next = p384Pair();
+      await svc.rotate(rotateDto('ed25519', key, next) as any);
+      expect(repo.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: ID,
+          publicKey: key.publicB64,
+          keyAlgorithm: 'ed25519',
+        }),
+        expect.objectContaining({
+          publicKey: next.publicB64,
+          keyAlgorithm: 'ecdsa-p384',
+        }),
+      );
+      expect(auth.revokeConnectorKeys).toHaveBeenCalledWith(ID);
+    });
+
+    it('rotates P-384 to P-384', async () => {
+      row = enrolled({ publicKey: p384.publicB64, keyAlgorithm: 'ecdsa-p384' });
+      const next = p384Pair();
+      await svc.rotate(rotateDto('ecdsa-p384', p384, next) as any);
+      expect(repo.update).toHaveBeenCalledWith(
+        expect.objectContaining({ publicKey: p384.publicB64 }),
+        expect.objectContaining({
+          publicKey: next.publicB64,
+          keyAlgorithm: 'ecdsa-p384',
+        }),
+      );
+    });
+
+    it('refuses a P-384 rotation without proof of the new key', async () => {
+      const next = p384Pair();
+      for (const dto of [
+        rotateDto('ed25519', key, next, { newKeySigner: null }),
+        rotateDto('ed25519', key, next, { newKeySigner: p384Pair() }),
+        // The V1 message, with no algorithm lines
+        (() => {
+          const timestamp = now();
+          const m = rotateMessage(ID, next.publicB64, timestamp, NONCE);
+          return {
+            connectorId: ID,
+            newKeyAlgorithm: 'ecdsa-p384',
+            newPublicKey: next.publicB64,
+            timestamp,
+            nonce: NONCE,
+            signature: signAs('ed25519', key, m),
+            newKeySignature: signAs('ecdsa-p384', next, m),
+          };
+        })(),
+      ]) {
+        await expect(svc.rotate(dto as any)).rejects.toThrow(
+          'Invalid connector credentials',
+        );
+      }
+      expect(repo.update).not.toHaveBeenCalled();
+      expect(auth.revokeConnectorKeys).not.toHaveBeenCalled();
+    });
+
+    it('refuses a rotation whose message names another current algorithm', async () => {
+      await expect(
+        svc.rotate(
+          rotateDto('ed25519', key, p384Pair(), {
+            messageCurrent: 'ecdsa-p384',
+          }) as any,
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(repo.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses a rotation signed only by the new key', async () => {
+      const next = p384Pair();
+      await expect(
+        svc.rotate(rotateDto('ecdsa-p384', next, next) as any),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(repo.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses going from P-384 back to Ed25519', async () => {
+      row = enrolled({ publicKey: p384.publicB64, keyAlgorithm: 'ecdsa-p384' });
+      await expect(
+        svc.rotate(
+          rotateDto('ecdsa-p384', p384, keyPair(), {
+            newKeyAlgorithm: 'ed25519',
+          }) as any,
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(repo.update).not.toHaveBeenCalled();
+    });
+
+    it('400s for a new key that is not of the named algorithm', async () => {
+      await expect(
+        svc.rotate({
+          ...rotateDto('ed25519', key),
+          newPublicKey: keyPair().publicB64,
+        } as any),
+      ).rejects.toThrow(BadRequestException);
+      expect(nonces.claim).not.toHaveBeenCalled();
+    });
+
+    it('lists the connector algorithm on the dashboard once enrolled', async () => {
+      repo.find.mockResolvedValue([
+        enrolled(),
+        enrolled({ publicKey: p384.publicB64, keyAlgorithm: 'ecdsa-p384' }),
+        enrolled({ publicKey: null, enrolledAt: null }),
+      ]);
+      const list = await svc.list('u1');
+      expect(list.map((c) => c.keyAlgorithm)).toEqual([
+        'ed25519',
+        'ecdsa-p384',
+        null,
+      ]);
+    });
+
+    describe('with KK_CONNECTOR_ED25519_ALLOWED=false', () => {
+      beforeEach(() => {
+        env.KK_CONNECTOR_ED25519_ALLOWED = 'false';
+      });
+
+      const algorithmRefusal = async (
+        p: Promise<unknown>,
+      ): Promise<ForbiddenException> => {
+        const err = (await p.catch((e: unknown) => e)) as ForbiddenException;
+        expect(err).toBeInstanceOf(ForbiddenException);
+        expect(err.getResponse()).toEqual(
+          expect.objectContaining({
+            code: 'connector_key_algorithm_not_allowed',
+            keyAlgorithms: ['ecdsa-p384'],
+          }),
+        );
+        return err;
+      };
+
+      it('refuses Ed25519 enrollment without using the token', async () => {
+        const err = await algorithmRefusal(
+          svc.enroll({
+            token,
+            publicKey: key.publicB64,
+            version: 'v',
+            os: 'o',
+            arch: 'a',
+          } as any),
+        );
+        expect(err.message).toContain('Ed25519 connector keys are no longer');
+        expect(qb.execute).not.toHaveBeenCalled();
+      });
+
+      it('still enrolls P-384', async () => {
+        qb.execute.mockResolvedValue({
+          raw: [{ id: ID, name: 'web-01', userId: 'u1' }],
+        });
+        await expect(
+          svc.enroll({
+            token,
+            keyAlgorithm: 'ecdsa-p384',
+            publicKey: p384.publicB64,
+            version: 'v',
+            os: 'o',
+            arch: 'a',
+          } as any),
+        ).resolves.toEqual(expect.objectContaining({ connectorId: ID }));
+      });
+
+      it('refuses Ed25519 key exchange only after a valid signature', async () => {
+        await algorithmRefusal(svc.exchangeToken(signed(key)));
+        expect(auth.createEphemeralApiKey).not.toHaveBeenCalled();
+        // A bad signature gets the usual 401, so nobody else learns the policy
+        await refusedToken(
+          signed(keyPair(), { nonce: 'CCCCCCCCCCCCCCCCCCCCCC' }),
+        );
+      });
+
+      it('lets an Ed25519 connector rotate to P-384, but not to Ed25519', async () => {
+        await algorithmRefusal(
+          svc.rotate({
+            ...(() => {
+              const timestamp = now();
+              const next = keyPair();
+              return {
+                connectorId: ID,
+                newPublicKey: next.publicB64,
+                timestamp,
+                nonce: NONCE,
+                signature: signAs(
+                  'ed25519',
+                  key,
+                  rotateMessage(ID, next.publicB64, timestamp, NONCE),
+                ),
+              };
+            })(),
+          } as any),
+        );
+        expect(repo.update).not.toHaveBeenCalled();
+
+        await svc.rotate(rotateDto('ed25519', key) as any);
+        expect(repo.update).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ keyAlgorithm: 'ecdsa-p384' }),
+        );
+        expect(auth.revokeConnectorKeys).toHaveBeenCalledWith(ID);
+      });
+
+      it('tells P-384 connectors that only P-384 is accepted', async () => {
+        row = enrolled({
+          publicKey: p384.publicB64,
+          keyAlgorithm: 'ecdsa-p384',
+        });
+        await expect(
+          svc.exchangeToken(tokenDto('ecdsa-p384', p384)),
+        ).resolves.toEqual(
+          expect.objectContaining({ keyAlgorithms: ['ecdsa-p384'] }),
+        );
+      });
     });
   });
 

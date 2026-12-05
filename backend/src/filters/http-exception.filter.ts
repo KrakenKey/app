@@ -8,7 +8,10 @@ import {
 } from '@nestjs/common';
 import { STATUS_CODES } from 'http';
 import { Request, Response } from 'express';
-import type { ApiErrorResponse } from '@krakenkey/shared';
+import {
+  CONNECTOR_KEY_ALGORITHM_NOT_ALLOWED,
+  type ApiErrorResponse,
+} from '@krakenkey/shared';
 
 /** The plan limit fields of an exception body that are safe to return. */
 function pickPlanLimitFields(
@@ -25,6 +28,25 @@ function pickPlanLimitFields(
   }
   if (typeof body.upgradeTo === 'string' || body.upgradeTo === null) {
     out.upgradeTo = body.upgradeTo as ApiErrorResponse['upgradeTo'];
+  }
+  return out;
+}
+
+/**
+ * The fields of a connector_key_algorithm_not_allowed body that are safe to
+ * return: the code and the list of accepted algorithm names.
+ */
+function pickKeyAlgorithmFields(
+  body: Record<string, unknown>,
+): Partial<ApiErrorResponse> {
+  const out: Partial<ApiErrorResponse> = {
+    code: CONNECTOR_KEY_ALGORITHM_NOT_ALLOWED,
+  };
+  if (
+    Array.isArray(body.keyAlgorithms) &&
+    body.keyAlgorithms.every((a) => typeof a === 'string')
+  ) {
+    out.keyAlgorithms = body.keyAlgorithms as string[];
   }
   return out;
 }
@@ -51,8 +73,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
     // Extract error message
     let message: string | string[] = 'Internal server error';
     // Plan limit details (code, limit, current, plan, upgradeTo), so clients
-    // can tell a plan limit from other errors and name the next plan.
-    let planLimit: Partial<ApiErrorResponse> = {};
+    // can tell a plan limit from other errors and name the next plan; or,
+    // for a refused connector key algorithm, the code and the accepted ones.
+    let codeFields: Partial<ApiErrorResponse> = {};
     // Standard reason phrase for the status, e.g. "Too Many Requests" for 429,
     // so exceptions built from a plain string still get the right label.
     let error = STATUS_CODES[status] ?? 'Internal Server Error';
@@ -67,7 +90,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
         message = responseObj.message || message;
         error = responseObj.error || error;
         if (responseObj.code === 'plan_limit_exceeded') {
-          planLimit = pickPlanLimitFields(responseObj);
+          codeFields = pickPlanLimitFields(responseObj);
+        } else if (responseObj.code === CONNECTOR_KEY_ALGORITHM_NOT_ALLOWED) {
+          codeFields = pickKeyAlgorithmFields(responseObj);
         }
       }
     } else if (exception instanceof Error) {
@@ -94,7 +119,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       error,
       timestamp: new Date().toISOString(),
       path: request.url,
-      ...planLimit,
+      ...codeFields,
     };
     response.status(status).json(body);
   }

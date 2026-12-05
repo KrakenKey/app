@@ -9,7 +9,9 @@ import {
 import { FindOperator } from 'typeorm';
 import {
   rotateMessage,
+  rotateMessageFor,
   tokenMessage,
+  tokenMessageFor,
 } from '../../src/connectors/connector-crypto';
 
 /**
@@ -326,17 +328,37 @@ export class FakeNonceStore {
   }
 }
 
+export interface ConnectorKey {
+  algorithm: 'ed25519' | 'ecdsa-p384';
+  publicB64: string;
+  signB64: (msg: string) => string;
+}
+
 /** An Ed25519 key pair as a connector would hold it. */
-export function connectorKey() {
+export function connectorKey(): ConnectorKey {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const x = publicKey.export({ format: 'jwk' }).x!;
   const publicB64 = Buffer.from(x, 'base64url').toString('base64');
   const signB64 = (msg: string) =>
     sign(null, Buffer.from(msg, 'utf8'), privateKey).toString('base64');
-  return { publicB64, signB64 };
+  return { algorithm: 'ed25519', publicB64, signB64 };
 }
 
-export type ConnectorKey = ReturnType<typeof connectorKey>;
+/** An ECDSA P-384 key pair as a connector would hold it. */
+export function p384ConnectorKey(): ConnectorKey {
+  const { publicKey, privateKey } = generateKeyPairSync('ec', {
+    namedCurve: 'P-384',
+  });
+  const publicB64 = publicKey
+    .export({ format: 'der', type: 'spki' })
+    .toString('base64');
+  const signB64 = (msg: string) =>
+    sign('sha384', Buffer.from(msg, 'utf8'), {
+      key: privateKey,
+      dsaEncoding: 'der',
+    }).toString('base64');
+  return { algorithm: 'ecdsa-p384', publicB64, signB64 };
+}
 
 export function rfc3339(offsetSeconds = 0): string {
   return new Date(Date.now() + offsetSeconds * 1000)
@@ -380,5 +402,50 @@ export function rotateRequest(
     signature: signer.signB64(
       rotateMessage(connectorId, newPublicKey, timestamp, nonce),
     ),
+  };
+}
+
+/** A token request signed over the message for the key's algorithm. */
+export function tokenRequestFor(
+  key: ConnectorKey,
+  connectorId: string,
+  over: { timestamp?: string; nonce?: string } = {},
+) {
+  const timestamp = over.timestamp ?? rfc3339();
+  const nonce = over.nonce ?? newNonce();
+  return {
+    connectorId,
+    timestamp,
+    nonce,
+    signature: key.signB64(
+      tokenMessageFor(key.algorithm, connectorId, timestamp, nonce),
+    ),
+  };
+}
+
+/** A V2 rotation from `current` to `next`, signed by both. */
+export function rotateRequestV2(
+  current: ConnectorKey,
+  next: ConnectorKey,
+  connectorId: string,
+) {
+  const timestamp = rfc3339();
+  const nonce = newNonce();
+  const msg = rotateMessageFor(
+    current.algorithm,
+    next.algorithm,
+    connectorId,
+    next.publicB64,
+    timestamp,
+    nonce,
+  );
+  return {
+    connectorId,
+    newKeyAlgorithm: next.algorithm,
+    newPublicKey: next.publicB64,
+    timestamp,
+    nonce,
+    signature: current.signB64(msg),
+    newKeySignature: next.signB64(msg),
   };
 }
