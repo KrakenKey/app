@@ -60,6 +60,7 @@ CREATE TABLE "domain" (
   "hostname" VARCHAR NOT NULL,                    -- FQDN (max 253 chars)
   "verificationCode" VARCHAR NOT NULL,            -- DNS TXT value (hidden from API)
   "isVerified" BOOLEAN DEFAULT FALSE,
+  "verificationCheckFailures" INTEGER NOT NULL DEFAULT 0, -- consecutive re-checks with no DNS answer (hidden from API)
   "userId" TEXT NOT NULL REFERENCES "user"(id),
   "createdAt" TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   "updatedAt" TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -74,7 +75,8 @@ CREATE INDEX idx_domain_user_verified ON domain("userId", "isVerified");
 
 **Verification:**
 - A daily cron job at 02:00 UTC re-checks DNS TXT records
-- If the record is missing, `isVerified` is set to `false` and an email notification is sent
+- If DNS answers without the record (no matching TXT, `ENODATA`, or NXDOMAIN), `isVerified` is set to `false` and an email notification is sent
+- If the lookup gets no answer (`ESERVFAIL`, `ETIMEOUT`, `ECONNREFUSED`, ...) after a few retries, the domain stays verified and `verificationCheckFailures` goes up by one; at 3 it is unverified with an email saying the record could not be checked. Any definitive answer resets it to 0
 - Parent domain verification covers subdomains (verifying `example.com` authorizes `sub.example.com`)
 
 ---

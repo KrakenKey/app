@@ -293,7 +293,7 @@ OrgDissolutionProcessor.process()
 
 | Service | Cron | Time | Action |
 |---------|------|------|--------|
-| `DomainMonitorService` | `0 2 * * *` | 02:00 UTC | Re-verify DNS TXT for all verified domains. Marks unverified if missing. Sends email notification |
+| `DomainMonitorService` | `0 2 * * *` | 02:00 UTC | Re-verify DNS TXT for all verified domains. Marks unverified and sends email and alert if the record is definitively missing. A lookup with no answer (SERVFAIL, timeout, ...) is retried within the run and otherwise only counted (`domain.verificationCheckFailures`); 3 such runs in a row unverify the domain |
 | `CertMonitorService` | `0 6 * * *` | 06:00 UTC | Find expiring certs, queue renewal jobs, send warning emails, update metrics |
 | `AriMonitorService` | `0 * * * *` | hourly | Check ACME Renewal Information; alert and renew early when the CA asks |
 | `CertMonitorService` | `0 * * * *` | hourly | Renew again certificates whose last renewal failed, once their retry time has passed and they are due (job `renewal-retry`) |

@@ -17,6 +17,33 @@ import { BillingService } from '../billing/billing.service';
 import { PLAN_LIMITS } from '../billing/constants/plan-limits';
 import type { SubscriptionPlan } from '@krakenkey/shared';
 
+/** Outcome of a DNS TXT check for a domain's verification record. */
+export type VerificationRecordStatus = 'verified' | 'missing' | 'inconclusive';
+
+export interface VerificationRecordCheck {
+  status: VerificationRecordStatus;
+  /** Node DNS error code (e.g. `ENODATA`, `ESERVFAIL`) when the lookup failed. */
+  errorCode?: string;
+}
+
+/**
+ * DNS errors that mean the name answered and has no TXT record for us.
+ * Every other error (`ESERVFAIL`, `ETIMEOUT`, `ECONNREFUSED`, `EREFUSED`,
+ * `EBADRESP`, ...) says nothing about the record.
+ */
+const DEFINITIVE_DNS_ERRORS: ReadonlySet<string> = new Set([
+  'ENODATA', // NOERROR, no TXT records
+  'ENOTFOUND', // NXDOMAIN
+]);
+
+function dnsErrorCode(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err) {
+    const code = (err as { code: unknown }).code;
+    if (typeof code === 'string' && code) return code;
+  }
+  return 'UNKNOWN';
+}
+
 @Injectable()
 export class DomainsService {
   private readonly logger = new Logger(DomainsService.name);
@@ -179,31 +206,25 @@ export class DomainsService {
       return domain;
     }
 
-    let records: string[][];
-    try {
-      records = await resolveTxt(domain.hostname);
-    } catch (error) {
+    const check = await this.checkVerificationRecord(domain);
+
+    if (check.status === 'inconclusive') {
       this.metricsService.domainsVerifiedTotal.inc({ status: 'failed' });
-      throw new BadRequestException(`DNS lookup failed: ${error.message}`);
+      throw new BadRequestException(
+        `DNS lookup failed: could not look up TXT records for ${domain.hostname} (${check.errorCode}). This is usually temporary; please try again in a few minutes.`,
+      );
     }
 
-    // TXT records can be split into 255-character chunks (DNS spec).
-    // Join chunks to get the full record content.
-    const flatRecords = records.map((chunk) => chunk.join(''));
-
-    this.logger.debug(
-      `DNS lookup for ${domain.hostname}: found ${flatRecords.length} TXT records`,
-    );
-
-    const hasVerification = flatRecords.some((record) =>
-      record.includes(domain.verificationCode),
-    );
-
-    if (!hasVerification) {
+    if (check.status === 'missing') {
       this.metricsService.domainsVerifiedTotal.inc({ status: 'failed' });
       this.logger.debug(
-        `Verification failed for ${domain.hostname}: expected code not found among ${flatRecords.length} TXT records`,
+        `Verification failed for ${domain.hostname}: ${check.errorCode ?? 'expected code not found among TXT records'}`,
       );
+      if (check.errorCode === 'ENOTFOUND') {
+        throw new BadRequestException(
+          `DNS lookup failed: ${domain.hostname} does not exist in DNS (ENOTFOUND). Check the domain name and its nameservers.`,
+        );
+      }
       throw new BadRequestException(
         'Verification TXT record not found. Please ensure the record has propagated and try again.',
       );
@@ -215,22 +236,47 @@ export class DomainsService {
   }
 
   /**
-   * @internal
-   * SYSTEM USE ONLY. Do not use this in Controllers.
-   * Performs a DNS TXT lookup and returns whether the domain's verification
-   * record is still present. Returns false on any DNS failure.
-   * Intended for use by DomainMonitorService periodic re-verification only.
+   * Performs a DNS TXT lookup for the domain's verification record and
+   * classifies the answer:
+   *
+   * - `verified`: a TXT record contains the verification code.
+   * - `missing`: DNS answered definitively without it: the name has TXT
+   *   records but none carry the code, it has no TXT records (`ENODATA`), or
+   *   it does not exist (`ENOTFOUND`, NXDOMAIN).
+   * - `inconclusive`: the lookup itself failed (`ESERVFAIL`, `ETIMEOUT`,
+   *   `ECONNREFUSED`, `EREFUSED`, a DNSSEC validation failure, ...), so the
+   *   record may still be there. Never treat this as "record removed".
+   *
+   * Never throws.
    */
-  async checkVerificationRecord(domain: Domain): Promise<boolean> {
+  async checkVerificationRecord(
+    domain: Pick<Domain, 'hostname' | 'verificationCode'>,
+  ): Promise<VerificationRecordCheck> {
+    let records: string[][];
     try {
-      const records = await resolveTxt(domain.hostname);
-      const flatRecords = records.map((chunk) => chunk.join(''));
-      return flatRecords.some((record) =>
-        record.includes(domain.verificationCode),
-      );
-    } catch {
-      return false;
+      records = await resolveTxt(domain.hostname);
+    } catch (err) {
+      const errorCode = dnsErrorCode(err);
+      return {
+        status: DEFINITIVE_DNS_ERRORS.has(errorCode)
+          ? 'missing'
+          : 'inconclusive',
+        errorCode,
+      };
     }
+
+    // TXT records can be split into 255-character chunks (DNS spec).
+    // Join chunks to get the full record content.
+    const flatRecords = records.map((chunk) => chunk.join(''));
+
+    this.logger.debug(
+      `DNS lookup for ${domain.hostname}: found ${flatRecords.length} TXT records`,
+    );
+
+    const found = flatRecords.some((record) =>
+      record.includes(domain.verificationCode),
+    );
+    return { status: found ? 'verified' : 'missing' };
   }
 
   /**

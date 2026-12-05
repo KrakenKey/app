@@ -234,12 +234,18 @@ chmod +x verify-domain.sh
 
 ### DNS Lookup Failed
 
-**Problem:** "DNS lookup failed: ENOTFOUND" or similar
+**Problem:** "DNS lookup failed: example.com does not exist in DNS (ENOTFOUND)"
 
 **Solutions:**
 1. Check domain spelling
 2. Ensure domain actually exists and has nameservers configured
-3. Try again in a few minutes (temporary DNS issue)
+
+**Problem:** "DNS lookup failed: could not look up TXT records for example.com (ESERVFAIL)" (or `ETIMEOUT`, `ECONNREFUSED`, `EREFUSED`)
+
+**Solutions:**
+1. Try again in a few minutes (temporary DNS issue)
+2. Run `dig TXT yourdomain.com` and check the status is `NOERROR`, not `SERVFAIL`
+3. If the zone is DNSSEC-signed, check the DS record at your registrar matches the zone's current DNSKEY
 
 ### Already Verified
 
@@ -333,6 +339,8 @@ KrakenKey performs **daily re-verification** of all verified domains at **02:00 
 **If your TXT record is still present**: No action taken — domain stays verified.
 
 **If your TXT record is missing** (deleted, expired, or DNS provider changed): The domain is automatically marked as unverified. New certificate requests for that domain will be rejected until you re-add the TXT record and trigger verification again.
+
+**If the DNS lookup fails** (your nameservers return `SERVFAIL`, time out or refuse the query, for example during a DNSSEC key rollover): KrakenKey retries a few times. If it still gets no answer, the domain stays verified and you are not emailed, since the record may well still be there. Only when the lookup fails on 3 daily checks in a row is the domain marked as unverified, with an email and a `domain.verification_failed` alert saying the record could not be checked and naming the last DNS error.
 
 > **Important**: The TXT verification record must remain in your DNS indefinitely — it is not a one-time setup step.
 

@@ -5,7 +5,12 @@
 /**
  * Supported cryptographic key types for CSR generation
  */
-export type KeyType = 'RSA-2048' | 'RSA-4096' | 'ECDSA-P256' | 'ECDSA-P384';
+export type KeyType =
+  | 'RSA-2048'
+  | 'RSA-3072'
+  | 'RSA-4096'
+  | 'ECDSA-P256'
+  | 'ECDSA-P384';
 
 /**
  * X.509 subject fields for CSR
@@ -38,7 +43,7 @@ export interface GeneratedCsrResult {
   privateKeyPem: string; // PEM-encoded private key (SENSITIVE - user must save)
   publicKeyPem: string; // PEM-encoded public key (for user reference)
   algorithm: string; // e.g., "RSA" or "ECDSA"
-  keySize: number; // Bit length (e.g., 2048, 4096, 256, 384)
+  keySize: number; // Bit length (e.g., 2048, 3072, 4096, 256, 384)
   keyType: KeyType; // Original key type selection
 }
 

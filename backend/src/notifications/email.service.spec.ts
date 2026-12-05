@@ -316,6 +316,35 @@ describe('EmailService', () => {
         }),
       );
     });
+
+    it('sendDomainVerificationFailed says the record is missing by default', async () => {
+      await service.sendDomainVerificationFailed(domainCtx);
+
+      const { text } = mockSendMail.mock.calls[0][0] as { text: string };
+      expect(text).toContain(
+        'could no longer find the verification TXT record',
+      );
+      expect(text).not.toContain('could not look up');
+    });
+
+    it('sendDomainVerificationFailed explains a DNS lookup failure when dnsError is set', async () => {
+      await service.sendDomainVerificationFailed({
+        ...domainCtx,
+        dnsError: 'ESERVFAIL',
+        failedChecks: 3,
+      });
+
+      const { subject, text } = mockSendMail.mock.calls[0][0] as {
+        subject: string;
+        text: string;
+      };
+      expect(subject).toBe('Domain verification failed: example.com');
+      expect(text).toContain(
+        'could not look up the DNS records for example.com on 3 days in a row',
+      );
+      expect(text).toContain('ESERVFAIL');
+      expect(text).not.toContain('could no longer find');
+    });
   });
 
   describe('preference guard per notification type', () => {

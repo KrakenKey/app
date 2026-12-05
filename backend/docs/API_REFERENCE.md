@@ -388,7 +388,11 @@ Trigger DNS TXT verification for a domain. Checks for the verification code in D
 
 **Response** (200): Updated domain object with `isVerified: true` on success.
 
-**Error** (400): Verification failed — TXT record not found or incorrect.
+**Error** (400): Verification failed. The `message` says which case applies:
+
+- `Verification TXT record not found...`: DNS answered, but no TXT record on the name carries the code (or the name has no TXT records).
+- `DNS lookup failed: <host> does not exist in DNS (ENOTFOUND)...`: the name does not exist (NXDOMAIN).
+- `DNS lookup failed: could not look up TXT records for <host> (<code>)...`: the lookup got no answer (`ESERVFAIL`, `ETIMEOUT`, `ECONNREFUSED`, ...). This is usually temporary; try again in a few minutes.
 
 ### DELETE /domains/:id
 
@@ -1301,7 +1305,7 @@ URLs and webhook secrets are stored encrypted (AES-256-GCM, key derived from `KK
 | `cert.expiring` | The daily expiry check found a certificate inside its renewal window |
 | `cert.revoked` | A certificate was revoked |
 | `cert.replacement_requested` | The CA asked for early replacement (ACME ARI) |
-| `domain.verification_failed` | A verified domain failed its daily TXT re-check |
+| `domain.verification_failed` | A verified domain failed its daily TXT re-check: the record is gone (`reason: TXT verification record not found`), or DNS lookups for it got no answer on 3 daily checks in a row (`reason` says it could not be checked, `dnsError` has the last DNS error code) |
 | `endpoint.scan_failed` | A monitored endpoint started failing: connection error, incomplete or untrusted chain, or expired certificate. Sent when a probe's result changes from healthy (or no previous result) to failing, not on every failing scan. |
 | `deploy.failed` | A connector reported a target entering `failed` or `rolled_back` (see [Connector alerts](#connector-alerts)) |
 | `connector.stale` | A connector has not been seen for 24 hours; once per outage |
