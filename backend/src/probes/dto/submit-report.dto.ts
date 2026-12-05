@@ -9,9 +9,22 @@ import {
   IsBoolean,
   IsInt,
   IsNumber,
+  Matches,
+  MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+
+/**
+ * Key exchange group and key curve names: a letter or digit, then letters,
+ * digits and `_ . ( ) -` only. That covers IANA group names
+ * (`X25519MLKEM768`), curve names (`P-256`) and Go's fallback for unnamed
+ * groups (`CurveID(4660)`), and keeps the value safe to put in CSV exports
+ * as is (no leading `-` that a spreadsheet would read as a formula).
+ */
+const ALGORITHM_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.()-]*$/;
+export const KEY_EXCHANGE_MAX_LENGTH = 64;
+export const KEY_CURVE_MAX_LENGTH = 32;
 
 export class EndpointDto {
   @ApiProperty({ example: 'example.com' })
@@ -58,6 +71,25 @@ export class ConnectionResultDto {
   @IsOptional()
   @IsBoolean()
   ocspStapled?: boolean;
+
+  /**
+   * Negotiated key exchange group. Whether it is post-quantum is worked out
+   * by the API from this name; a client-sent `postQuantum` flag is stripped.
+   */
+  @ApiPropertyOptional({
+    example: 'X25519MLKEM768',
+    maxLength: KEY_EXCHANGE_MAX_LENGTH,
+    description:
+      'Negotiated key exchange group, e.g. X25519MLKEM768, X25519 or P-256',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(KEY_EXCHANGE_MAX_LENGTH)
+  @Matches(ALGORITHM_NAME_PATTERN, {
+    message:
+      'keyExchange must start with a letter or digit and contain only letters, digits and _ . ( ) -',
+  })
+  keyExchange?: string;
 }
 
 export class CertificateResultDto {
@@ -106,6 +138,20 @@ export class CertificateResultDto {
   @IsOptional()
   @IsInt()
   keySize?: number;
+
+  @ApiPropertyOptional({
+    example: 'P-256',
+    maxLength: KEY_CURVE_MAX_LENGTH,
+    description: 'Curve of an ECDSA leaf key: P-256, P-384 or P-521',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(KEY_CURVE_MAX_LENGTH)
+  @Matches(ALGORITHM_NAME_PATTERN, {
+    message:
+      'keyCurve must start with a letter or digit and contain only letters, digits and _ . ( ) -',
+  })
+  keyCurve?: string;
 
   @ApiPropertyOptional({ example: 'sha256WithRSAEncryption' })
   @IsOptional()

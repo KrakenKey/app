@@ -17,6 +17,7 @@ import { PLAN_LIMITS } from '../billing/constants/plan-limits';
 import { CreateEndpointDto } from './dto/create-endpoint.dto';
 import { UpdateEndpointDto } from './dto/update-endpoint.dto';
 import { planLabel, type SubscriptionPlan } from '@krakenkey/shared';
+import { withKeyExchangePostQuantum } from '../probes/key-exchange';
 
 @Injectable()
 export class EndpointsService {
@@ -435,7 +436,7 @@ export class EndpointsService {
       skip: (page - 1) * limit,
       take: limit,
     });
-    return { data, total };
+    return { data: data.map(withKeyExchangePostQuantum), total };
   }
 
   async getLatestResults(
@@ -452,11 +453,12 @@ export class EndpointsService {
       .orderBy('sub."probeId"')
       .addOrderBy('sub."scannedAt"', 'DESC');
 
-    return this.scanResultRepo
+    const results = await this.scanResultRepo
       .createQueryBuilder('r')
       .where('r.id IN (' + latestIds.getQuery() + ')')
       .setParameters({ endpointId })
       .getMany();
+    return results.map(withKeyExchangePostQuantum);
   }
 
   async exportResults(
@@ -465,10 +467,12 @@ export class EndpointsService {
     format: 'json' | 'csv' = 'json',
   ): Promise<{ data: string; contentType: string; filename: string }> {
     const endpoint = await this.findOne(endpointId, userId);
-    const results = await this.scanResultRepo.find({
-      where: { endpointId },
-      order: { scannedAt: 'DESC' },
-    });
+    const results = (
+      await this.scanResultRepo.find({
+        where: { endpointId },
+        order: { scannedAt: 'DESC' },
+      })
+    ).map(withKeyExchangePostQuantum);
 
     const filename = `${endpoint.host}_${endpoint.port}_scan_results`;
 
@@ -497,6 +501,11 @@ export class EndpointsService {
         'certChainComplete',
         'certTrusted',
         'certSans',
+        // Added in a later release: kept at the end so existing columns
+        // stay where CSV consumers expect them.
+        'keyExchange',
+        'keyExchangePostQuantum',
+        'certKeyCurve',
       ];
       const csvRows = [headers.join(',')];
       for (const r of results) {
@@ -524,6 +533,9 @@ export class EndpointsService {
           r.certChainComplete?.toString() ?? '',
           r.certTrusted?.toString() ?? '',
           this.csvEscape(r.certSans?.join('; ')),
+          r.keyExchange ?? '',
+          r.keyExchangePostQuantum?.toString() ?? '',
+          r.certKeyCurve ?? '',
         ];
         csvRows.push(row.join(','));
       }

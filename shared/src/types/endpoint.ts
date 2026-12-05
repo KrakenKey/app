@@ -72,6 +72,17 @@ export interface ProbeScanResult {
   tlsVersion?: string;
   cipherSuite?: string;
   ocspStapled?: boolean;
+  /**
+   * Negotiated key exchange group, e.g. `X25519MLKEM768`, `X25519` or
+   * `P-256`. Null for results from probes that don't report it, failed
+   * connections and TLS 1.2 RSA key exchange.
+   */
+  keyExchange?: string | null;
+  /**
+   * Computed by the API from `keyExchange`: true for a hybrid post-quantum
+   * group, false for a classical one, null when `keyExchange` is unknown.
+   */
+  keyExchangePostQuantum?: boolean | null;
   certSubject?: string;
   certSans?: string[];
   certIssuer?: string;
@@ -81,6 +92,8 @@ export interface ProbeScanResult {
   certDaysUntilExpiry?: number;
   certKeyType?: string;
   certKeySize?: number;
+  /** Curve of an ECDSA leaf key (`P-256`, `P-384`, `P-521`); null otherwise. */
+  certKeyCurve?: string | null;
   certSignatureAlgorithm?: string;
   certFingerprint?: string;
   certChainDepth?: number;
