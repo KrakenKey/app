@@ -50,6 +50,13 @@ export interface DomainVerificationFailedContext {
   email: string;
   hostname: string;
   verificationCode: string;
+  /**
+   * Set when the record could not be checked at all (DNS lookups failed
+   * without an answer on `failedChecks` daily runs in a row), as opposed to
+   * DNS answering without it. The last DNS error code, e.g. `ESERVFAIL`.
+   */
+  dnsError?: string;
+  failedChecks?: number;
 }
 
 export interface PlanLimitReachedContext {
