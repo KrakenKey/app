@@ -7,13 +7,18 @@ import {
   ManyToOne,
   PrimaryGeneratedColumn,
 } from 'typeorm';
-import type { ConnectorConfigSummary, ConnectorScope } from '@krakenkey/shared';
+import type {
+  ConnectorConfigSummary,
+  ConnectorKeyAlgorithm,
+  ConnectorScope,
+} from '@krakenkey/shared';
 import { User } from '../../users/entities/user.entity';
 
 /**
  * A customer-hosted connector. Created in the dashboard with a single-use
- * enrollment token; enrollment stores the connector's Ed25519 public key,
- * which it then signs short-lived key requests with.
+ * enrollment token; enrollment stores the connector's public key (ECDSA
+ * P-384, or Ed25519 for older connectors) and its algorithm, which it then
+ * signs short-lived key requests with.
  */
 @Entity()
 @Index('IDX_connector_userId', ['userId'])
@@ -46,9 +51,20 @@ export class Connector {
   @Column({ type: 'uuid', array: true, nullable: true })
   allowedDomainIds: string[] | null;
 
-  /** Standard base64 of the raw 32-byte Ed25519 key; null until enrolled. */
+  /**
+   * The identity public key; null until enrolled. Ed25519: standard base64
+   * of the raw 32 bytes. ECDSA P-384: standard base64 of the SPKI DER.
+   */
   @Column({ type: 'text', nullable: true })
   publicKey: string | null;
+
+  /**
+   * Algorithm of publicKey. Signed requests are verified with this, never
+   * with an algorithm the request names. Meaningless while publicKey is
+   * null.
+   */
+  @Column({ type: 'varchar', length: 32, default: 'ed25519' })
+  keyAlgorithm: ConnectorKeyAlgorithm;
 
   /** HMAC-SHA256 of the unused enrollment token; cleared when used. */
   @Column({ type: 'text', nullable: true, select: false })

@@ -44,7 +44,7 @@ KrakenKey is a modular NestJS backend for TLS certificate lifecycle management, 
 - `BillingModule` — Stripe subscriptions and plan limits
 - `OrganizationsModule` — Team management
 - `EndpointsModule` — TLS endpoint monitoring
-- `ConnectorsModule` — Customer-hosted connectors: enrollment, Ed25519-signed key exchange, revocation
+- `ConnectorsModule` — Customer-hosted connectors: enrollment, signed key exchange (ECDSA P-384, or Ed25519 for older connectors), revocation
 - `HealthModule` — Health checks
 - `MetricsModule` — Prometheus metrics
 - `NotificationsModule` — Email notifications, plus Slack, Teams and webhook channels (`notifications` BullMQ queue, `AlertsService.emit`)
@@ -195,10 +195,11 @@ Approve, deny and lookup require a dashboard (JWT) session; an API key gets 403,
 - `ConnectorsController` — REST endpoints
 
 **Key behaviors**:
-- A connector enrolls once with a single-use `kkce_` token (HMAC-SHA256 stored, consumed by one conditional `UPDATE ... RETURNING`), registering an Ed25519 public key; small-order points are refused
-- `POST /connectors/token` verifies a signature over `KRAKENKEY-CONNECTOR-TOKEN-V1`, the connector id, a timestamp (300 seconds of skew) and a nonce, then mints a one-hour key through `AuthService.createEphemeralApiKey` (`source: 'connector'`, `connectorId` set) with the connector's scopes and restrictions
+- A connector enrolls once with a single-use `kkce_` token (HMAC-SHA256 stored, consumed by one conditional `UPDATE ... RETURNING`), registering an ECDSA P-384 public key (SPKI DER, checked on the curve and canonical) or, for older connectors, an Ed25519 key (small-order points are refused); the algorithm is stored in `keyAlgorithm`
+- `POST /connectors/token` verifies a signature, with the stored algorithm only, over `KRAKENKEY-CONNECTOR-TOKEN-V1` (Ed25519) or `KRAKENKEY-CONNECTOR-TOKEN-V2` plus the algorithm name (P-384), the connector id, a timestamp (300 seconds of skew) and a nonce, then mints a one-hour key through `AuthService.createEphemeralApiKey` (`source: 'connector'`, `connectorId` set) with the connector's scopes and restrictions
 - Revoking a connector revokes every key it was issued; a key minted while the revocation runs is caught by a second check after the insert
-- Rotating the connector's key also revokes every key it was issued
+- Rotating the connector's key also revokes every key it was issued. A rotation to P-384 (`KRAKENKEY-CONNECTOR-ROTATE-V2`) is signed by both the current and the new key; rotating to a weaker algorithm is refused
+- `KK_CONNECTOR_ED25519_ALLOWED=false` refuses Ed25519 enrollment and key exchange (`403`, `code: "connector_key_algorithm_not_allowed"`) but still lets Ed25519 connectors rotate to P-384
 - Revoked or expired short-lived keys throw from `AuthService.validateApiKey` instead of returning null, so `ApiKeyStrategy` doesn't count them toward the per-IP lockout
 - Enroll, token and rotate are public routes limited per IP (`PUBLIC_STRICT`, 10/min)
 - `POST /connectors/report` only accepts keys issued to a connector; a report is applied in one transaction with the connector row locked, so concurrent reports can't double-alert. `connector.stale` claims stale connectors with one `UPDATE ... RETURNING` on `staleAlertedAt`, so it alerts once across replicas, and any contact from the connector clears it

@@ -2,7 +2,8 @@
  * Connectors: agents that run on a customer's own machines, keep private
  * keys there, renew certificates and install them on local targets. A
  * connector enrolls once with a single-use token, then proves itself with
- * an Ed25519 key to get short-lived API keys.
+ * its identity key (ECDSA P-384, or Ed25519 for connectors enrolled before
+ * P-384 was supported) to get short-lived API keys.
  */
 
 /** Scopes a connector can be given. `certs:read` is always required. */
@@ -49,6 +50,51 @@ export const CONNECTOR_TOKEN_SIGNING_PREFIX = 'KRAKENKEY-CONNECTOR-TOKEN-V1';
  */
 export const CONNECTOR_ROTATE_SIGNING_PREFIX = 'KRAKENKEY-CONNECTOR-ROTATE-V1';
 
+/**
+ * Algorithms of connector identity keys.
+ *
+ * - `ed25519`: the raw 32-byte public key as standard base64; signatures are
+ *   64 bytes. Signs the V1 messages above, unchanged.
+ * - `ecdsa-p384`: ECDSA on P-384 with SHA-384; the public key is the
+ *   standard base64 of its SubjectPublicKeyInfo DER (uncompressed point);
+ *   signatures are ASN.1 DER. Signs the V2 messages below, which name the
+ *   algorithm, so a signature can't be carried over to another algorithm.
+ *
+ * The server always verifies with the algorithm it stored for the
+ * connector. New algorithms are added here and get their own V2 algorithm
+ * line, without changing the routes.
+ */
+export const CONNECTOR_KEY_ALGORITHMS = ['ed25519', 'ecdsa-p384'] as const;
+
+export type ConnectorKeyAlgorithm = (typeof CONNECTOR_KEY_ALGORITHMS)[number];
+
+/** The algorithm connectors should use; listed first in `keyAlgorithms`. */
+export const CONNECTOR_PREFERRED_KEY_ALGORITHM: ConnectorKeyAlgorithm =
+  'ecdsa-p384';
+
+/**
+ * First line of the token message for keys other than Ed25519:
+ * `<prefix>\n<keyAlgorithm>\n<connectorId>\n<timestamp>\n<nonce>`.
+ */
+export const CONNECTOR_TOKEN_SIGNING_PREFIX_V2 = 'KRAKENKEY-CONNECTOR-TOKEN-V2';
+
+/**
+ * First line of the rotate message whenever either key is not Ed25519:
+ * `<prefix>\n<currentKeyAlgorithm>\n<newKeyAlgorithm>\n<connectorId>\n<newPublicKey>\n<timestamp>\n<nonce>`,
+ * signed by the current key (`signature`) and by the new key
+ * (`newKeySignature`).
+ */
+export const CONNECTOR_ROTATE_SIGNING_PREFIX_V2 =
+  'KRAKENKEY-CONNECTOR-ROTATE-V2';
+
+/**
+ * `code` of the `403` returned when the connector's key algorithm is no
+ * longer accepted (`KK_CONNECTOR_ED25519_ALLOWED=false`). The body also
+ * carries `keyAlgorithms`. The connector should rotate to one of them.
+ */
+export const CONNECTOR_KEY_ALGORITHM_NOT_ALLOWED =
+  'connector_key_algorithm_not_allowed';
+
 export interface Connector {
   id: string;
   name: string;
@@ -68,6 +114,13 @@ export interface Connector {
   version: string | null;
   os: string | null;
   arch: string | null;
+  /**
+   * Algorithm of the connector's identity key; null until it enrolls (and
+   * missing from APIs older than the field). `ed25519` connectors move to
+   * `ecdsa-p384` by themselves once they run a connector version that
+   * supports it.
+   */
+  keyAlgorithm?: ConnectorKeyAlgorithm | null;
   createdAt: string;
   /** Only on `GET /connectors/:id`. */
   deployments?: ConnectorDeployment[];
@@ -168,7 +221,12 @@ export interface ConnectorEnrollmentTokenResponse {
 /** `POST /connectors/enroll` (no bearer token). */
 export interface ConnectorEnrollRequest {
   token: string;
-  /** Standard base64 (padded) of the raw 32-byte Ed25519 public key. */
+  /** Algorithm of `publicKey`. Defaults to `ed25519` when left out. */
+  keyAlgorithm?: ConnectorKeyAlgorithm;
+  /**
+   * Ed25519: standard base64 (padded) of the raw 32-byte key. ECDSA P-384:
+   * standard base64 of the SubjectPublicKeyInfo DER.
+   */
   publicKey: string;
   version: string;
   os: string;
@@ -178,6 +236,8 @@ export interface ConnectorEnrollRequest {
 export interface ConnectorEnrollResponse {
   connectorId: string;
   name: string;
+  /** The algorithm KrakenKey stored for the connector's key. */
+  keyAlgorithm?: ConnectorKeyAlgorithm;
 }
 
 /** `POST /connectors/token` (no bearer token). */
@@ -187,22 +247,41 @@ export interface ConnectorTokenRequest {
   timestamp: string;
   /** base64url (no padding) of at least 16 random bytes, at most 64 characters. */
   nonce: string;
-  /** Standard base64 of the 64-byte Ed25519 signature. */
+  /**
+   * Standard base64 of the signature: 64 bytes for Ed25519, ASN.1 DER for
+   * ECDSA P-384. Verified with the algorithm stored for the connector.
+   */
   signature: string;
 }
 
 export interface ConnectorTokenResponse {
   apiKey: string;
   expiresAt: string;
+  /** Algorithm of the key that signed the request, as stored. */
+  keyAlgorithm?: ConnectorKeyAlgorithm;
+  /**
+   * Algorithms KrakenKey accepts for a new key, preferred first. A
+   * connector whose key is not the first one it supports in this list
+   * rotates to it.
+   */
+  keyAlgorithms?: ConnectorKeyAlgorithm[];
 }
 
 /** `POST /connectors/rotate` (no bearer token), signed by the current key. */
 export interface ConnectorRotateRequest {
   connectorId: string;
+  /** Algorithm of `newPublicKey`. Defaults to `ed25519` when left out. */
+  newKeyAlgorithm?: ConnectorKeyAlgorithm;
   newPublicKey: string;
   timestamp: string;
   nonce: string;
+  /** Signature by the current key. */
   signature: string;
+  /**
+   * Signature by the new key over the same V2 message, proving the
+   * connector holds it. Required whenever the V2 message is used.
+   */
+  newKeySignature?: string;
 }
 
 /** Upper bounds on `POST /connectors/report`. */
