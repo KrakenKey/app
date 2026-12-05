@@ -229,5 +229,50 @@ describe('CsrGenerator - Security Tests', () => {
       // Should show minimum strength warning
       expect(screen.getByText(/minimum strength/i)).toBeInTheDocument();
     });
+
+    it('should offer RSA-3072 and keep ECDSA-P256 selectable', async () => {
+      renderComponent();
+
+      const rsa3072 = screen.getByDisplayValue('RSA-3072') as HTMLInputElement;
+      await userEvent.click(rsa3072);
+      expect(rsa3072.checked).toBe(true);
+      expect(screen.queryByText(/minimum strength/i)).not.toBeInTheDocument();
+
+      const p256 = screen.getByDisplayValue('ECDSA-P256') as HTMLInputElement;
+      await userEvent.click(p256);
+      expect(p256.checked).toBe(true);
+      // P-256 gets a note that P-384 is recommended, not a warning
+      expect(
+        screen.getByText(/lists only P-384 and P-521/i),
+      ).toBeInTheDocument();
+    });
+
+    it(
+      'should generate the CSR with the selected key type',
+      { timeout: 10000 },
+      async () => {
+        vi.mocked(csrGenerator.generateCsr).mockResolvedValue({
+          ...mockCsrResult,
+          keySize: 3072,
+          keyType: 'RSA-3072',
+        });
+        renderComponent();
+
+        await userEvent.type(
+          screen.getByPlaceholderText('example.com'),
+          'example.com',
+        );
+        await userEvent.click(screen.getByDisplayValue('RSA-3072'));
+        await userEvent.click(screen.getByText('Generate CSR'));
+
+        await waitFor(() => {
+          expect(csrGenerator.generateCsr).toHaveBeenCalledWith(
+            'RSA-3072',
+            expect.anything(),
+            expect.anything(),
+          );
+        });
+      },
+    );
   });
 });

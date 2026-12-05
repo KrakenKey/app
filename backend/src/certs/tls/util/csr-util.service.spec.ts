@@ -116,6 +116,20 @@ describe('CsrUtilService', () => {
     );
   });
 
+  it('accepts RSA 3072 keys', async () => {
+    const csr = makeCsr({
+      cn: 'example.com',
+      sans: ['www.example.com'],
+      keyAlgorithm: { name: 'RSASSA-PKCS1-v1_5', modulusLength: 3072 },
+    });
+    MockedPkcs10.mockImplementation(() => csr as any);
+
+    const result = await svc.validateAndParse(VALID_PEM);
+
+    expect(result.publicKeyLength).toBe(3072);
+    expect(result.domains).toContain('example.com');
+  });
+
   it('throws for invalid PEM parsing errors from @peculiar/x509', async () => {
     MockedPkcs10.mockImplementation(() => {
       throw new Error('Cannot decode the raw data');
