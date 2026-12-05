@@ -1,6 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { PREVIOUS_RESULTS_SQL, ProbesService } from './probes.service';
 import { Probe } from './entities/probe.entity';
 import { ProbeScanResult } from './entities/probe-scan-result.entity';
@@ -239,6 +244,51 @@ describe('ProbesService', () => {
 
       expect(result.accepted).toBe(1);
       expect(scanResultRepo.save).toHaveBeenCalled();
+    });
+
+    it('stores keyExchange and certKeyCurve, and no client post-quantum flag', async () => {
+      probeRepo.findOne.mockResolvedValue({ ...mockProbe });
+      endpointRepo.findOne.mockResolvedValue(mockEndpoint);
+
+      await service.submitReport(
+        {
+          ...dto,
+          results: [
+            {
+              endpoint: { host: 'example.com', port: 443 },
+              connection: {
+                success: true,
+                tlsVersion: 'TLS 1.3',
+                keyExchange: 'X25519MLKEM768',
+              },
+              certificate: {
+                keyType: 'ECDSA',
+                keySize: 256,
+                keyCurve: 'P-256',
+              },
+            },
+          ],
+        },
+        connectedUser,
+      );
+
+      const stored = scanResultRepo.create.mock.calls[0][0];
+      expect(stored).toMatchObject({
+        keyExchange: 'X25519MLKEM768',
+        certKeyCurve: 'P-256',
+      });
+      expect(stored).not.toHaveProperty('keyExchangePostQuantum');
+    });
+
+    it('stores nothing for the new fields when an older probe leaves them out', async () => {
+      probeRepo.findOne.mockResolvedValue({ ...mockProbe });
+      endpointRepo.findOne.mockResolvedValue(mockEndpoint);
+
+      await service.submitReport(dto, connectedUser);
+
+      const stored = scanResultRepo.create.mock.calls[0][0];
+      expect(stored.keyExchange).toBeUndefined();
+      expect(stored.certKeyCurve).toBeUndefined();
     });
 
     describe('endpoint.scan_failed alerts', () => {
@@ -751,5 +801,75 @@ describe('SubmitReportDto', () => {
     expect(await validate(body(MAX_REPORT_RESULTS))).toHaveLength(0);
     const errors = await validate(body(MAX_REPORT_RESULTS + 1));
     expect(errors.map((e) => e.property)).toContain('results');
+  });
+});
+
+describe('SubmitReportDto key exchange fields', () => {
+  // The same pipe options as main.ts
+  const pipe = new ValidationPipe({ whitelist: true, transform: true });
+  const submit = (
+    connection: Record<string, unknown>,
+    certificate?: Record<string, unknown>,
+  ) =>
+    pipe.transform(
+      {
+        probeId: 'p',
+        mode: 'connected',
+        timestamp: new Date().toISOString(),
+        results: [
+          {
+            endpoint: { host: 'example.com', port: 443 },
+            connection: { success: true, ...connection },
+            ...(certificate ? { certificate } : {}),
+          },
+        ],
+      },
+      { type: 'body', metatype: SubmitReportDto },
+    ) as Promise<SubmitReportDto>;
+
+  it.each([
+    'X25519MLKEM768',
+    'SecP256r1MLKEM768',
+    'SecP384r1MLKEM1024',
+    'X25519',
+    'P-256',
+    'CurveID(4660)',
+  ])('accepts keyExchange %s', async (keyExchange) => {
+    const body = await submit({ keyExchange });
+    expect(body.results[0].connection.keyExchange).toBe(keyExchange);
+  });
+
+  it.each([
+    ['too long', 'X'.repeat(65)],
+    ['a space', 'X25519 MLKEM768'],
+    ['markup', '<script>'],
+    ['a formula', '=HYPERLINK("x")'],
+    ['a leading dash', '-1'],
+    ['a comma', 'X25519,P-256'],
+    ['empty', ''],
+    ['a number', 4588],
+  ])('rejects keyExchange with %s', async (_, keyExchange) => {
+    await expect(submit({ keyExchange })).rejects.toThrow(BadRequestException);
+  });
+
+  it('accepts keyCurve and rejects a bad one', async () => {
+    const body = await submit({}, { keyType: 'ECDSA', keyCurve: 'P-384' });
+    expect(body.results[0].certificate?.keyCurve).toBe('P-384');
+    await expect(
+      submit({}, { keyType: 'ECDSA', keyCurve: 'P'.repeat(33) }),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      submit({}, { keyType: 'ECDSA', keyCurve: 'P 256' }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it("strips the probe's own postQuantum flag", async () => {
+    const body = await submit({ keyExchange: 'X25519', postQuantum: true });
+    expect(body.results[0].connection).not.toHaveProperty('postQuantum');
+  });
+
+  it('accepts a report without the new fields (older probes)', async () => {
+    const body = await submit({ tlsVersion: 'TLS 1.3' });
+    expect(body.results[0].connection.keyExchange).toBeUndefined();
   });
 });
