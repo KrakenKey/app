@@ -1,4 +1,4 @@
-FROM node:24 AS builder
+FROM node:24.24.0 AS builder
 WORKDIR /app
 # Retries installs that fail on transient registry errors
 COPY .github/scripts/retry.sh /usr/local/bin/retry
@@ -19,7 +19,7 @@ COPY backend/ .
 RUN yarn build
 
 # Production Stage
-FROM node:24-slim
+FROM node:24.24.0-slim
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends wget && rm -rf /var/lib/apt/lists/*
 WORKDIR /app/backend

@@ -1,5 +1,5 @@
 # Build Stage
-FROM node:24-alpine AS builder
+FROM node:24.24.0-alpine AS builder
 WORKDIR /app
 # Retries installs that fail on transient registry errors
 COPY .github/scripts/retry.sh /usr/local/bin/retry
