@@ -28,6 +28,12 @@ export async function createGithubOidcTrust(
   if (request.allowedRefs?.length) payload.allowedRefs = request.allowedRefs;
   const environment = request.environment?.trim();
   if (environment) payload.environment = environment;
+  if (request.allowedEvents?.length) {
+    payload.allowedEvents = request.allowedEvents;
+  }
+  if (request.allowedWorkflows?.length) {
+    payload.allowedWorkflows = request.allowedWorkflows;
+  }
   if (request.scopes) payload.scopes = request.scopes;
   if (request.allowedDomainIds?.length) {
     payload.allowedDomainIds = request.allowedDomainIds;

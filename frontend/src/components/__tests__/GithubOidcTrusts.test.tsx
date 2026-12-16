@@ -29,6 +29,8 @@ const base: GithubOidcTrust = {
   repositoryId: '123456',
   allowedRefs: ['refs/heads/main', 'refs/tags/v*'],
   environment: 'production',
+  allowedEvents: ['push', 'workflow_dispatch'],
+  allowedWorkflows: ['.github/workflows/deploy.yml'],
   scopes: ['certs:read', 'domains:write'],
   allowedDomainIds: ['domain-1'],
   allowedCertIds: null,
@@ -45,6 +47,8 @@ const unused: GithubOidcTrust = {
   repositoryId: null,
   allowedRefs: null,
   environment: null,
+  allowedEvents: null,
+  allowedWorkflows: null,
   scopes: ['certs:read', 'domains:read', 'endpoints:read', 'account:read'],
   allowedDomainIds: null,
   lastUsedAt: null,
@@ -136,13 +140,21 @@ describe('GithubOidcTrusts', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('sends refs, environment, preset scopes and domain limits', async () => {
+  it('sends refs, environment, workflows, events, preset scopes and domain limits', async () => {
     const user = await fillForm();
     await user.type(
       screen.getByLabelText(/Branches or tags/),
       'refs/heads/main{enter}refs/tags/v*{enter}refs/heads/main',
     );
     await user.type(screen.getByLabelText(/Environment/), ' production ');
+    await user.type(
+      screen.getByLabelText(/Workflow files/),
+      '.github/workflows/deploy.yml',
+    );
+    await user.type(
+      screen.getByLabelText(/^Events/),
+      'push, workflow_dispatch',
+    );
     await user.click(
       screen.getByRole('radio', { name: /^Certificate renewal/ }),
     );
@@ -161,6 +173,8 @@ describe('GithubOidcTrusts', () => {
         repository: 'octo/api',
         allowedRefs: ['refs/heads/main', 'refs/tags/v*'],
         environment: 'production',
+        allowedWorkflows: ['.github/workflows/deploy.yml'],
+        allowedEvents: ['push', 'workflow_dispatch'],
         scopes: ['certs:read', 'certs:renew', 'account:read'],
         allowedDomainIds: ['domain-1'],
       }),
@@ -186,6 +200,42 @@ describe('GithubOidcTrusts', () => {
       'true',
     );
     expect(posted).toBeNull();
+  });
+
+  it('rejects workflow paths outside .github/workflows and bad event names', async () => {
+    const user = await fillForm();
+    await user.type(screen.getByLabelText(/Workflow files/), 'deploy.yml');
+
+    await submit(user);
+
+    expect(
+      await screen.findByText(
+        'Each entry must be a file under .github/workflows/ ending in .yml or .yaml: deploy.yml',
+      ),
+    ).toBeInTheDocument();
+    expect(posted).toBeNull();
+
+    await user.clear(screen.getByLabelText(/Workflow files/));
+    await user.type(screen.getByLabelText(/^Events/), 'Push');
+    await submit(user);
+
+    expect(
+      await screen.findByText(
+        'Use GitHub event names in lowercase, e.g. push: Push',
+      ),
+    ).toBeInTheDocument();
+    expect(posted).toBeNull();
+  });
+
+  it('shows each policy workflow and event conditions', async () => {
+    render(<GithubOidcTrusts />);
+    expect(
+      await screen.findByText('.github/workflows/deploy.yml'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('push, workflow_dispatch')).toBeInTheDocument();
+    expect(
+      screen.getByText('Events outsiders can start are refused'),
+    ).toBeInTheDocument();
   });
 
   it('sends a repository ID to pin the policy up front', async () => {

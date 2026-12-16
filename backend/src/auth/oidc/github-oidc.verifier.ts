@@ -20,6 +20,7 @@ export interface GithubOidcClaims {
   ref?: string;
   sha?: string;
   environment?: string;
+  /** `owner/repo/.github/workflows/<file>@<ref>`: the workflow that started the run. */
   workflow_ref?: string;
   run_id?: string;
   actor?: string;
