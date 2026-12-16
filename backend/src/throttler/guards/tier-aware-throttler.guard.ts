@@ -14,6 +14,8 @@ import { TIER_RESOLVER } from '../interfaces/tier-resolver.interface';
 import type { TierResolver } from '../interfaces/tier-resolver.interface';
 import { API_KEY_USER_RESOLVER } from '../interfaces/api-key-user-resolver.interface';
 import type { ApiKeyUserResolver } from '../interfaces/api-key-user-resolver.interface';
+import { SESSION_USER_RESOLVER } from '../interfaces/session-user-resolver.interface';
+import type { SessionUserResolver } from '../interfaces/session-user-resolver.interface';
 import {
   RateLimitCategory,
   isPublicCategory,
@@ -38,6 +40,8 @@ export class TierAwareThrottlerGuard extends ThrottlerGuard {
     @Inject(TIER_RESOLVER) private readonly tierResolver: TierResolver,
     @Inject(API_KEY_USER_RESOLVER)
     private readonly apiKeyUserResolver: ApiKeyUserResolver,
+    @Inject(SESSION_USER_RESOLVER)
+    private readonly sessionUserResolver: SessionUserResolver,
   ) {
     super(options, storageService, reflector);
   }
@@ -52,9 +56,9 @@ export class TierAwareThrottlerGuard extends ThrottlerGuard {
   ): Promise<string> {
     // Try to extract user ID from an already-populated req.user (unlikely
     // since this guard runs as APP_GUARD before auth guards), by resolving
-    // a user API key, or by peeking at the JWT in the Authorization header.
-    // Public routes never look at the token: it is unverified and nothing
-    // rejects it later, so a caller could mint a new bucket per request.
+    // a user API key, or by verifying the JWT in the Authorization header.
+    // A token that doesn't verify is tracked by IP, so a forged `sub` can't
+    // spend another user's allowance. Public routes never look at the token.
     // Connector reports are counted per connector; a key that isn't a
     // connector's (refused by the route anyway) falls back to its IP.
     if (
@@ -157,10 +161,10 @@ export class TierAwareThrottlerGuard extends ThrottlerGuard {
    *   expired keys resolve to null and fall back to IP + default tier.
    * - Service keys (kk_svc_...) belong to hosted probe infrastructure, not a
    *   user, so they stay on IP tracking.
-   * - Anything else is treated as a JWT whose payload is decoded without
-   *   verification, so only call this for routes behind an auth guard, which
-   *   rejects a forged token after this guard runs. Never use it on PUBLIC
-   *   routes.
+   * - Anything else is treated as a session JWT and verified through
+   *   SessionUserResolver (signature, issuer, expiry; cached). A token that
+   *   doesn't verify resolves to null and falls back to IP + default tier,
+   *   so a forged `sub` never selects another user's bucket or tier.
    *
    * The result is memoised per request object.
    */
@@ -223,12 +227,8 @@ export class TierAwareThrottlerGuard extends ThrottlerGuard {
       }
     }
 
-    // Decode JWT payload (no verification — just for tracking key)
     try {
-      const payloadB64 = token.split('.')[1];
-      if (!payloadB64) return null;
-      const payload = JSON.parse(Buffer.from(payloadB64, 'base64').toString());
-      return payload.sub ?? null;
+      return await this.sessionUserResolver.resolve(token);
     } catch {
       return null;
     }
