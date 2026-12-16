@@ -1,12 +1,18 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Workflow, Plus, Trash2, Copy, Info, X } from 'lucide-react';
-import type { GithubOidcTrust } from '@krakenkey/shared';
+import {
+  GITHUB_OIDC_MAX_LIST_ENTRIES,
+  GITHUB_OIDC_UNTRUSTED_EVENTS,
+  type GithubOidcTrust,
+} from '@krakenkey/shared';
 import { toast } from '../utils/toast';
 import { copyToClipboard } from '../utils/clipboard';
 import {
   MAX_ALLOWED_REFS,
   isValidRepository,
+  parseEventList,
   parseRefList,
+  parseWorkflowList,
   workflowSnippet,
 } from '../utils/githubOidc';
 import { useActionSet } from '../hooks/useActionSet';
@@ -46,6 +52,10 @@ export default function GithubOidcTrusts() {
   const [refsText, setRefsText] = useState('');
   const [refsError, setRefsError] = useState<string | null>(null);
   const [environment, setEnvironment] = useState('');
+  const [workflowsText, setWorkflowsText] = useState('');
+  const [workflowsError, setWorkflowsError] = useState<string | null>(null);
+  const [eventsText, setEventsText] = useState('');
+  const [eventsError, setEventsError] = useState<string | null>(null);
   const [repositoryId, setRepositoryId] = useState('');
   const [repoIdError, setRepoIdError] = useState<string | null>(null);
   const [snippet, setSnippet] = useState<{
@@ -90,6 +100,10 @@ export default function GithubOidcTrusts() {
     setRefsText('');
     setRefsError(null);
     setEnvironment('');
+    setWorkflowsText('');
+    setWorkflowsError(null);
+    setEventsText('');
+    setEventsError(null);
     setRepositoryId('');
     setRepoIdError(null);
     accessForm.reset();
@@ -132,6 +146,34 @@ export default function GithubOidcTrusts() {
       return;
     }
 
+    const { entries: allowedWorkflows, invalid: badWorkflows } =
+      parseWorkflowList(workflowsText);
+    if (badWorkflows.length > 0) {
+      setWorkflowsError(
+        `Each entry must be a file under .github/workflows/ ending in .yml or .yaml: ${badWorkflows.join(', ')}`,
+      );
+      return;
+    }
+    if (allowedWorkflows.length > GITHUB_OIDC_MAX_LIST_ENTRIES) {
+      setWorkflowsError(
+        `Enter at most ${GITHUB_OIDC_MAX_LIST_ENTRIES} workflow files.`,
+      );
+      return;
+    }
+
+    const { entries: allowedEvents, invalid: badEvents } =
+      parseEventList(eventsText);
+    if (badEvents.length > 0) {
+      setEventsError(
+        `Use GitHub event names in lowercase, e.g. push: ${badEvents.join(', ')}`,
+      );
+      return;
+    }
+    if (allowedEvents.length > GITHUB_OIDC_MAX_LIST_ENTRIES) {
+      setEventsError(`Enter at most ${GITHUB_OIDC_MAX_LIST_ENTRIES} events.`);
+      return;
+    }
+
     const resolved = accessForm.resolveScopes();
     if (!resolved) return;
 
@@ -143,6 +185,8 @@ export default function GithubOidcTrusts() {
         repositoryId: repoId,
         allowedRefs,
         environment,
+        allowedWorkflows,
+        allowedEvents,
         scopes: resolved.scopes,
         allowedDomainIds: accessForm.domainIds,
         allowedCertIds: accessForm.certIds,
@@ -316,6 +360,41 @@ export default function GithubOidcTrusts() {
             />
           </div>
 
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Textarea
+              id="github-oidc-workflows"
+              label="Workflow files (optional)"
+              placeholder=".github/workflows/deploy.yml"
+              rows={2}
+              value={workflowsText}
+              onChange={(e) => {
+                setWorkflowsText(e.target.value);
+                setWorkflowsError(null);
+              }}
+              disabled={creating || atLimit}
+              error={workflowsError ?? undefined}
+              aria-invalid={workflowsError ? true : undefined}
+              helpText="One per line. Only runs started by these workflows match. Leave empty to allow any workflow in the repository."
+              className="font-mono"
+            />
+            <Textarea
+              id="github-oidc-events"
+              label="Events (optional)"
+              placeholder={'push\nworkflow_dispatch'}
+              rows={2}
+              value={eventsText}
+              onChange={(e) => {
+                setEventsText(e.target.value);
+                setEventsError(null);
+              }}
+              disabled={creating || atLimit}
+              error={eventsError ?? undefined}
+              aria-invalid={eventsError ? true : undefined}
+              helpText={`Leave empty to allow any event except ${GITHUB_OIDC_UNTRUSTED_EVENTS.join(', ')}. People outside the repository can start those, and the run still gets the branch's ref. List one only if that workflow never runs code from a pull request.`}
+              className="font-mono"
+            />
+          </div>
+
           <Input
             id="github-oidc-repository-id"
             label="Repository ID (optional)"
@@ -413,9 +492,7 @@ export default function GithubOidcTrusts() {
             <TableHeader>
               <TableHead className="pl-5">Name</TableHead>
               <TableHead>Repository</TableHead>
-              <TableHead className="hidden md:table-cell">
-                Branches and environment
-              </TableHead>
+              <TableHead className="hidden md:table-cell">Conditions</TableHead>
               <TableHead className="hidden md:table-cell">Access</TableHead>
               <TableHead className="hidden sm:table-cell">Last used</TableHead>
               <TableHead className="text-right pr-5">Actions</TableHead>
@@ -456,6 +533,26 @@ export default function GithubOidcTrusts() {
                           </span>
                         </span>
                       )}
+                      {trust.allowedWorkflows?.length ? (
+                        <span className="block text-xs text-text-muted">
+                          workflows:{' '}
+                          <span className="font-mono text-text-secondary">
+                            {trust.allowedWorkflows.join(', ')}
+                          </span>
+                        </span>
+                      ) : null}
+                      <span className="block text-xs text-text-muted">
+                        {trust.allowedEvents?.length ? (
+                          <>
+                            events:{' '}
+                            <span className="font-mono text-text-secondary">
+                              {trust.allowedEvents.join(', ')}
+                            </span>
+                          </>
+                        ) : (
+                          'Events outsiders can start are refused'
+                        )}
+                      </span>
                     </TableCell>
                     <TableCell className="hidden md:table-cell">
                       <AccessSummary

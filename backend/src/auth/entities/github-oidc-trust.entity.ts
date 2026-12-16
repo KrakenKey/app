@@ -49,6 +49,20 @@ export class GithubOidcTrust {
   @Column({ type: 'varchar', length: 255, nullable: true })
   environment: string | null;
 
+  /**
+   * Workflow events (`event_name`) that match. null = any event except
+   * GITHUB_OIDC_UNTRUSTED_EVENTS (pull_request_target, workflow_run, ...).
+   */
+  @Column({ type: 'text', array: true, nullable: true })
+  allowedEvents: string[] | null;
+
+  /**
+   * Workflow files (`.github/workflows/<file>`) allowed to start the run,
+   * compared with the token's `workflow_ref`. null = any workflow.
+   */
+  @Column({ type: 'text', array: true, nullable: true })
+  allowedWorkflows: string[] | null;
+
   /** Same meaning as on UserApiKey: null = unrestricted. */
   @Column({ type: 'text', array: true, nullable: true })
   scopes: ApiKeyScope[] | null;

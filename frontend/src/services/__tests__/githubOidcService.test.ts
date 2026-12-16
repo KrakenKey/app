@@ -39,6 +39,8 @@ describe('githubOidcService', () => {
       repository: 'octo/site',
       allowedRefs: [],
       environment: '  ',
+      allowedEvents: [],
+      allowedWorkflows: [],
       scopes: undefined,
       allowedDomainIds: [],
       allowedCertIds: [],
@@ -47,12 +49,14 @@ describe('githubOidcService', () => {
     expect(trust.id).toBe('t9');
   });
 
-  it('sends refs, environment, scopes and limits', async () => {
+  it('sends refs, environment, events, workflows, scopes and limits', async () => {
     await createGithubOidcTrust({
       name: 'n',
       repository: 'octo/site',
       allowedRefs: ['refs/heads/main'],
       environment: ' production ',
+      allowedEvents: ['push'],
+      allowedWorkflows: ['.github/workflows/deploy.yml'],
       scopes: ['certs:read'],
       allowedDomainIds: ['d1'],
       allowedCertIds: [7],
@@ -62,6 +66,8 @@ describe('githubOidcService', () => {
       repository: 'octo/site',
       allowedRefs: ['refs/heads/main'],
       environment: 'production',
+      allowedEvents: ['push'],
+      allowedWorkflows: ['.github/workflows/deploy.yml'],
       scopes: ['certs:read'],
       allowedDomainIds: ['d1'],
       allowedCertIds: [7],

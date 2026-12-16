@@ -1,7 +1,9 @@
 import {
   isValidRef,
   isValidRepository,
+  parseEventList,
   parseRefList,
+  parseWorkflowList,
   workflowSnippet,
 } from '../githubOidc';
 
@@ -34,6 +36,29 @@ describe('githubOidc utils', () => {
     ).toEqual({
       entries: ['refs/heads/main', 'main'],
       invalid: ['main'],
+    });
+  });
+
+  it('splits events on lines and commas', () => {
+    expect(parseEventList('push, workflow_dispatch\nPush\npush')).toEqual({
+      entries: ['push', 'workflow_dispatch', 'Push'],
+      invalid: ['Push'],
+    });
+  });
+
+  it('accepts only workflow files under .github/workflows', () => {
+    expect(
+      parseWorkflowList(
+        '.github/workflows/deploy.yml\n.github/workflows/a/b.yaml\ndeploy.yml\n.github/workflows/../x.yml',
+      ),
+    ).toEqual({
+      entries: [
+        '.github/workflows/deploy.yml',
+        '.github/workflows/a/b.yaml',
+        'deploy.yml',
+        '.github/workflows/../x.yml',
+      ],
+      invalid: ['deploy.yml', '.github/workflows/../x.yml'],
     });
   });
 

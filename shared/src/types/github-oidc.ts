@@ -6,6 +6,25 @@ export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';
 /** Lifetime of a key minted by a GitHub OIDC exchange, in seconds. */
 export const GITHUB_OIDC_KEY_TTL_SECONDS = 15 * 60;
 
+/**
+ * Workflow events a policy refuses unless it lists them in `allowedEvents`.
+ * People outside the repository can start these (a pull request from a fork,
+ * a comment, a new issue), yet the run uses the base repository's workflow,
+ * permissions and ref, so its OIDC token looks like one from a trusted
+ * branch. `workflow_run` usually follows a fork's pull request CI.
+ */
+export const GITHUB_OIDC_UNTRUSTED_EVENTS = [
+  'pull_request_target',
+  'workflow_run',
+  'issue_comment',
+  'issues',
+  'discussion',
+  'discussion_comment',
+] as const;
+
+/** Most entries in `allowedEvents` or `allowedWorkflows`. */
+export const GITHUB_OIDC_MAX_LIST_ENTRIES = 20;
+
 export interface GithubOidcTrust {
   id: string;
   name: string;
@@ -15,6 +34,17 @@ export interface GithubOidcTrust {
   repositoryId: string | null;
   allowedRefs: string[] | null;
   environment: string | null;
+  /**
+   * Workflow events (`event_name`) that match. null = any event except
+   * GITHUB_OIDC_UNTRUSTED_EVENTS.
+   */
+  allowedEvents: string[] | null;
+  /**
+   * Workflow files that may start the run (the token's `workflow_ref`
+   * without its `@ref`), as `.github/workflows/<file>` in this repository.
+   * null = any workflow.
+   */
+  allowedWorkflows: string[] | null;
   scopes: ApiKeyScope[] | null;
   allowedDomainIds: string[] | null;
   allowedCertIds: number[] | null;
@@ -30,6 +60,10 @@ export interface CreateGithubOidcTrustRequest {
   repositoryId?: string;
   allowedRefs?: string[];
   environment?: string;
+  /** Omit to allow any event except GITHUB_OIDC_UNTRUSTED_EVENTS. */
+  allowedEvents?: string[];
+  /** e.g. `.github/workflows/deploy.yml`; omit for any workflow. */
+  allowedWorkflows?: string[];
   scopes?: ApiKeyScope[];
   allowedDomainIds?: string[];
   allowedCertIds?: number[];

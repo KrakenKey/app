@@ -1,5 +1,10 @@
 import { ForbiddenException, HttpException } from '@nestjs/common';
-import { GithubOidcService, refAllowed } from './github-oidc.service';
+import {
+  GithubOidcService,
+  eventAllowed,
+  refAllowed,
+  workflowAllowed,
+} from './github-oidc.service';
 
 describe('refAllowed', () => {
   it('allows any ref when unrestricted', () => {
@@ -15,6 +20,72 @@ describe('refAllowed', () => {
   });
 });
 
+describe('eventAllowed', () => {
+  it('allows ordinary events and refuses ones outsiders can start when unrestricted', () => {
+    for (const e of ['push', 'workflow_dispatch', 'schedule', 'release']) {
+      expect(eventAllowed(e, null)).toBe(true);
+    }
+    for (const e of [
+      'pull_request_target',
+      'workflow_run',
+      'issue_comment',
+      'issues',
+      'discussion',
+      'discussion_comment',
+    ]) {
+      expect(eventAllowed(e, null)).toBe(false);
+    }
+  });
+  it('allows only listed events, including a normally refused one', () => {
+    expect(eventAllowed('push', ['workflow_run'])).toBe(false);
+    expect(eventAllowed('workflow_run', ['workflow_run'])).toBe(true);
+  });
+  it('refuses a token without an event', () => {
+    expect(eventAllowed(undefined, null)).toBe(false);
+    expect(eventAllowed(undefined, ['push'])).toBe(false);
+  });
+});
+
+describe('workflowAllowed', () => {
+  const ref = 'Octo/Site/.github/workflows/deploy.yml@refs/heads/main';
+  it('allows any workflow when unrestricted', () => {
+    expect(workflowAllowed(ref, 'octo/site', null)).toBe(true);
+    expect(workflowAllowed(undefined, 'octo/site', null)).toBe(true);
+  });
+  it('matches the file path exactly, the repository case-insensitively', () => {
+    expect(
+      workflowAllowed(ref, 'octo/site', ['.github/workflows/deploy.yml']),
+    ).toBe(true);
+    expect(
+      workflowAllowed(ref, 'octo/site', ['.github/workflows/Deploy.yml']),
+    ).toBe(false);
+    expect(
+      workflowAllowed(ref, 'octo/site', ['.github/workflows/deploy.yaml']),
+    ).toBe(false);
+  });
+  it('refuses a workflow from another repository or without a ref', () => {
+    expect(
+      workflowAllowed(
+        'evil/site/.github/workflows/deploy.yml@refs/heads/main',
+        'octo/site',
+        ['.github/workflows/deploy.yml'],
+      ),
+    ).toBe(false);
+    expect(
+      workflowAllowed(undefined, 'octo/site', ['.github/workflows/deploy.yml']),
+    ).toBe(false);
+  });
+  it('does not let a longer path pass as a prefix', () => {
+    expect(
+      workflowAllowed(
+        'octo/site/.github/workflows/deploy.yml.bak@refs/heads/main',
+        'octo/site',
+        ['.github/workflows/deploy.yml'],
+      ),
+    ).toBe(false);
+  });
+});
+
 describe('GithubOidcService.exchange', () => {
   const claims = {
     sub: 'repo:octo/site:ref:refs/heads/main',
@@ -24,6 +95,8 @@ describe('GithubOidcService.exchange', () => {
     repository_owner_id: '456',
     ref: 'refs/heads/main',
     sha: 'abc',
+    event_name: 'push',
+    workflow_ref: 'Octo/Site/.github/workflows/deploy.yml@refs/heads/main',
   };
   const trust = (over: Record<string, unknown> = {}) => ({
     id: 't1',
@@ -32,6 +105,8 @@ describe('GithubOidcService.exchange', () => {
     repositoryId: null,
     allowedRefs: null,
     environment: null,
+    allowedEvents: null,
+    allowedWorkflows: null,
     scopes: ['certs:read', 'certs:renew'],
     allowedDomainIds: ['d1'],
     allowedCertIds: null,
@@ -145,6 +220,48 @@ describe('GithubOidcService.exchange', () => {
     );
   });
 
+  it('refuses a pull_request_target run on an allowed branch', async () => {
+    // pull_request_target runs carry the base branch as their ref
+    verifier.verify.mockResolvedValue({
+      ...claims,
+      event_name: 'pull_request_target',
+    });
+    candidates = [trust({ allowedRefs: ['refs/heads/main'] })];
+    await expect(svc.exchange('jwt', undefined)).rejects.toThrow(
+      ForbiddenException,
+    );
+    expect(auth.createEphemeralApiKey).not.toHaveBeenCalled();
+  });
+
+  it('accepts a normally refused event that the policy lists', async () => {
+    verifier.verify.mockResolvedValue({
+      ...claims,
+      event_name: 'workflow_run',
+    });
+    candidates = [trust({ allowedEvents: ['workflow_run'] })];
+    await expect(svc.exchange('jwt', undefined)).resolves.toMatchObject({
+      trustId: 't1',
+    });
+  });
+
+  it('refuses a run started by a workflow the policy does not list', async () => {
+    verifier.verify.mockResolvedValue({
+      ...claims,
+      workflow_ref: 'octo/site/.github/workflows/ci.yml@refs/heads/main',
+    });
+    candidates = [
+      trust({ allowedWorkflows: ['.github/workflows/deploy.yml'] }),
+    ];
+    await expect(svc.exchange('jwt', undefined)).rejects.toThrow(
+      ForbiddenException,
+    );
+
+    verifier.verify.mockResolvedValue(claims);
+    await expect(svc.exchange('jwt', undefined)).resolves.toMatchObject({
+      trustId: 't1',
+    });
+  });
+
   it('does not reach the database when the token is invalid', async () => {
     verifier.verify.mockRejectedValue(new Error('bad'));
     await expect(svc.exchange('jwt', undefined)).rejects.toThrow('bad');
@@ -230,6 +347,26 @@ describe('GithubOidcService.create', () => {
       await svc.create('u1', dto() as any);
       expect(savedRepositoryId()).toBeNull();
     }
+  });
+
+  it('stores event and workflow lists, null when omitted', async () => {
+    lookup.lookup.mockResolvedValue({ status: 'not_found' });
+    await svc.create('u1', dto() as any);
+    expect(repo.save.mock.calls[0][0]).toMatchObject({
+      allowedEvents: null,
+      allowedWorkflows: null,
+    });
+    const res = await svc.create(
+      'u1',
+      dto({
+        allowedEvents: ['push'],
+        allowedWorkflows: ['.github/workflows/deploy.yml'],
+      }) as any,
+    );
+    expect(res).toMatchObject({
+      allowedEvents: ['push'],
+      allowedWorkflows: ['.github/workflows/deploy.yml'],
+    });
   });
 
   it('uses a given id when GitHub cannot see the repository', async () => {

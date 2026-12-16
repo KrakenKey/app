@@ -26,6 +26,8 @@ test.describe('GitHub Actions trust policies', () => {
             repositoryId: null,
             allowedRefs: body?.allowedRefs ?? null,
             environment: null,
+            allowedEvents: body?.allowedEvents ?? null,
+            allowedWorkflows: body?.allowedWorkflows ?? null,
             scopes: body?.scopes ?? null,
             lastUsedAt: null,
             lastUsedRef: null,
