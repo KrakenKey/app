@@ -10,6 +10,7 @@ import {
   Request,
   HttpCode,
   HttpStatus,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -55,6 +56,60 @@ export class OrganizationsController {
   }
 
   /**
+   * The signed-in user's pending invitations. Declared before ':id' so that
+   * 'invitations' is not read as an organization id.
+   */
+  @Get('invitations')
+  @RequireScope('account:read')
+  @ApiOperation({ summary: 'List your pending organization invitations' })
+  @ApiResponse({ status: 200, description: 'Pending invitations' })
+  @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_READ)
+  myInvitations(@Request() req: RequestWithUser) {
+    return this.orgsService.listInvitationsForUser(req.user.userId);
+  }
+
+  /**
+   * Accept an invitation and join the organization. Only the invited user,
+   * from a dashboard session: joining shares the user's domains with the
+   * organization, so an API key cannot do it.
+   */
+  @Post('invitations/:invitationId/accept')
+  @SessionOnly()
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Accept an organization invitation' })
+  @ApiParam({ name: 'invitationId', description: 'Invitation UUID' })
+  @ApiResponse({ status: 204, description: 'Joined the organization' })
+  @ApiResponse({ status: 404, description: 'Invitation not found or expired' })
+  @ApiResponse({
+    status: 409,
+    description:
+      'Already in an organization, active paid plan, or organization dissolving',
+  })
+  @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_WRITE)
+  async acceptInvitation(
+    @Param('invitationId', ParseUUIDPipe) invitationId: string,
+    @Request() req: RequestWithUser,
+  ): Promise<void> {
+    await this.orgsService.acceptInvitation(req.user.userId, invitationId);
+  }
+
+  /** Decline an invitation. Only the invited user. */
+  @Post('invitations/:invitationId/decline')
+  @SessionOnly()
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Decline an organization invitation' })
+  @ApiParam({ name: 'invitationId', description: 'Invitation UUID' })
+  @ApiResponse({ status: 204, description: 'Invitation declined' })
+  @ApiResponse({ status: 404, description: 'Invitation not found' })
+  @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_WRITE)
+  async declineInvitation(
+    @Param('invitationId', ParseUUIDPipe) invitationId: string,
+    @Request() req: RequestWithUser,
+  ): Promise<void> {
+    await this.orgsService.declineInvitation(req.user.userId, invitationId);
+  }
+
+  /**
    * Get organization details including member list.
    * Only members of the org may call this.
    */
@@ -76,9 +131,16 @@ export class OrganizationsController {
    */
   @Post(':id/members')
   @SessionOnly()
-  @ApiOperation({ summary: 'Invite a user to the organization' })
+  @ApiOperation({
+    summary:
+      'Invite a user to the organization (they join once they accept), or change a member role',
+  })
   @ApiParam({ name: 'id', description: 'Organization UUID' })
-  @ApiResponse({ status: 201, description: 'Member invited' })
+  @ApiResponse({
+    status: 201,
+    description:
+      "Invitation created ({ status: 'invited' }) or existing member's role changed ({ status: 'role_updated' })",
+  })
   @ApiResponse({ status: 404, description: 'Organization or user not found' })
   @ApiResponse({ status: 409, description: 'User already in another org' })
   @Roles('owner', 'admin')
@@ -93,6 +155,41 @@ export class OrganizationsController {
       req.user.userId,
       dto.email,
       dto.role,
+    );
+  }
+
+  /** Pending invitations of the organization. Owners and admins only. */
+  @Get(':id/invitations')
+  @RequireScope('account:read')
+  @ApiOperation({ summary: "List the organization's pending invitations" })
+  @ApiParam({ name: 'id', description: 'Organization UUID' })
+  @ApiResponse({ status: 200, description: 'Pending invitations' })
+  @Roles('owner', 'admin')
+  @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_READ)
+  orgInvitations(@Param('id') orgId: string, @Request() req: RequestWithUser) {
+    return this.orgsService.listOrgInvitations(orgId, req.user.userId);
+  }
+
+  /** Withdraw a pending invitation. Owners and admins only. */
+  @Delete(':id/invitations/:invitationId')
+  @SessionOnly()
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Withdraw a pending invitation' })
+  @ApiParam({ name: 'id', description: 'Organization UUID' })
+  @ApiParam({ name: 'invitationId', description: 'Invitation UUID' })
+  @ApiResponse({ status: 204, description: 'Invitation withdrawn' })
+  @ApiResponse({ status: 404, description: 'Invitation not found' })
+  @Roles('owner', 'admin')
+  @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_WRITE)
+  async revokeInvitation(
+    @Param('id') orgId: string,
+    @Param('invitationId', ParseUUIDPipe) invitationId: string,
+    @Request() req: RequestWithUser,
+  ): Promise<void> {
+    await this.orgsService.revokeInvitation(
+      orgId,
+      req.user.userId,
+      invitationId,
     );
   }
 

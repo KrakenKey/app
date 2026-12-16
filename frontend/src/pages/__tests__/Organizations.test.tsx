@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import type { Organization } from '../../services/organizationService';
 import Organizations from '../Organizations';
+import { toast } from '../../utils/toast';
 import { ConfirmProvider } from '../../context/ConfirmContext';
 
 const { orgService, authUser } = vi.hoisted(() => ({
@@ -15,11 +16,16 @@ const { orgService, authUser } = vi.hoisted(() => ({
     updateOrganization: vi.fn(),
     transferOwnership: vi.fn(),
     deleteOrganization: vi.fn(),
+    fetchMyInvitations: vi.fn(),
+    acceptInvitation: vi.fn(),
+    declineInvitation: vi.fn(),
+    fetchOrgInvitations: vi.fn(),
+    revokeInvitation: vi.fn(),
   },
   authUser: {
     id: 'usr_owner',
     plan: 'business',
-    organizationId: 'org_1',
+    organizationId: 'org_1' as string | null,
     role: 'owner' as string,
   },
 }));
@@ -63,6 +69,18 @@ const org: Organization = {
   ],
 };
 
+const invitation = {
+  id: 'inv_1',
+  organizationId: 'org_1',
+  organizationName: 'Harborline IT',
+  role: 'member' as const,
+  email: 'sam@example.com',
+  username: 'sam',
+  invitedBy: { username: 'maya', email: 'maya@example.com' },
+  createdAt: '2026-12-01T00:00:00.000Z',
+  expiresAt: '2026-12-08T00:00:00.000Z',
+};
+
 function renderPage() {
   return render(
     <MemoryRouter>
@@ -81,7 +99,11 @@ describe('Organizations', () => {
     orgService.fetchOrganization.mockResolvedValue(org);
     orgService.removeMember.mockResolvedValue(undefined);
     orgService.updateMemberRole.mockResolvedValue(undefined);
-    orgService.inviteMember.mockResolvedValue(undefined);
+    orgService.inviteMember.mockResolvedValue({ status: 'invited' });
+    orgService.fetchOrgInvitations.mockResolvedValue([]);
+    orgService.fetchMyInvitations.mockResolvedValue([]);
+    authUser.organizationId = 'org_1';
+    authUser.plan = 'business';
   });
 
   it('shows members with a name and email, and a neutral role for the owner', async () => {
@@ -118,6 +140,94 @@ describe('Organizations', () => {
       'sam@example.com',
       'viewer',
     );
+    // The user is invited, not added: the toast says they have to accept
+    expect(toast.success).toHaveBeenCalledWith(
+      'Invitation sent to sam@example.com. They join once they accept it.',
+    );
+  });
+
+  it('lists pending invitations for an owner and withdraws one', async () => {
+    const user = userEvent.setup();
+    orgService.fetchOrgInvitations.mockResolvedValue([invitation]);
+    orgService.revokeInvitation.mockResolvedValue(undefined);
+    renderPage();
+
+    await screen.findByText('Pending invitations');
+    expect(screen.getByText('sam@example.com')).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Withdraw invitation to sam@example.com',
+      }),
+    );
+
+    expect(orgService.revokeInvitation).toHaveBeenCalledWith('org_1', 'inv_1');
+    await waitFor(() =>
+      expect(screen.queryByText('Pending invitations')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('does not load pending invitations for a viewer', async () => {
+    authUser.role = 'viewer';
+    authUser.id = 'usr_alex';
+    renderPage();
+    await screen.findByText('Maya Okafor');
+    expect(orgService.fetchOrgInvitations).not.toHaveBeenCalled();
+  });
+
+  describe('a user in no organization', () => {
+    beforeEach(() => {
+      authUser.organizationId = null;
+      authUser.role = null as unknown as string;
+      authUser.plan = 'free';
+      authUser.id = 'usr_sam';
+      orgService.fetchMyInvitations.mockResolvedValue([invitation]);
+    });
+
+    it('sees an invitation and joins only after confirming', async () => {
+      const user = userEvent.setup();
+      orgService.acceptInvitation.mockResolvedValue(undefined);
+      renderPage();
+
+      await screen.findByText('Harborline IT');
+      expect(
+        screen.getByText(/Invited by maya \(maya@example.com\)/),
+      ).toBeInTheDocument();
+      await user.click(
+        screen.getByRole('button', {
+          name: 'Accept invitation to Harborline IT',
+        }),
+      );
+
+      // Nothing is accepted before the user confirms the consequences
+      const dialog = within(await screen.findByRole('dialog'));
+      expect(
+        dialog.getByText(/your domains, certificates and API keys move/),
+      ).toBeInTheDocument();
+      expect(orgService.acceptInvitation).not.toHaveBeenCalled();
+      await user.click(
+        dialog.getByRole('button', { name: 'Join organization' }),
+      );
+
+      expect(orgService.acceptInvitation).toHaveBeenCalledWith('inv_1');
+    });
+
+    it('declines an invitation', async () => {
+      const user = userEvent.setup();
+      orgService.declineInvitation.mockResolvedValue(undefined);
+      renderPage();
+
+      await user.click(
+        await screen.findByRole('button', {
+          name: 'Decline invitation to Harborline IT',
+        }),
+      );
+
+      expect(orgService.declineInvitation).toHaveBeenCalledWith('inv_1');
+      await waitFor(() =>
+        expect(screen.queryByText('Harborline IT')).not.toBeInTheDocument(),
+      );
+      expect(orgService.acceptInvitation).not.toHaveBeenCalled();
+    });
   });
 
   it('changes a role with the role picker', async () => {

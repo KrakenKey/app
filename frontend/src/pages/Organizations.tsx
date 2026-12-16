@@ -8,6 +8,7 @@ import {
   Settings,
   Crown,
   LogOut,
+  Mail,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
@@ -15,7 +16,11 @@ import { toast } from '../utils/toast';
 import { useActionSet } from '../hooks/useActionSet';
 import { useConfirm } from '../hooks/useConfirm';
 import * as orgService from '../services/organizationService';
-import type { Organization, OrgMember } from '../services/organizationService';
+import type {
+  Organization,
+  OrgInvitation,
+  OrgMember,
+} from '../services/organizationService';
 import {
   ORG_ELIGIBLE_PLANS,
   PLAN_LABELS,
@@ -93,6 +98,13 @@ export default function Organizations() {
   const [creating, setCreating] = useState(false);
   const [newOrgName, setNewOrgName] = useState('');
 
+  // Invitations: the user's own (when in no organization), and the
+  // organization's pending ones (for owners and admins)
+  const [myInvitations, setMyInvitations] = useState<OrgInvitation[]>([]);
+  const [orgInvitations, setOrgInvitations] = useState<OrgInvitation[]>([]);
+  const respondingIds = useActionSet<string>();
+  const revokingIds = useActionSet<string>();
+
   // Invite
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
@@ -125,7 +137,13 @@ export default function Organizations() {
 
   const loadOrg = useCallback(async () => {
     if (!user?.organizationId) {
-      setLoading(false);
+      try {
+        setMyInvitations(await orgService.fetchMyInvitations());
+      } catch {
+        setMyInvitations([]);
+      } finally {
+        setLoading(false);
+      }
       return;
     }
     try {
@@ -136,7 +154,16 @@ export default function Organizations() {
     } finally {
       setLoading(false);
     }
-  }, [user?.organizationId]);
+    if (canManage) {
+      try {
+        setOrgInvitations(
+          await orgService.fetchOrgInvitations(user.organizationId),
+        );
+      } catch {
+        setOrgInvitations([]);
+      }
+    }
+  }, [user?.organizationId, canManage]);
 
   useEffect(() => {
     loadOrg();
@@ -171,8 +198,12 @@ export default function Organizations() {
     if (!email || !org) return;
     try {
       setInviting(true);
-      await orgService.inviteMember(org.id, email, inviteRole);
-      toast.success('Member invited');
+      const result = await orgService.inviteMember(org.id, email, inviteRole);
+      toast.success(
+        result?.status === 'role_updated'
+          ? 'Already a member: role updated'
+          : `Invitation sent to ${email}. They join once they accept it.`,
+      );
       setInviteEmail('');
       setInviteRole('member');
       setInviteOpen(false);
@@ -184,6 +215,71 @@ export default function Organizations() {
       toast.error(msg);
     } finally {
       setInviting(false);
+    }
+  }
+
+  async function handleAccept(invitation: OrgInvitation) {
+    const ok = await confirm({
+      title: `Join ${invitation.organizationName}?`,
+      body: (
+        <>
+          The members of{' '}
+          <strong className="text-text">{invitation.organizationName}</strong>{' '}
+          will be able to see your domains, certificates and endpoints and
+          request certificates for your verified domains. If the organization is
+          deleted, your domains, certificates and API keys move to its owner.
+        </>
+      ),
+      confirmLabel: 'Join organization',
+    });
+    if (!ok) return;
+    try {
+      respondingIds.add(invitation.id);
+      await orgService.acceptInvitation(invitation.id);
+      toast.success(`You joined ${invitation.organizationName}`);
+      setMyInvitations([]);
+      await refreshUser();
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message ?? 'Failed to accept invitation';
+      toast.error(msg);
+      await loadOrg();
+    } finally {
+      respondingIds.remove(invitation.id);
+    }
+  }
+
+  async function handleDecline(invitation: OrgInvitation) {
+    try {
+      respondingIds.add(invitation.id);
+      await orgService.declineInvitation(invitation.id);
+      toast.success('Invitation declined');
+      setMyInvitations((list) => list.filter((i) => i.id !== invitation.id));
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message ?? 'Failed to decline invitation';
+      toast.error(msg);
+    } finally {
+      respondingIds.remove(invitation.id);
+    }
+  }
+
+  async function handleRevoke(invitation: OrgInvitation) {
+    if (!org) return;
+    try {
+      revokingIds.add(invitation.id);
+      await orgService.revokeInvitation(org.id, invitation.id);
+      toast.success(`Invitation to ${invitation.email} withdrawn`);
+      setOrgInvitations((list) => list.filter((i) => i.id !== invitation.id));
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message ?? 'Failed to withdraw invitation';
+      toast.error(msg);
+    } finally {
+      revokingIds.remove(invitation.id);
     }
   }
 
@@ -324,11 +420,17 @@ export default function Organizations() {
   // Not on an eligible plan and not in an org: show upsell
   if (!user?.organizationId && !canHaveOrganization(user?.plan)) {
     return (
-      <div>
+      <div className="flex flex-col gap-6">
         <PageHeader
           title="Organization"
           description="Collaborate with your team using shared resources and role-based access."
           icon={<Building2 className="w-6 h-6" />}
+        />
+        <MyInvitations
+          invitations={myInvitations}
+          busy={(id) => respondingIds.has(id)}
+          onAccept={handleAccept}
+          onDecline={handleDecline}
         />
         <Card className="max-w-lg">
           <div className="flex flex-col gap-4">
@@ -353,11 +455,17 @@ export default function Organizations() {
   // Eligible but no org yet: show create form
   if (!user?.organizationId) {
     return (
-      <div>
+      <div className="flex flex-col gap-6">
         <PageHeader
           title="Organization"
           description="Create an organization to collaborate with your team."
           icon={<Building2 className="w-6 h-6" />}
+        />
+        <MyInvitations
+          invitations={myInvitations}
+          busy={(id) => respondingIds.has(id)}
+          onAccept={handleAccept}
+          onDecline={handleDecline}
         />
         <Card className="max-w-lg">
           <h3 className="text-sm font-medium text-zinc-400 mb-4">
@@ -519,6 +627,41 @@ export default function Organizations() {
           </Table>
         )}
       </Card>
+
+      {/* Pending invitations (owner/admin only) */}
+      {canManage && orgInvitations.length > 0 && (
+        <Card flush>
+          <CardHeader
+            title="Pending invitations"
+            description="They join once they accept. Invitations expire after 7 days."
+          />
+          <div className="divide-y divide-border-subtle">
+            {orgInvitations.map((inv) => (
+              <div
+                key={inv.id}
+                className="flex items-center justify-between gap-4 px-5 py-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm text-text truncate">{inv.email}</p>
+                  <p className="text-xs text-text-muted">
+                    {ROLE_BADGE[inv.role].label} · expires{' '}
+                    {formatDay(inv.expiresAt)}
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={revokingIds.has(inv.id)}
+                  onClick={() => handleRevoke(inv)}
+                  aria-label={`Withdraw invitation to ${inv.email}`}
+                >
+                  Withdraw
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {/* Settings (owner/admin only) */}
       {canManage && (
@@ -812,5 +955,82 @@ function SettingRow({
       </div>
       <div className="shrink-0">{children}</div>
     </div>
+  );
+}
+
+function formatDay(iso: string): string {
+  return new Date(iso).toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+/** Invitations to join an organization, for a user who is in none. */
+function MyInvitations({
+  invitations,
+  busy,
+  onAccept,
+  onDecline,
+}: {
+  invitations: OrgInvitation[];
+  busy: (id: string) => boolean;
+  onAccept: (invitation: OrgInvitation) => void;
+  onDecline: (invitation: OrgInvitation) => void;
+}) {
+  if (!invitations.length) return null;
+  return (
+    <Card flush className="max-w-2xl">
+      <CardHeader
+        title={
+          <span className="flex items-center gap-2">
+            <Mail className="w-4 h-4 text-text-muted" />
+            Invitations
+          </span>
+        }
+        description="Nothing changes unless you accept. Only join organizations you know and trust."
+      />
+      <div className="divide-y divide-border-subtle">
+        {invitations.map((inv) => (
+          <div
+            key={inv.id}
+            className="flex flex-wrap items-center justify-between gap-4 px-5 py-4"
+          >
+            <div className="min-w-0">
+              <p className="text-sm text-text">
+                <strong>{inv.organizationName}</strong> as{' '}
+                {ROLE_BADGE[inv.role].label.toLowerCase()}
+              </p>
+              <p className="text-xs text-text-muted">
+                {inv.invitedBy
+                  ? `Invited by ${inv.invitedBy.username} (${inv.invitedBy.email})`
+                  : 'Invited'}{' '}
+                · expires {formatDay(inv.expiresAt)}
+              </p>
+            </div>
+            <div className="flex shrink-0 gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy(inv.id)}
+                onClick={() => onDecline(inv)}
+                aria-label={`Decline invitation to ${inv.organizationName}`}
+              >
+                Decline
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy(inv.id)}
+                onClick={() => onAccept(inv)}
+                aria-label={`Accept invitation to ${inv.organizationName}`}
+              >
+                Accept
+              </Button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </Card>
   );
 }
