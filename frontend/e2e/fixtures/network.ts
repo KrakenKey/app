@@ -34,6 +34,9 @@ const DEFAULT_GET_MOCKS: Array<[RegExp, unknown]> = [
   [/^\/endpoints\/[^/]+\/results\/latest$/, []],
   [/^\/connectors$/, []],
   [/^\/notifications\/channels$/, []],
+  // Organization page: no pending invitations (yours, or your org's)
+  [/^\/organizations\/invitations$/, []],
+  [/^\/organizations\/[^/]+\/invitations$/, []],
   // Billing page: monthly Stripe prices only, as before yearly ones exist
   [
     /^\/billing\/plans$/,
