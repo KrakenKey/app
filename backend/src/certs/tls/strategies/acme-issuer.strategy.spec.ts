@@ -49,6 +49,17 @@ jest.mock('dns', () => ({
   },
 }));
 
+/**
+ * The names the caller authorized: in these tests, whatever readCsrDomains
+ * is mocked to read, so the names match unless a test says otherwise.
+ */
+function csrNames(): string[] {
+  const d = acme.crypto.readCsrDomains('(mocked)');
+  return [
+    ...new Set([d.commonName, ...(d.altNames ?? [])].filter(Boolean)),
+  ] as string[];
+}
+
 function dnsError(code: string): NodeJS.ErrnoException {
   const err: NodeJS.ErrnoException = new Error(`query failed: ${code}`);
   err.code = code;
@@ -270,7 +281,7 @@ describe('AcmeIssuerStrategy', () => {
     });
 
     it('issues a certificate through the full ACME flow', async () => {
-      const promise = strategy.issue(FAKE_CSR_PEM, mockDnsProvider);
+      const promise = strategy.issue(FAKE_CSR_PEM, csrNames(), mockDnsProvider);
       // advanceTimersByTimeAsync flushes microtasks between timer advances
       await jest.advanceTimersByTimeAsync(30000);
       const cert = await promise;
@@ -294,9 +305,14 @@ describe('AcmeIssuerStrategy', () => {
     });
 
     it('sends replaces on a renewal order (RFC 9773)', async () => {
-      const promise = strategy.issue(FAKE_CSR_PEM, mockDnsProvider, {
-        replaces: 'aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE',
-      });
+      const promise = strategy.issue(
+        FAKE_CSR_PEM,
+        csrNames(),
+        mockDnsProvider,
+        {
+          replaces: 'aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE',
+        },
+      );
       await jest.advanceTimersByTimeAsync(30000);
       await promise;
 
@@ -311,9 +327,14 @@ describe('AcmeIssuerStrategy', () => {
       mockClient.createOrder
         .mockRejectedValueOnce(new Error('alreadyReplaced'))
         .mockResolvedValueOnce(mockOrder);
-      const promise = strategy.issue(FAKE_CSR_PEM, mockDnsProvider, {
-        replaces: 'aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE',
-      });
+      const promise = strategy.issue(
+        FAKE_CSR_PEM,
+        csrNames(),
+        mockDnsProvider,
+        {
+          replaces: 'aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE',
+        },
+      );
       await jest.advanceTimersByTimeAsync(30000);
       await expect(promise).resolves.toBe(FAKE_CERT_PEM);
 
@@ -324,7 +345,7 @@ describe('AcmeIssuerStrategy', () => {
     });
 
     it('cleans up DNS records after successful issuance', async () => {
-      const promise = strategy.issue(FAKE_CSR_PEM, mockDnsProvider);
+      const promise = strategy.issue(FAKE_CSR_PEM, csrNames(), mockDnsProvider);
       await jest.advanceTimersByTimeAsync(30000);
       await promise;
 
@@ -340,7 +361,7 @@ describe('AcmeIssuerStrategy', () => {
 
       // Catch immediately to prevent unhandled rejection warning during timer flush
       const promise = strategy
-        .issue(FAKE_CSR_PEM, mockDnsProvider)
+        .issue(FAKE_CSR_PEM, csrNames(), mockDnsProvider)
         .catch((e) => e);
       await jest.advanceTimersByTimeAsync(30000);
       const result = await promise;
@@ -358,7 +379,7 @@ describe('AcmeIssuerStrategy', () => {
       );
 
       await expect(
-        strategy.issue(FAKE_CSR_PEM, mockDnsProvider),
+        strategy.issue(FAKE_CSR_PEM, csrNames(), mockDnsProvider),
       ).rejects.toThrow(/Unexpected ACME keyAuthorization format/);
       expect(mockDnsProvider.createRecord).not.toHaveBeenCalled();
     });
@@ -372,7 +393,7 @@ describe('AcmeIssuerStrategy', () => {
       ]);
 
       await expect(
-        strategy.issue(FAKE_CSR_PEM, mockDnsProvider),
+        strategy.issue(FAKE_CSR_PEM, csrNames(), mockDnsProvider),
       ).rejects.toThrow('No DNS-01 challenge for example.com');
     });
 
@@ -383,7 +404,7 @@ describe('AcmeIssuerStrategy', () => {
       });
 
       const promise = strategy
-        .issue(FAKE_CSR_PEM, mockDnsProvider)
+        .issue(FAKE_CSR_PEM, csrNames(), mockDnsProvider)
         .catch((e) => e);
       await jest.advanceTimersByTimeAsync(30000);
       const result = await promise;
@@ -392,6 +413,21 @@ describe('AcmeIssuerStrategy', () => {
       expect(result.message).toBe(
         'Order finalized but no certificate was returned',
       );
+    });
+
+    it('orders only the authorized names and refuses a CSR that names others', async () => {
+      // acme-client reads the last CN (victim); the caller authorized the first
+      jest.spyOn(acme.crypto, 'readCsrDomains').mockReturnValue({
+        commonName: 'victim.example',
+        altNames: ['attacker.example'],
+      });
+
+      await expect(
+        strategy.issue(FAKE_CSR_PEM, ['attacker.example'], mockDnsProvider),
+      ).rejects.toThrow(/CSR names do not match the authorized names/);
+
+      expect(mockClient.createOrder).not.toHaveBeenCalled();
+      expect(mockDnsProvider.createRecord).not.toHaveBeenCalled();
     });
 
     it('handles multiple domains with deduplication', async () => {
@@ -408,7 +444,7 @@ describe('AcmeIssuerStrategy', () => {
       };
       mockClient.getAuthorizations.mockResolvedValue([mockAuthz, authzWww]);
 
-      const promise = strategy.issue(FAKE_CSR_PEM, mockDnsProvider);
+      const promise = strategy.issue(FAKE_CSR_PEM, csrNames(), mockDnsProvider);
       await jest.advanceTimersByTimeAsync(60000);
       await promise;
 
@@ -427,7 +463,7 @@ describe('AcmeIssuerStrategy', () => {
         new Error('Cleanup failed'),
       );
 
-      const promise = strategy.issue(FAKE_CSR_PEM, mockDnsProvider);
+      const promise = strategy.issue(FAKE_CSR_PEM, csrNames(), mockDnsProvider);
       await jest.advanceTimersByTimeAsync(30000);
 
       // Should not throw despite cleanup failure
@@ -452,7 +488,7 @@ describe('AcmeIssuerStrategy', () => {
       mockClient.createOrder.mockRejectedValue(new Error('stop after check'));
 
       await expect(
-        strategy.issue(FAKE_CSR_PEM, mockDnsProvider),
+        strategy.issue(FAKE_CSR_PEM, csrNames(), mockDnsProvider),
       ).rejects.toThrow('stop after check');
 
       expect(mockResolveCname).toHaveBeenCalledTimes(1);
@@ -469,7 +505,7 @@ describe('AcmeIssuerStrategy', () => {
       );
 
       await expect(
-        strategy.issue(FAKE_CSR_PEM, mockDnsProvider),
+        strategy.issue(FAKE_CSR_PEM, csrNames(), mockDnsProvider),
       ).rejects.toThrow(
         'ACME challenge delegation mismatch: _acme-challenge.example.com points to example-com.acme.dev.example.net, expected example-com.auth.example.com.',
       );
@@ -482,7 +518,7 @@ describe('AcmeIssuerStrategy', () => {
       mockResolveCname.mockRejectedValue(dnsError('ENOTFOUND'));
 
       await expect(
-        strategy.issue(FAKE_CSR_PEM, mockDnsProvider),
+        strategy.issue(FAKE_CSR_PEM, csrNames(), mockDnsProvider),
       ).rejects.toThrow(
         'ACME challenge delegation missing: no CNAME found at _acme-challenge.example.com. Create a CNAME record from _acme-challenge.example.com to example-com.auth.example.com',
       );
@@ -493,7 +529,7 @@ describe('AcmeIssuerStrategy', () => {
       mockResolveCname.mockRejectedValue(dnsError('ENODATA'));
 
       await expect(
-        strategy.issue(FAKE_CSR_PEM, mockDnsProvider),
+        strategy.issue(FAKE_CSR_PEM, csrNames(), mockDnsProvider),
       ).rejects.toThrow(/ACME challenge delegation missing/);
     });
 
@@ -510,7 +546,7 @@ describe('AcmeIssuerStrategy', () => {
       mockClient.createOrder.mockRejectedValue(new Error('stop after check'));
 
       await expect(
-        strategy.issue(FAKE_CSR_PEM, mockDnsProvider),
+        strategy.issue(FAKE_CSR_PEM, csrNames(), mockDnsProvider),
       ).rejects.toThrow('stop after check');
     });
 
@@ -519,7 +555,7 @@ describe('AcmeIssuerStrategy', () => {
       mockClient.createOrder.mockRejectedValue(new Error('stop after check'));
 
       await expect(
-        strategy.issue(FAKE_CSR_PEM, mockDnsProvider),
+        strategy.issue(FAKE_CSR_PEM, csrNames(), mockDnsProvider),
       ).rejects.toThrow('stop after check');
       expect(mockClient.createOrder).toHaveBeenCalled();
     });

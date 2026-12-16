@@ -95,6 +95,23 @@ describe('UsersController', () => {
         ForbiddenException,
       );
     });
+
+    it('refuses to let a user change their own email', () => {
+      expect(() =>
+        controller.update(userId, { email: 'victim@example.com' }, mockReq),
+      ).toThrow(/sign-in provider/);
+      expect(mockService.update).not.toHaveBeenCalled();
+    });
+
+    it('lets an admin change an email', () => {
+      const adminReq = {
+        user: { userId: 'admin-user', groups: ['authentik Admins'] },
+      } as any;
+      void controller.update(userId, { email: 'new@example.com' }, adminReq);
+      expect(mockService.update).toHaveBeenCalledWith(userId, {
+        email: 'new@example.com',
+      });
+    });
   });
 
   // ─── remove ───────────────────────────────────────────────────────────

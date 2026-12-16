@@ -67,7 +67,10 @@ export class UsersController {
   @ApiOperation({ summary: 'Update a user (own record or admin)' })
   @ApiParam({ name: 'id', description: 'User ID' })
   @ApiResponse({ status: 200, description: 'User updated' })
-  @ApiResponse({ status: 403, description: 'Access denied' })
+  @ApiResponse({
+    status: 403,
+    description: 'Access denied, or a non-admin tried to change the email',
+  })
   @ApiResponse({ status: 404, description: 'User not found' })
   @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_WRITE)
   update(
@@ -77,6 +80,14 @@ export class UsersController {
   ) {
     if (req.user.userId !== id && !isAdmin(req.user)) {
       throw new ForbiddenException('You can only update your own record');
+    }
+    // The email address comes from the sign-in provider, which verified it.
+    // Invitations and notifications go to it, so users must not set one
+    // they have not proven they own.
+    if (updateUserDto.email !== undefined && !isAdmin(req.user)) {
+      throw new ForbiddenException(
+        'Your email address comes from your sign-in provider and cannot be changed here',
+      );
     }
     return this.usersService.update(id, updateUserDto);
   }

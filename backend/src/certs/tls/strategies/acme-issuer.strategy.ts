@@ -8,6 +8,31 @@ import { resolveAcmeDirectoryUrl } from '../util/acme-directory';
 import { promises as dns } from 'dns';
 import { MetricsService } from '../../../metrics/metrics.service';
 
+/**
+ * Throws unless acme-client reads exactly `names` from the CSR (compared
+ * without case). The message is matched as a permanent failure by the
+ * issuance processor.
+ */
+export function assertCsrNamesMatch(csrPem: string, names: string[]): void {
+  if (names.length === 0) {
+    throw new Error('CSR names do not match the authorized names: none given');
+  }
+  const csrData = acme.crypto.readCsrDomains(csrPem);
+  const read = new Set(
+    [csrData.commonName, ...(csrData.altNames || [])]
+      .filter((v): v is string => !!v)
+      .map((v) => v.toLowerCase()),
+  );
+  const expected = new Set(names.map((n) => n.toLowerCase()));
+  const same =
+    read.size === expected.size && [...read].every((n) => expected.has(n));
+  if (!same) {
+    throw new Error(
+      `CSR names do not match the authorized names; refusing to order (authorized: ${[...expected].join(', ')})`,
+    );
+  }
+}
+
 @Injectable()
 export class AcmeIssuerStrategy implements CertIssuerStrategy {
   private readonly logger = new Logger(AcmeIssuerStrategy.name);
@@ -77,18 +102,24 @@ export class AcmeIssuerStrategy implements CertIssuerStrategy {
    * Encrypt exempts such orders from some rate limits). If the CA refuses it,
    * for example because that certificate was already replaced, the order is
    * retried without it.
+   *
+   * The order is for `names`, the names the caller authorized, never for
+   * names parsed here: acme-client reads a CSR's last CN while KrakenKey
+   * reads its first, so the two must not be allowed to disagree. If
+   * acme-client's reading of the CSR differs from `names` in any way the
+   * order is refused (CsrUtilService rejects such CSRs before they get
+   * here; this is the backstop for any that were stored earlier).
    */
   async issue(
     csrPem: string,
+    names: string[],
     dnsProvider: DnsProvider,
     options: { replaces?: string | null } = {},
   ): Promise<string> {
     const endTimer = this.metricsService.acmeChallengeDuration.startTimer();
-    // 1. Extract domains from the CSR
-    const csrData = acme.crypto.readCsrDomains(csrPem);
-    const domains = [csrData.commonName, ...(csrData.altNames || [])].filter(
-      (v, i, a) => v && a.indexOf(v) === i,
-    );
+    // 1. The names to order: exactly the authorized ones
+    const domains = [...new Set(names.map((n) => n.toLowerCase()))];
+    assertCsrNamesMatch(csrPem, domains);
 
     // 2. Fail fast on a missing or misdirected CNAME, before creating an
     //    order that would burn CA validation attempts
