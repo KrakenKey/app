@@ -201,7 +201,7 @@ describe('Organizations', () => {
       // Nothing is accepted before the user confirms the consequences
       const dialog = within(await screen.findByRole('dialog'));
       expect(
-        dialog.getByText(/your domains, certificates and API keys move/),
+        dialog.getByText(/your domains and certificates move to its owner/),
       ).toBeInTheDocument();
       expect(orgService.acceptInvitation).not.toHaveBeenCalled();
       await user.click(

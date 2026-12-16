@@ -227,7 +227,7 @@ export default function Organizations() {
           <strong className="text-text">{invitation.organizationName}</strong>{' '}
           will be able to see your domains, certificates and endpoints and
           request certificates for your verified domains. If the organization is
-          deleted, your domains, certificates and API keys move to its owner.
+          deleted, your domains and certificates move to its owner.
         </>
       ),
       confirmLabel: 'Join organization',

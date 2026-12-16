@@ -403,7 +403,7 @@ test.describe('Organizations — invitations', () => {
 
     const dialog = page.getByRole('dialog');
     await expect(
-      dialog.getByText(/your domains, certificates and API keys move/),
+      dialog.getByText(/your domains and certificates move to its owner/),
     ).toBeVisible();
     expect(accepted).toBe(false);
     await dialog.getByRole('button', { name: 'Join organization' }).click();

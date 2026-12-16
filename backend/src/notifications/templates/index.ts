@@ -705,7 +705,7 @@ export function orgInvitationTemplate(
           ['Expires', formatDate(ctx.expiresAt)],
         ),
         para(
-          "If you join, the organization's members can see your domains, certificates and endpoints and request certificates for your verified domains. If the organization is deleted, your domains, certificates and API keys move to its owner. Only accept if you know and trust this organization.",
+          "If you join, the organization's members can see your domains, certificates and endpoints and request certificates for your verified domains. If the organization is deleted, your domains and certificates move to its owner. Only accept if you know and trust this organization.",
         ),
         button('Review invitation', `${brand.appUrl}/dashboard/organizations`),
       ],
