@@ -11,6 +11,8 @@ import { TIER_RESOLVER } from './interfaces/tier-resolver.interface';
 import { API_KEY_USER_RESOLVER } from './interfaces/api-key-user-resolver.interface';
 import { AuthModule } from '../auth/auth.module';
 import { ApiKeyUserResolverService } from '../auth/services/api-key-user-resolver.service';
+import { SESSION_USER_RESOLVER } from './interfaces/session-user-resolver.interface';
+import { SessionUserResolverService } from '../auth/services/session-user-resolver.service';
 
 @Module({
   imports: [
@@ -47,6 +49,10 @@ import { ApiKeyUserResolverService } from '../auth/services/api-key-user-resolve
     {
       provide: API_KEY_USER_RESOLVER,
       useExisting: ApiKeyUserResolverService,
+    },
+    {
+      provide: SESSION_USER_RESOLVER,
+      useExisting: SessionUserResolverService,
     },
     {
       provide: APP_GUARD,

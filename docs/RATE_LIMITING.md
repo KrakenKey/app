@@ -19,7 +19,7 @@ Source of truth: `backend/src/throttler/config/rate-limit-tiers.config.ts` (rene
 
 Each limit applies **per route**, not across the API. See [Tracking key](#tracking-key).
 
-`PUBLIC` routes are always limited per IP at the `free` row, because the caller's tier can only come from an unverified token there. The higher Public values for paid tiers are currently unused.
+`PUBLIC` routes are always limited per IP at the `free` row; the guard doesn't look at the token there. The higher Public values for paid tiers are currently unused.
 
 **Renewals** (`POST /certs/tls/:id/renew`) have their own allowance instead of the expensive one. A renewal replaces a certificate, so it can't grow an account, and renewals are often driven by daily timers (CI jobs, the CLI with `--if-due`, connectors) that fire together across all of an account's certificates. Each tier's number is at least twice its expensive allowance and lets an account at its plan's total active certificate limit renew everything within a few hours of clustered requests: the free plan's 10 certificates in one hour, Pro's 150 in under two, Business's 1000 in under four. `ifDue=true` requests count even when nothing is due. The number of ACME orders running at once is capped separately by the plan's concurrent pending limit: renewals past it wait their turn instead of failing (see [CERTIFICATE_FLOW.md](../backend/docs/CERTIFICATE_FLOW.md#renewal-queue)). Completing an `awaiting_csr` certificate goes through the same route and the same allowance, but it is still a new certificate, so the monthly and concurrent pending limits refuse it with `402` when reached.
 
@@ -87,7 +87,8 @@ If the billing lookup throws, `SubscriptionTierResolver` logs a warning and retu
 
 | Caller | Tracker |
 |--------|---------|
-| Bearer JWT, non-`PUBLIC` route | `user:<sub>` |
+| Bearer JWT that verifies, non-`PUBLIC` route | `user:<sub>` |
+| Bearer JWT that doesn't verify (bad signature, other issuer, expired) | client IP |
 | Bearer JWT, `PUBLIC` route | client IP |
 | API key (`Bearer kk_...`), non-`PUBLIC` route | `user:<owner id>` |
 | Unknown, expired or locked-out API key | client IP |
@@ -98,8 +99,8 @@ The guard does not override `generateKey()`, so the library default applies: the
 
 Details that matter when changing this code:
 
-- **The guard runs as `APP_GUARD`, before the auth guards.** To key by user it decodes the JWT payload without verifying the signature, so the `sub` it uses is unauthenticated and must never be treated as identity.
-- **`PUBLIC`, `PUBLIC_STRICT` and `CONNECTOR_TOKEN` routes ignore the token entirely** and always key by IP at the default tier. Nothing on those routes rejects a forged token, so trusting its `sub` would let a caller send a different one per request and get a fresh bucket each time. On authenticated routes this is safe because `JwtOrApiKeyGuard` rejects a forged token after the throttler has counted it.
+- **The guard runs as `APP_GUARD`, before the auth guards**, so it verifies a session JWT itself before keying by its `sub`. `SessionUserResolverService` (`backend/src/auth/services/session-user-resolver.service.ts`) checks the RS256 signature against Authentik's JWKS, the issuer and the expiry, as `JwtStrategy` does, and caches a verified token in process for up to 5 minutes (never past its `exp`). A token that doesn't verify keys by client IP at the default tier. Before this, the guard decoded the payload without verifying it, so anyone could send a token naming another user's `sub` and spend that user's allowance (and get their tier).
+- **`PUBLIC`, `PUBLIC_STRICT` and `CONNECTOR_TOKEN` routes ignore the token entirely** and always key by IP at the default tier.
 - **API key requests key by the key's owner**, and the owner's plan sets the tier, so all of a user's keys share one bucket and keys from different users behind one NAT don't. The owner comes from `ApiKeyUserResolverService` (`backend/src/auth/services/api-key-user-resolver.service.ts`), which caches lookups in process for 60 seconds (never past the key's `expiresAt`), checks the IP lockout before any hashing, and applies the key's IP allowlist on every request. A key it can't resolve falls back to client IP at the default tier. Service keys always key by IP.
 - `req.ip` is used, never `req.ips[0]`. `req.ip` resolves the client through the trusted proxy chain (`backend/src/config/trusted-proxies.ts`); the leftmost `X-Forwarded-For` entry is client-controlled and forgeable, so keying on it would let a caller mint unlimited buckets.
 
