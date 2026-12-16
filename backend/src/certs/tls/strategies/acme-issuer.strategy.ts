@@ -121,7 +121,7 @@ export class AcmeIssuerStrategy implements CertIssuerStrategy {
     }
 
     const authorizations = await client.getAuthorizations(order);
-    const challengeRecords: { recordName: string }[] = [];
+    const challengeRecords: { recordName: string; value: string }[] = [];
 
     try {
       for (const authz of authorizations) {
@@ -146,7 +146,7 @@ export class AcmeIssuerStrategy implements CertIssuerStrategy {
 
         // 2. Create DNS Record
         await dnsProvider.createRecord(recordName, keyAuthorization);
-        challengeRecords.push({ recordName });
+        challengeRecords.push({ recordName, value: keyAuthorization });
 
         // 3. Wait for DNS propagation
         await this.waitForDns(recordName, keyAuthorization);
@@ -185,7 +185,7 @@ export class AcmeIssuerStrategy implements CertIssuerStrategy {
       // 9. Cleanup
       for (const record of challengeRecords) {
         try {
-          await dnsProvider.removeRecord(record.recordName);
+          await dnsProvider.removeRecord(record.recordName, record.value);
         } catch {
           this.logger.warn(`Cleanup failed for ${record.recordName}`);
         }
