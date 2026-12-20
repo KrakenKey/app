@@ -10,6 +10,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import {
   GITHUB_OIDC_KEY_TTL_SECONDS,
+  GITHUB_OIDC_UNTRUSTED_EVENTS,
   type GithubOidcExchangeResponse,
   type GithubOidcTrust as GithubOidcTrustDto,
 } from '@krakenkey/shared';
@@ -33,6 +34,43 @@ export function refAllowed(
   return allowed.some((a) =>
     a.endsWith('*') ? ref.startsWith(a.slice(0, -1)) : ref === a,
   );
+}
+
+/**
+ * Whether a token's workflow event is allowed. With no list, any event but
+ * the ones outsiders can start in the base repository's context. A token
+ * without `event_name` never matches (GitHub always sends it).
+ */
+export function eventAllowed(
+  event: string | undefined,
+  allowed: string[] | null,
+): boolean {
+  if (!event) return false;
+  if (allowed) return allowed.includes(event);
+  return !(GITHUB_OIDC_UNTRUSTED_EVENTS as readonly string[]).includes(event);
+}
+
+/**
+ * Whether the workflow that started the run is allowed. `workflowRef` is
+ * the token's `owner/repo/.github/workflows/<file>@<ref>`; the repository
+ * part must be the token's repository (case-insensitive) and the path one
+ * of `allowed` exactly. A token without `workflow_ref` never matches a list.
+ * The path ends at `@refs/`, not the first `@`: a file name may contain `@`
+ * but not `/`, so `deploy.yml@x.yml` can't pass as `deploy.yml`.
+ */
+export function workflowAllowed(
+  workflowRef: string | undefined,
+  repository: string,
+  allowed: string[] | null,
+): boolean {
+  if (!allowed) return true;
+  if (!workflowRef) return false;
+  const prefix = `${repository.toLowerCase()}/`;
+  if (!workflowRef.toLowerCase().startsWith(prefix)) return false;
+  const rest = workflowRef.slice(prefix.length);
+  const at = rest.indexOf('@refs/');
+  if (at === -1) return false;
+  return allowed.includes(rest.slice(0, at));
 }
 
 @Injectable()
@@ -77,6 +115,8 @@ export class GithubOidcService {
       repositoryId,
       allowedRefs: dto.allowedRefs ?? null,
       environment: dto.environment ?? null,
+      allowedEvents: dto.allowedEvents ?? null,
+      allowedWorkflows: dto.allowedWorkflows ?? null,
       scopes: limits.scopes,
       allowedDomainIds: limits.allowedDomainIds,
       allowedCertIds: limits.allowedCertIds,
@@ -144,15 +184,25 @@ export class GithubOidcService {
       }
       if (!refAllowed(claims.ref, t.allowedRefs)) return false;
       if (t.environment && t.environment !== claims.environment) return false;
+      if (!eventAllowed(claims.event_name, t.allowedEvents)) return false;
+      if (
+        !workflowAllowed(
+          claims.workflow_ref,
+          claims.repository,
+          t.allowedWorkflows,
+        )
+      ) {
+        return false;
+      }
       return true;
     });
 
     if (matching.length === 0) {
       this.logger.warn(
-        `GitHub OIDC exchange refused for ${claims.repository} ref ${claims.ref ?? '-'} env ${claims.environment ?? '-'}${ip ? ` from ${ip}` : ''}: no matching trust policy`,
+        `GitHub OIDC exchange refused for ${claims.repository} ref ${claims.ref ?? '-'} env ${claims.environment ?? '-'} event ${claims.event_name ?? '-'} workflow ${claims.workflow_ref ?? '-'}${ip ? ` from ${ip}` : ''}: no matching trust policy`,
       );
       throw new ForbiddenException(
-        'No KrakenKey trust policy matches this repository, ref and environment',
+        `No KrakenKey trust policy matches this repository, ref, environment, event (${claims.event_name ?? 'unknown'}) and workflow`,
       );
     }
     if (matching.length > 1) {
@@ -188,7 +238,7 @@ export class GithubOidcService {
     });
 
     this.logger.log(
-      `GitHub OIDC exchange: trust ${trust.id} repo ${claims.repository} (${claims.repository_id}) ref ${claims.ref ?? '-'} sha ${claims.sha ?? '-'} run ${claims.run_id ?? '-'} actor ${claims.actor ?? '-'} -> key ${key.id}`,
+      `GitHub OIDC exchange: trust ${trust.id} repo ${claims.repository} (${claims.repository_id}) ref ${claims.ref ?? '-'} event ${claims.event_name ?? '-'} workflow ${claims.workflow_ref ?? '-'} sha ${claims.sha ?? '-'} run ${claims.run_id ?? '-'} actor ${claims.actor ?? '-'} -> key ${key.id}`,
     );
 
     return {
@@ -208,6 +258,8 @@ function toDto(t: GithubOidcTrust): GithubOidcTrustDto {
     repositoryId: t.repositoryId,
     allowedRefs: t.allowedRefs,
     environment: t.environment,
+    allowedEvents: t.allowedEvents,
+    allowedWorkflows: t.allowedWorkflows,
     scopes: t.scopes,
     allowedDomainIds: t.allowedDomainIds,
     allowedCertIds: t.allowedCertIds,
