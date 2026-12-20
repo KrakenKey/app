@@ -1,5 +1,33 @@
 export type OrgRole = 'owner' | 'admin' | 'member' | 'viewer';
 
+/**
+ * A pending invitation to join an organization. Joining takes the invited
+ * user's acceptance: an invitation alone gives the organization nothing.
+ */
+export interface OrgInvitation {
+  id: string;
+  organizationId: string;
+  organizationName: string;
+  role: Exclude<OrgRole, 'owner'>;
+  /** The invited user. */
+  email: string;
+  username: string;
+  /** Who sent it; null once that user has been deleted. */
+  invitedBy: { username: string; email: string } | null;
+  createdAt: string;
+  expiresAt: string;
+}
+
+/**
+ * POST /organizations/:id/members: `invited` for a new invitation (or a
+ * refreshed one), `role_updated` when the user was already a member and
+ * only their role changed.
+ */
+export interface InviteMemberResponse {
+  status: 'invited' | 'role_updated';
+  invitation?: OrgInvitation;
+}
+
 export interface User {
   id: string;
   username: string;

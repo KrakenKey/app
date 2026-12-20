@@ -126,7 +126,9 @@ openssl req -new -key domain.key -out domain.csr \
 | Key types | RSA (min 2048-bit, recommended 4096) or ECDSA (P-256, P-384) |
 | Signature | CSR must be self-signed with the corresponding private key |
 | Max size | 10,000 characters |
-| Domains | All domains in the CSR (CN + SANs) must be verified in your account |
+| Subject | At most one Common Name (CN) |
+| Extensions | At most one extension request, no extension repeated, and subjectAltName entries must be DNS names (no IP addresses, emails or URIs) |
+| Domains | All domains in the CSR (CN + SANs) must be verified in your account, when the certificate is requested and again on every issuance, renewal and retry |
 
 ---
 

@@ -353,3 +353,94 @@ test.describe('Organizations — pooled resource counts', () => {
     ).toBeVisible();
   });
 });
+
+test.describe('Organizations — invitations', () => {
+  const invitation = {
+    id: '11111111-1111-4111-8111-111111111111',
+    organizationId: mockOrg.id,
+    organizationName: mockOrg.name,
+    role: 'member',
+    email: 'invitee@example.com',
+    username: 'invitee',
+    invitedBy: { username: 'owner', email: 'test@example.com' },
+    createdAt: '2026-12-01T00:00:00.000Z',
+    expiresAt: '2099-12-08T00:00:00.000Z',
+  };
+
+  test('a user joins only after accepting and confirming', async ({ page }) => {
+    const user = await authenticateAs(page, {
+      plan: 'free',
+      organizationId: null,
+      role: null,
+    });
+    let accepted = false;
+    await page.route(api('/organizations/invitations'), (route) =>
+      route.fulfill({ status: 200, json: accepted ? [] : [invitation] }),
+    );
+    await page.route(
+      api(`/organizations/invitations/${invitation.id}/accept`),
+      (route) => {
+        accepted = true;
+        return route.fulfill({ status: 204 });
+      },
+    );
+    await page.route('**/auth/profile', (route) =>
+      route.fulfill({
+        status: 200,
+        json: accepted
+          ? { ...user, organizationId: mockOrg.id, role: 'member' }
+          : user,
+      }),
+    );
+    await page.route(api('/organizations/' + mockOrg.id), (route) =>
+      route.fulfill({ status: 200, json: mockOrg }),
+    );
+
+    await page.goto('/dashboard/organizations');
+    await page
+      .getByRole('button', { name: `Accept invitation to ${mockOrg.name}` })
+      .click();
+
+    const dialog = page.getByRole('dialog');
+    await expect(
+      dialog.getByText(/your domains and certificates move to its owner/),
+    ).toBeVisible();
+    expect(accepted).toBe(false);
+    await dialog.getByRole('button', { name: 'Join organization' }).click();
+
+    await expect.poll(() => accepted).toBe(true);
+  });
+
+  test('an owner sees and withdraws a pending invitation', async ({ page }) => {
+    await authenticateAs(page, {
+      plan: 'business',
+      organizationId: mockOrg.id,
+      role: 'owner',
+    });
+    await page.route(api('/organizations/' + mockOrg.id), (route) =>
+      route.fulfill({ status: 200, json: mockOrg }),
+    );
+    await page.route(api(`/organizations/${mockOrg.id}/invitations`), (route) =>
+      route.fulfill({ status: 200, json: [invitation] }),
+    );
+    let withdrawn = false;
+    await page.route(
+      api(`/organizations/${mockOrg.id}/invitations/${invitation.id}`),
+      (route) => {
+        withdrawn = route.request().method() === 'DELETE';
+        return route.fulfill({ status: 204 });
+      },
+    );
+
+    await page.goto('/dashboard/organizations');
+    await expect(page.getByText('Pending invitations')).toBeVisible();
+    await page
+      .getByRole('button', {
+        name: 'Withdraw invitation to invitee@example.com',
+      })
+      .click();
+
+    await expect.poll(() => withdrawn).toBe(true);
+    await expect(page.getByText('Pending invitations')).toBeHidden();
+  });
+});

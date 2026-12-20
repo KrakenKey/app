@@ -215,6 +215,8 @@ export const mockGithubOidcTrusts = [
     repositoryId: '123456',
     allowedRefs: ['refs/heads/main'],
     environment: 'production',
+    allowedEvents: null,
+    allowedWorkflows: null,
     scopes: null,
     allowedDomainIds: null,
     allowedCertIds: null,

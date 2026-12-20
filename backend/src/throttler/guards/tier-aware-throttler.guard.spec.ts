@@ -10,6 +10,16 @@ import {
   ApiKeyUserResolverService,
   API_KEY_USER_CACHE_TTL_MS,
 } from '../../auth/services/api-key-user-resolver.service';
+import { createTestSessionUserResolver } from '../../auth/services/session-user-resolver.testing';
+
+// Session JWTs signed by a test key the resolver trusts, and an unsigned
+// token carrying the same kind of claims, as an attacker would send.
+const session = createTestSessionUserResolver();
+const signed = (sub: string) => session.sign(sub);
+const forgedJwt = (sub: string) =>
+  `eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qtc2Vzc2lvbi1rZXkifQ.${Buffer.from(
+    JSON.stringify({ sub }),
+  ).toString('base64url')}.sig`;
 
 describe('TierAwareThrottlerGuard', () => {
   let guard: TierAwareThrottlerGuard;
@@ -38,6 +48,7 @@ describe('TierAwareThrottlerGuard', () => {
       mockReflector,
       mockTierResolver,
       apiKeyUserResolver,
+      session.resolver,
     );
 
     // Spy on parent handleRequest to avoid actual throttle logic
@@ -54,17 +65,57 @@ describe('TierAwareThrottlerGuard', () => {
   });
 
   describe('getTracker', () => {
-    it('should return user tracker when JWT is present', async () => {
-      const payload = Buffer.from(JSON.stringify({ sub: 'user-123' })).toString(
-        'base64',
-      );
+    it('should return user tracker for a verified JWT', async () => {
       const req = {
-        headers: { authorization: `Bearer header.${payload}.sig` },
+        headers: { authorization: `Bearer ${signed('user-123')}` },
       };
 
       const tracker = await (guard as any).getTracker(req);
 
       expect(tracker).toBe('user:user-123');
+    });
+
+    it('keys an unsigned JWT on IP, not on its claimed sub', async () => {
+      const req = {
+        headers: { authorization: `Bearer ${forgedJwt('victim-1')}` },
+        ip: '7.7.7.7',
+      };
+
+      const tracker = await (guard as any).getTracker(req);
+
+      expect(tracker).toBe('7.7.7.7');
+    });
+
+    it('keys a JWT signed by another key on IP', async () => {
+      const other = createTestSessionUserResolver();
+      const req = {
+        headers: { authorization: `Bearer ${other.sign('victim-2')}` },
+        ip: '7.7.7.8',
+      };
+
+      expect(await (guard as any).getTracker(req)).toBe('7.7.7.8');
+    });
+
+    it('keys an expired JWT on IP', async () => {
+      const req = {
+        headers: {
+          authorization: `Bearer ${session.sign('victim-3', { expiresIn: -10 })}`,
+        },
+        ip: '7.7.7.9',
+      };
+
+      expect(await (guard as any).getTracker(req)).toBe('7.7.7.9');
+    });
+
+    it('keys a JWT from another issuer on IP', async () => {
+      const req = {
+        headers: {
+          authorization: `Bearer ${session.sign('victim-4', { issuer: 'https://evil.test/' })}`,
+        },
+        ip: '7.7.7.10',
+      };
+
+      expect(await (guard as any).getTracker(req)).toBe('7.7.7.10');
     });
 
     it('should return user tracker when req.user is populated', async () => {
@@ -120,12 +171,9 @@ describe('TierAwareThrottlerGuard', () => {
   });
 
   describe('public routes', () => {
-    const forged = Buffer.from(JSON.stringify({ sub: 'forged-123' })).toString(
-      'base64',
-    );
     const req = {
       method: 'POST',
-      headers: { authorization: `Bearer x.${forged}.y` },
+      headers: { authorization: `Bearer ${signed('signed-123')}` },
       ip: '1.2.3.4',
     };
     const context = {
@@ -149,7 +197,7 @@ describe('TierAwareThrottlerGuard', () => {
       expect(tracker).toBe('1.2.3.4');
     });
 
-    it('does not resolve a tier from an unverified token', async () => {
+    it('does not resolve a tier from the token', async () => {
       await (guard as any).handleRequest({ context });
 
       expect(mockTierResolver.resolve).not.toHaveBeenCalled();
@@ -167,7 +215,7 @@ describe('TierAwareThrottlerGuard', () => {
 
       const tracker = await (guard as any).getTracker(req, context);
 
-      expect(tracker).toBe('user:forged-123');
+      expect(tracker).toBe('user:signed-123');
     });
   });
 
@@ -205,14 +253,12 @@ describe('TierAwareThrottlerGuard', () => {
     });
 
     it('should resolve tier for authenticated user', async () => {
-      const payload = Buffer.from(JSON.stringify({ sub: 'user-pro' })).toString(
-        'base64',
-      );
+      const token = signed('user-pro');
       const context = {
         switchToHttp: () => ({
           getRequest: () => ({
             method: 'POST',
-            headers: { authorization: `Bearer h.${payload}.s` },
+            headers: { authorization: `Bearer ${token}` },
             ip: '1.2.3.4',
           }),
           getResponse: () => ({}),
@@ -246,14 +292,12 @@ describe('TierAwareThrottlerGuard', () => {
     ])(
       'gives %s renewals %i an hour, apart from the expensive %i',
       async (tier, renewals, expensive) => {
-        const payload = Buffer.from(JSON.stringify({ sub: 'u1' })).toString(
-          'base64',
-        );
+        const token = signed('u1');
         const context = {
           switchToHttp: () => ({
             getRequest: () => ({
               method: 'POST',
-              headers: { authorization: `Bearer h.${payload}.s` },
+              headers: { authorization: `Bearer ${token}` },
               ip: '1.2.3.4',
             }),
             getResponse: () => ({}),
@@ -282,14 +326,12 @@ describe('TierAwareThrottlerGuard', () => {
     );
 
     it('should default to free tier if tier resolution fails', async () => {
-      const payload = Buffer.from(JSON.stringify({ sub: 'user-err' })).toString(
-        'base64',
-      );
+      const token = signed('user-err');
       const context = {
         switchToHttp: () => ({
           getRequest: () => ({
             method: 'GET',
-            headers: { authorization: `Bearer h.${payload}.s` },
+            headers: { authorization: `Bearer ${token}` },
             ip: '1.2.3.4',
           }),
           getResponse: () => ({}),

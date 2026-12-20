@@ -6,6 +6,7 @@ import type {
   WelcomeContext,
   ActivationReminderContext,
   ApiKeyExpiredUseContext,
+  OrgInvitationContext,
   DeployFailedContext,
   ConnectorStaleContext,
   PaymentFailedContext,
@@ -679,6 +680,36 @@ export function apiKeyExpiredUseTemplate(
         button('Manage API keys', `${brand.appUrl}/dashboard/api-keys`),
       ],
       reason: SECURITY_REASON,
+    },
+    brand,
+  );
+}
+
+export function orgInvitationTemplate(
+  ctx: OrgInvitationContext,
+  brand: EmailBranding,
+): EmailContent {
+  return render(
+    {
+      tone: 'info',
+      label: 'Organization invitation',
+      title: `Join ${ctx.organizationName}?`,
+      preheader: `${ctx.inviterName} invited you to join ${ctx.organizationName}. Nothing changes unless you accept.`,
+      blocks: [
+        para(
+          `Hi ${ctx.username}, ${ctx.inviterName} invited you to join the organization ${ctx.organizationName} on KrakenKey. Nothing changes unless you accept.`,
+        ),
+        details(
+          ['Organization', ctx.organizationName],
+          ['Role', ctx.role],
+          ['Expires', formatDate(ctx.expiresAt)],
+        ),
+        para(
+          "If you join, the organization's members can see your domains, certificates and endpoints and request certificates for your verified domains. If the organization is deleted, your domains and certificates move to its owner. Only accept if you know and trust this organization.",
+        ),
+        button('Review invitation', `${brand.appUrl}/dashboard/organizations`),
+      ],
+      reason: ACCOUNT_REASON,
     },
     brand,
   );

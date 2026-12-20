@@ -51,7 +51,7 @@ A key can be limited when it is created. None of the limits can be changed after
 | `endpoints:read` | `GET /endpoints`, `GET /endpoints/:id`, results, export, latest, `GET /endpoints/probes/mine` |
 | `endpoints:write` | every other `/endpoints` route (create, update, delete, probes, regions, scan) |
 | `probes:report` | `POST /probes/register`, `POST /probes/report`, `GET /probes/:probeId/config` |
-| `account:read` | `GET /auth/profile`, `GET /auth/api-keys`, `GET /users/:id`, `GET /billing/subscription`, `POST /billing/upgrade/preview`, `GET /organizations/:id`, `GET /connectors`, `GET /connectors/:id`, `GET /connectors/deployments` |
+| `account:read` | `GET /auth/profile`, `GET /auth/api-keys`, `GET /users/:id`, `GET /billing/subscription`, `POST /billing/upgrade/preview`, `GET /organizations/:id`, `GET /organizations/invitations`, `GET /organizations/:id/invitations`, `GET /connectors`, `GET /connectors/:id`, `GET /connectors/deployments` |
 | `account:write` | `PATCH /auth/profile`, `POST /auth/confirm-auto-renewal`, `POST /feedback` |
 
 The dashboard and CLI offer presets: **read-only** (`certs:read`, `domains:read`, `endpoints:read`, `account:read`), **cert renewal** (`certs:read`, `certs:renew`, `account:read`), **probe** (`probes:report`) and **full** (no scopes). The lists live in `API_KEY_SCOPES` and `API_KEY_PRESETS` in `@krakenkey/shared`. A new route is refused to scoped keys until it declares a scope with `@RequireScope()`, and `require-scope.coverage.spec.ts` fails if a route that accepts keys declares neither a scope nor `@SessionOnly()`.
@@ -283,6 +283,8 @@ The token must be signed by GitHub (`https://token.actions.githubusercontent.com
 - `repository` equals the token's `repository` (case-insensitive), and its numeric `repository_id` equals the one pinned on the policy. The id is pinned when the policy is created (see below) or else from the first token, so a repository deleted and re-created under the same name is refused.
 - If the policy has `allowedRefs`, the token's `ref` equals one of them, or starts with an entry ending in `*` (`refs/tags/v*`).
 - If the policy has `environment`, the job runs in that GitHub environment.
+- The token's `event_name` is one of the policy's `allowedEvents`. A policy without `allowedEvents` accepts any event except `pull_request_target`, `workflow_run`, `check_run`, `check_suite`, `status`, `issue_comment`, `issues`, `discussion`, `discussion_comment`, `fork`, `watch` and `gollum` (`GITHUB_OIDC_UNTRUSTED_EVENTS` in `@krakenkey/shared`). People outside the repository can start those (a pull request from a fork and the CI that reports on it, a comment, a star), yet the run uses the base repository's workflow and the default branch's `ref`, so `allowedRefs` alone doesn't keep them out. List one in `allowedEvents` to accept it.
+- If the policy has `allowedWorkflows`, the workflow file that started the run (the token's `workflow_ref` up to `@refs/`, in the same repository) is one of them.
 
 **Response `200`:**
 ```json
@@ -294,11 +296,11 @@ The token must be signed by GitHub (`https://token.actions.githubusercontent.com
 }
 ```
 
-`401` for an invalid, expired or wrong-audience token; `403` when no policy matches; `409` with `trustIds` when several do (pass `trustId`). These keys are not listed under `GET /auth/api-keys`, don't count toward the plan's key limit, and are deleted an hour after they expire. Every exchange is logged with the repository, ref, commit, run id and actor; the policy records when it was last used and from which ref.
+`401` for an invalid, expired or wrong-audience token; `403` when no policy matches (the message names the token's event); `409` with `trustIds` when several do (pass `trustId`). These keys are not listed under `GET /auth/api-keys`, don't count toward the plan's key limit, and are deleted an hour after they expire. Every exchange is logged with the repository, ref, event, workflow, commit, run id and actor; the policy records when it was last used and from which ref.
 
 #### GET /auth/github-oidc/trusts
 
-Lists trust policies (`account:read`). Each has `id`, `name`, `repository`, `repositoryId` (null until pinned), `allowedRefs`, `environment`, `scopes`, `allowedDomainIds`, `allowedCertIds`, `lastUsedAt`, `lastUsedRef` and `createdAt`.
+Lists trust policies (`account:read`). Each has `id`, `name`, `repository`, `repositoryId` (null until pinned), `allowedRefs`, `environment`, `allowedEvents`, `allowedWorkflows`, `scopes`, `allowedDomainIds`, `allowedCertIds`, `lastUsedAt`, `lastUsedRef` and `createdAt`.
 
 #### POST /auth/github-oidc/trusts
 
@@ -311,12 +313,14 @@ Creates a policy. Dashboard session only, like creating API keys.
   "repositoryId": "123456789",
   "allowedRefs": ["refs/heads/main"],
   "environment": "production",
+  "allowedEvents": ["push", "workflow_dispatch", "schedule"],
+  "allowedWorkflows": [".github/workflows/deploy.yml"],
   "scopes": ["certs:read", "certs:renew", "account:read"],
   "allowedDomainIds": ["3f1c2b9e-..."]
 }
 ```
 
-Only `name` and `repository` are required.
+Only `name` and `repository` are required. `allowedEvents` takes up to 20 lowercase GitHub event names; `allowedWorkflows` up to 20 paths of the form `.github/workflows/<file>.yml` (or `.yaml`), directly in `.github/workflows` since GitHub runs no workflows from subfolders. Both are matched exactly.
 
 The policy is pinned to GitHub's numeric repository id right away when possible:
 
@@ -791,7 +795,7 @@ Get organization details with member list.
 
 ### POST /organizations/:id/members
 
-Invite a member. Requires `owner` or `admin` role.
+Invite a user. Requires `owner` or `admin` role. Creates a pending invitation (7 days) and emails the user; they join only by accepting it. For a user who is already a member, only the role changes.
 
 **Request:**
 ```json
@@ -800,6 +804,28 @@ Invite a member. Requires `owner` or `admin` role.
   "role": "member"
 }
 ```
+
+**Response (201):** `{ "status": "invited", "invitation": { ... } }` or `{ "status": "role_updated" }`.
+
+### GET /organizations/invitations
+
+The signed-in user's pending invitations. Scope `account:read`.
+
+### POST /organizations/invitations/:invitationId/accept
+
+Accept an invitation and join the organization. Dashboard session only. Only the invited user (`404` otherwise, or when expired or withdrawn). `409` when already in an organization, with an active paid plan of your own, or when the organization is being dissolved; `402` when the organization has no free seat. `204` on success.
+
+### POST /organizations/invitations/:invitationId/decline
+
+Decline an invitation. Dashboard session only. `204`.
+
+### GET /organizations/:id/invitations
+
+The organization's pending invitations. Requires `owner` or `admin` role. Scope `account:read`.
+
+### DELETE /organizations/:id/invitations/:invitationId
+
+Withdraw a pending invitation. Requires `owner` or `admin` role. Dashboard session only. `204`.
 
 ### DELETE /organizations/:id/members/:userId
 
@@ -1544,7 +1570,7 @@ Get a user. Accessible to the user themselves or admins.
 
 ### PATCH /users/:id
 
-Update a user. Accessible to the user themselves or admins.
+Update a user. Accessible to the user themselves or admins. Only an admin can change `email` (`403` otherwise): the address comes from the sign-in provider, which verified it.
 
 ### DELETE /users/:id
 

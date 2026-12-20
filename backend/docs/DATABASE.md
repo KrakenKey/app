@@ -314,6 +314,26 @@ CREATE INDEX idx_org_owner ON organization("ownerId");
 **Relationships:**
 - Has one owner (`User`)
 - Has many members (`User` via `organizationId` foreign key)
+- Has many pending invitations (`OrganizationInvitation`)
+
+### OrganizationInvitation
+
+A pending invitation to join an organization. Deleted when accepted, declined or withdrawn; an expired one is ignored and replaced if the user is invited again.
+
+```sql
+CREATE TABLE "organization_invitation" (
+  "id" UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  "organizationId" UUID NOT NULL REFERENCES "organization"("id") ON DELETE CASCADE,
+  "userId" TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,       -- invited user
+  "role" VARCHAR(16) NOT NULL,                                             -- admin/member/viewer
+  "invitedById" TEXT REFERENCES "user"("id") ON DELETE SET NULL,
+  "createdAt" TIMESTAMP NOT NULL DEFAULT now(),
+  "expiresAt" TIMESTAMP NOT NULL,
+  CONSTRAINT "UQ_organization_invitation_org_user" UNIQUE ("organizationId", "userId")
+);
+
+CREATE INDEX "IDX_organization_invitation_userId" ON "organization_invitation" ("userId");
+```
 - Has one `Subscription`
 
 ---
