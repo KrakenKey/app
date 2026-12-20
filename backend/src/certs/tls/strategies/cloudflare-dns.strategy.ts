@@ -34,23 +34,30 @@ export class CloudflareDnsStrategy implements DnsProvider {
     });
   }
 
-  async removeRecord(clientDomain: string): Promise<void> {
+  /**
+   * Deletes only the TXT record holding this challenge's value. Several
+   * challenges can share a record name: the apex and wildcard of one
+   * domain, two orders for the same name, or two names that flatten to the
+   * same label (`a-b.example.com` and `a.b-example.com`). Deleting every
+   * TXT at the name would make the others fail.
+   */
+  async removeRecord(
+    clientDomain: string,
+    challengeToken: string,
+  ): Promise<void> {
     const zoneId = this.configService.get<string>('KK_CLOUDFLARE_ZONE_ID');
     const hostname = clientDomain.replace(/^_acme-challenge\./, '');
     const recordName =
       `${hostname.replace(/\./g, '-')}.${this.authZoneDomain}` as Cloudflare.DNS.Records.RecordListParams.Name;
-    // const name =
-    //   `_acme-challenge.${domain}` as Cloudflare.DNS.Records.RecordListParams.Name;
 
-    // 1. Find the record ID first
     const records = await this.client.dns.records.list({
       zone_id: zoneId || '',
       name: recordName,
       type: 'TXT',
     });
 
-    // 2. Delete all matching challenge records (usually just one)
     for (const record of records.result) {
+      if (unquoteTxt(record.content) !== challengeToken) continue;
       await this.client.dns.records.delete(record.id, {
         zone_id: zoneId || '',
       });
@@ -70,4 +77,17 @@ export class CloudflareDnsStrategy implements DnsProvider {
 
   //   return zones.result[0].id;
   // }
+}
+
+/** Cloudflare may return TXT content wrapped in double quotes. */
+function unquoteTxt(content: string | undefined): string | undefined {
+  if (
+    content &&
+    content.length >= 2 &&
+    content.startsWith('"') &&
+    content.endsWith('"')
+  ) {
+    return content.slice(1, -1);
+  }
+  return content;
 }

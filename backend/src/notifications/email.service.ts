@@ -20,6 +20,7 @@ import {
   deployFailedTemplate,
   connectorStaleTemplate,
   paymentFailedTemplate,
+  orgInvitationTemplate,
 } from './templates';
 import type { EmailBranding, EmailContent } from './templates';
 import { User } from '../users/entities/user.entity';
@@ -85,6 +86,15 @@ export interface ActivationReminderContext {
   userId: string;
   username: string;
   email: string;
+}
+
+export interface OrgInvitationContext {
+  username: string;
+  email: string;
+  organizationName: string;
+  inviterName: string;
+  role: string;
+  expiresAt: Date;
 }
 
 export interface ApiKeyExpiredUseContext {
@@ -411,6 +421,19 @@ export class EmailService {
       ctx.email,
       'Action required: your KrakenKey payment failed',
       paymentFailedTemplate(ctx, this.brand),
+    );
+  }
+
+  /**
+   * An invitation to join an organization. Not gated by notification
+   * preferences: nothing happens unless the user accepts, so they need to
+   * hear about it, and an unexpected one is worth knowing about.
+   */
+  async sendOrgInvitation(ctx: OrgInvitationContext): Promise<void> {
+    await this.send(
+      ctx.email,
+      `You're invited to join ${ctx.organizationName} on KrakenKey`,
+      orgInvitationTemplate(ctx, this.brand),
     );
   }
 

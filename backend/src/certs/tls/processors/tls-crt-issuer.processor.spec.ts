@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { CertIssuerConsumer } from './tls-crt-issuer.processor';
 import { MetricsService } from '../../../metrics/metrics.service';
 import { EmailService } from '../../../notifications/email.service';
@@ -36,6 +37,8 @@ describe('CertIssuerConsumer', () => {
       startQueuedRenewalsSafely: jest.fn().mockResolvedValue([]),
       beginProcessing: jest.fn().mockResolvedValue(true),
       finishProcessing: jest.fn().mockResolvedValue(true),
+      // The names the owner may still get, read from the stored CSR
+      assertCsrAuthorized: jest.fn().mockResolvedValue(['example.com']),
       recoverAfterFailedJob: jest.fn().mockResolvedValue(undefined),
       // The real notifications, with this spec's email and alert mocks
       notifyFailure: jest.fn((cert: unknown, failure: unknown) =>
@@ -208,6 +211,7 @@ describe('CertIssuerConsumer', () => {
       } as any);
       expect(mockAcme.issue).toHaveBeenCalledWith(
         mockCsrRecord.rawCsr,
+        ['example.com'],
         mockDns,
         { replaces: 'aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE' },
       );
@@ -224,6 +228,7 @@ describe('CertIssuerConsumer', () => {
       } as any);
       expect(mockAcme.issue).toHaveBeenCalledWith(
         mockCsrRecord.rawCsr,
+        ['example.com'],
         mockDns,
         { replaces: null },
       );
@@ -726,6 +731,58 @@ describe('CertIssuerConsumer', () => {
         }),
         'issued',
       );
+    });
+
+    it('stops a renewal the owner is no longer allowed, before any CA request', async () => {
+      // e.g. the owner left the organization whose domain this is
+      mockTlsService.findOneInternal.mockResolvedValue(
+        renewing({ expiresAt: inThirtyDays() }),
+      );
+      mockTlsService.assertCsrAuthorized.mockRejectedValue(
+        new BadRequestException(
+          'CSR contains unauthorized domains: example.com',
+        ),
+      );
+
+      const err = await processor
+        .process({ ...finalAttempt, attemptsMade: 0 } as any)
+        .then(
+          () => null,
+          (e: unknown) => e,
+        );
+
+      expect(mockAcme.issue).not.toHaveBeenCalled();
+      expect((err as Error).name).toBe('UnrecoverableError');
+      // The current certificate is kept until it expires, with the reason
+      expect(mockTlsService.finishProcessing).toHaveBeenCalledWith(
+        1,
+        expect.anything(),
+        expect.objectContaining({
+          failureReason: 'CSR contains unauthorized domains: example.com',
+        }),
+        'issued',
+      );
+    });
+
+    it('treats a stored CSR that fails the strict checks as permanent', async () => {
+      mockTlsService.findOneInternal.mockResolvedValue(
+        renewing({ expiresAt: inThirtyDays() }),
+      );
+      mockTlsService.assertCsrAuthorized.mockRejectedValue(
+        new BadRequestException(
+          'CSR must not contain more than one Common Name (CN)',
+        ),
+      );
+
+      const err = await processor
+        .process({ ...finalAttempt, attemptsMade: 0 } as any)
+        .then(
+          () => null,
+          (e: unknown) => e,
+        );
+
+      expect(mockAcme.issue).not.toHaveBeenCalled();
+      expect((err as Error).name).toBe('UnrecoverableError');
     });
 
     it('keeps it on a permanent failure too, without more attempts', async () => {

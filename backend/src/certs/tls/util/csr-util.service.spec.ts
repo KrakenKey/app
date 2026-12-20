@@ -42,6 +42,7 @@ function makeCsr(options: {
       },
     },
     attributes: [],
+    extensions: [],
     getExtension: (oid: string) => {
       if (oid === '2.5.29.17' && sanItems.length > 0) {
         return { rawData: new ArrayBuffer(0) };

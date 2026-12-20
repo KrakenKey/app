@@ -19,7 +19,6 @@ import { User } from '../users/entities/user.entity';
 import { Organization } from '../organizations/entities/organization.entity';
 import { Domain } from '../domains/entities/domain.entity';
 import { TlsCrt } from '../certs/tls/entities/tls-crt.entity';
-import { UserApiKey } from '../auth/entities/user-api-key.entity';
 import type { OrgDissolutionJobPayload } from './processors/org-dissolution.processor';
 import { EmailService } from '../notifications/email.service';
 import {
@@ -980,7 +979,8 @@ export class BillingService {
 
   /**
    * Dissolves an organization when its subscription drops below team tier.
-   * Transfers all member resources to the org owner, then deletes the org.
+   * Transfers members' domains and certificates to the org owner (their API
+   * keys stay theirs), then deletes the org.
    * Called by the OrgDissolutionProcessor (not directly from webhooks).
    */
   async dissolveOrganization(
@@ -1018,12 +1018,8 @@ export class BillingService {
           .where('userId IN (:...ids)', { ids: nonOwnerIds })
           .execute();
 
-        await manager
-          .createQueryBuilder()
-          .update(UserApiKey)
-          .set({ userId: org.ownerId })
-          .where('userId IN (:...ids)', { ids: nonOwnerIds })
-          .execute();
+        // API keys stay with the member who holds them. Moving a key to the
+        // owner would let a former member act as the owner with it.
       }
 
       // Clear all member associations

@@ -83,11 +83,46 @@ POST /organizations/:id/members
 }
 ```
 
+Inviting does not add the user. It creates a pending invitation, valid for 7 days, and emails the user. They join only when they accept it in the dashboard. Joining lets the organization's members see the user's domains, certificates and endpoints and request certificates for their verified domains, so it always needs the user's consent.
+
 - The invited user must already have an account (have logged in at least once)
 - The user must not belong to another organization
 - The user must not have an active paid subscription
+- The organization must have a free member seat (checked again on accept)
 - Default role is `member` if not specified
 - Available roles for invitation: `admin`, `member`, `viewer`
+- Inviting the same user again replaces the pending invitation (new role and expiry)
+- Inviting someone who is already a member only changes their role
+
+**Response:** `{ "status": "invited", "invitation": { ... } }`, or `{ "status": "role_updated" }` for an existing member.
+
+### Invitations
+
+```
+GET    /organizations/invitations                              # your pending invitations
+POST   /organizations/invitations/:invitationId/accept         # join (dashboard session only)
+POST   /organizations/invitations/:invitationId/decline        # decline (dashboard session only)
+GET    /organizations/:id/invitations                          # owners and admins
+DELETE /organizations/:id/invitations/:invitationId            # withdraw (owners and admins, dashboard session only)
+```
+
+An invitation can only be accepted or declined by the user it was sent to (others get `404`). Accepting checks again that the invitation hasn't expired, the organization isn't being dissolved, the user is in no organization and has no active paid plan of their own (`409`), and that the organization has a free seat (`402`). On success (`204`) the user joins with the invited role, and their other pending invitations are dropped.
+
+Invitation object:
+
+```json
+{
+  "id": "uuid",
+  "organizationId": "uuid",
+  "organizationName": "Acme",
+  "role": "member",
+  "email": "bob@example.com",
+  "username": "bob",
+  "invitedBy": { "username": "alice", "email": "alice@example.com" },
+  "createdAt": "2026-12-16T10:00:00.000Z",
+  "expiresAt": "2026-12-23T10:00:00.000Z"
+}
+```
 
 ### Remove Member
 
@@ -121,7 +156,7 @@ DELETE /organizations/:id
 ```
 
 Owner only. Queues an asynchronous dissolution process:
-1. Non-owner member resources (domains, certificates) are transferred to the owner
+1. Non-owner member resources (domains, certificates) are transferred to the owner. Members' API keys are not: they stay with the member, who keeps holding them
 2. Member associations are cleared
 3. The organization subscription reverts to a personal subscription
 4. The organization record is deleted
