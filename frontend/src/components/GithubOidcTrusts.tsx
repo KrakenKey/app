@@ -150,7 +150,7 @@ export default function GithubOidcTrusts() {
       parseWorkflowList(workflowsText);
     if (badWorkflows.length > 0) {
       setWorkflowsError(
-        `Each entry must be a file under .github/workflows/ ending in .yml or .yaml: ${badWorkflows.join(', ')}`,
+        `Each entry must be a file directly in .github/workflows/ ending in .yml or .yaml: ${badWorkflows.join(', ')}`,
       );
       return;
     }

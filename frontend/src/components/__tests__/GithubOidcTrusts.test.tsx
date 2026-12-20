@@ -210,7 +210,7 @@ describe('GithubOidcTrusts', () => {
 
     expect(
       await screen.findByText(
-        'Each entry must be a file under .github/workflows/ ending in .yml or .yaml: deploy.yml',
+        'Each entry must be a file directly in .github/workflows/ ending in .yml or .yaml: deploy.yml',
       ),
     ).toBeInTheDocument();
     expect(posted).toBeNull();

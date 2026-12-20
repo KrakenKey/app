@@ -49,16 +49,21 @@ describe('githubOidc utils', () => {
   it('accepts only workflow files under .github/workflows', () => {
     expect(
       parseWorkflowList(
-        '.github/workflows/deploy.yml\n.github/workflows/a/b.yaml\ndeploy.yml\n.github/workflows/../x.yml',
+        '.github/workflows/deploy.yml\n.github/workflows/b.yaml\n.github/workflows/a/b.yaml\ndeploy.yml\n.github/workflows/../x.yml',
       ),
     ).toEqual({
       entries: [
         '.github/workflows/deploy.yml',
+        '.github/workflows/b.yaml',
         '.github/workflows/a/b.yaml',
         'deploy.yml',
         '.github/workflows/../x.yml',
       ],
-      invalid: ['deploy.yml', '.github/workflows/../x.yml'],
+      invalid: [
+        '.github/workflows/a/b.yaml',
+        'deploy.yml',
+        '.github/workflows/../x.yml',
+      ],
     });
   });
 

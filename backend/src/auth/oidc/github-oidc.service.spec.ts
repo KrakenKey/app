@@ -32,6 +32,12 @@ describe('eventAllowed', () => {
       'issues',
       'discussion',
       'discussion_comment',
+      'check_run',
+      'check_suite',
+      'status',
+      'fork',
+      'watch',
+      'gollum',
     ]) {
       expect(eventAllowed(e, null)).toBe(false);
     }
@@ -75,6 +81,28 @@ describe('workflowAllowed', () => {
       workflowAllowed(undefined, 'octo/site', ['.github/workflows/deploy.yml']),
     ).toBe(false);
   });
+  it('does not let a file name containing @ pass as an allowed one', () => {
+    expect(
+      workflowAllowed(
+        'octo/site/.github/workflows/deploy.yml@evil.yml@refs/heads/x',
+        'octo/site',
+        ['.github/workflows/deploy.yml'],
+      ),
+    ).toBe(false);
+    expect(
+      workflowAllowed(
+        'octo/site/.github/workflows/deploy.yml@refs/heads/feature@x',
+        'octo/site',
+        ['.github/workflows/deploy.yml'],
+      ),
+    ).toBe(true);
+    expect(
+      workflowAllowed('octo/site/.github/workflows/deploy.yml', 'octo/site', [
+        '.github/workflows/deploy.yml',
+      ]),
+    ).toBe(false);
+  });
+
   it('does not let a longer path pass as a prefix', () => {
     expect(
       workflowAllowed(

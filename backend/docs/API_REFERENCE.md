@@ -283,8 +283,8 @@ The token must be signed by GitHub (`https://token.actions.githubusercontent.com
 - `repository` equals the token's `repository` (case-insensitive), and its numeric `repository_id` equals the one pinned on the policy. The id is pinned when the policy is created (see below) or else from the first token, so a repository deleted and re-created under the same name is refused.
 - If the policy has `allowedRefs`, the token's `ref` equals one of them, or starts with an entry ending in `*` (`refs/tags/v*`).
 - If the policy has `environment`, the job runs in that GitHub environment.
-- The token's `event_name` is one of the policy's `allowedEvents`. A policy without `allowedEvents` accepts any event except `pull_request_target`, `workflow_run`, `issue_comment`, `issues`, `discussion` and `discussion_comment` (`GITHUB_OIDC_UNTRUSTED_EVENTS` in `@krakenkey/shared`). People outside the repository can start those (a pull request from a fork, a comment), yet the run uses the base repository's workflow and the branch's `ref`, so `allowedRefs` alone doesn't keep them out. List one in `allowedEvents` to accept it.
-- If the policy has `allowedWorkflows`, the workflow file that started the run (the token's `workflow_ref` without `@<ref>`, in the same repository) is one of them.
+- The token's `event_name` is one of the policy's `allowedEvents`. A policy without `allowedEvents` accepts any event except `pull_request_target`, `workflow_run`, `check_run`, `check_suite`, `status`, `issue_comment`, `issues`, `discussion`, `discussion_comment`, `fork`, `watch` and `gollum` (`GITHUB_OIDC_UNTRUSTED_EVENTS` in `@krakenkey/shared`). People outside the repository can start those (a pull request from a fork and the CI that reports on it, a comment, a star), yet the run uses the base repository's workflow and the default branch's `ref`, so `allowedRefs` alone doesn't keep them out. List one in `allowedEvents` to accept it.
+- If the policy has `allowedWorkflows`, the workflow file that started the run (the token's `workflow_ref` up to `@refs/`, in the same repository) is one of them.
 
 **Response `200`:**
 ```json
@@ -320,7 +320,7 @@ Creates a policy. Dashboard session only, like creating API keys.
 }
 ```
 
-Only `name` and `repository` are required. `allowedEvents` takes up to 20 lowercase GitHub event names; `allowedWorkflows` up to 20 paths of the form `.github/workflows/<file>.yml` (or `.yaml`, subfolders allowed, no `..`). Both are matched exactly.
+Only `name` and `repository` are required. `allowedEvents` takes up to 20 lowercase GitHub event names; `allowedWorkflows` up to 20 paths of the form `.github/workflows/<file>.yml` (or `.yaml`), directly in `.github/workflows` since GitHub runs no workflows from subfolders. Both are matched exactly.
 
 The policy is pinned to GitHub's numeric repository id right away when possible:
 

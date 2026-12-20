@@ -9,17 +9,24 @@ export const GITHUB_OIDC_KEY_TTL_SECONDS = 15 * 60;
 /**
  * Workflow events a policy refuses unless it lists them in `allowedEvents`.
  * People outside the repository can start these (a pull request from a fork,
- * a comment, a new issue), yet the run uses the base repository's workflow,
- * permissions and ref, so its OIDC token looks like one from a trusted
- * branch. `workflow_run` usually follows a fork's pull request CI.
+ * a comment, a new issue, a star), yet the run uses the base repository's
+ * workflow, permissions and default branch ref, so its OIDC token looks like
+ * one from a trusted branch. `workflow_run`, `check_run`, `check_suite` and
+ * `status` usually follow CI on a fork's pull request and carry its commit.
  */
 export const GITHUB_OIDC_UNTRUSTED_EVENTS = [
   'pull_request_target',
   'workflow_run',
+  'check_run',
+  'check_suite',
+  'status',
   'issue_comment',
   'issues',
   'discussion',
   'discussion_comment',
+  'fork',
+  'watch',
+  'gollum',
 ] as const;
 
 /** Most entries in `allowedEvents` or `allowedWorkflows`. */

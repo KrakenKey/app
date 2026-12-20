@@ -18,7 +18,7 @@ describe('CreateGithubOidcTrustDto events and workflows', () => {
         allowedEvents: ['push', 'workflow_dispatch', 'workflow_run'],
         allowedWorkflows: [
           '.github/workflows/deploy.yml',
-          '.github/workflows/certs/renew.yaml',
+          '.github/workflows/renew-certs.yaml',
         ],
       }),
     ).toEqual([]);
@@ -50,6 +50,8 @@ describe('CreateGithubOidcTrustDto events and workflows', () => {
     [{ allowedWorkflows: ['deploy.yml'] }],
     [{ allowedWorkflows: ['.github/workflows/deploy.sh'] }],
     [{ allowedWorkflows: ['.github/workflows/../x.yml'] }],
+    [{ allowedWorkflows: ['.github/workflows/certs/renew.yml'] }],
+    [{ allowedWorkflows: ['.github/workflows/./deploy.yml'] }],
     [{ allowedWorkflows: ['octo/site/.github/workflows/deploy.yml'] }],
     [{ allowedWorkflows: ['.github/workflows/deploy.yml@refs/heads/main'] }],
   ])('refuses workflows %j', (body) => {

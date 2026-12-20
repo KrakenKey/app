@@ -9,9 +9,8 @@ const REF_PATTERN = /^refs\/[A-Za-z0-9._/-]+\*?$|^refs\/\*$/;
 
 /** A GitHub Actions event name (matches the API). */
 const EVENT_PATTERN = /^[a-z][a-z_]{0,63}$/;
-/** A workflow file in the policy's repository (matches the API). */
-const WORKFLOW_PATTERN =
-  /^\.github\/workflows\/(?!.*\.\.)[A-Za-z0-9._/-]{1,200}\.ya?ml$/;
+/** A workflow file directly in .github/workflows (matches the API). */
+const WORKFLOW_PATTERN = /^\.github\/workflows\/[A-Za-z0-9._-]{1,200}\.ya?ml$/;
 
 export function isValidRepository(value: string): boolean {
   return REPOSITORY_PATTERN.test(value);

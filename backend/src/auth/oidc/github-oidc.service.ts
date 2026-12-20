@@ -55,6 +55,8 @@ export function eventAllowed(
  * the token's `owner/repo/.github/workflows/<file>@<ref>`; the repository
  * part must be the token's repository (case-insensitive) and the path one
  * of `allowed` exactly. A token without `workflow_ref` never matches a list.
+ * The path ends at `@refs/`, not the first `@`: a file name may contain `@`
+ * but not `/`, so `deploy.yml@x.yml` can't pass as `deploy.yml`.
  */
 export function workflowAllowed(
   workflowRef: string | undefined,
@@ -66,9 +68,9 @@ export function workflowAllowed(
   const prefix = `${repository.toLowerCase()}/`;
   if (!workflowRef.toLowerCase().startsWith(prefix)) return false;
   const rest = workflowRef.slice(prefix.length);
-  const at = rest.indexOf('@');
-  const path = at === -1 ? rest : rest.slice(0, at);
-  return allowed.includes(path);
+  const at = rest.indexOf('@refs/');
+  if (at === -1) return false;
+  return allowed.includes(rest.slice(0, at));
 }
 
 @Injectable()

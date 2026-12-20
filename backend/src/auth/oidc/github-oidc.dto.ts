@@ -30,9 +30,12 @@ export const REPOSITORY_ID_PATTERN = /^[1-9][0-9]{0,19}$/;
 export const REF_PATTERN = /^refs\/[A-Za-z0-9._/-]+\*?$|^refs\/\*$/;
 /** A GitHub Actions event name, e.g. `push` or `workflow_dispatch`. */
 export const EVENT_PATTERN = /^[a-z][a-z_]{0,63}$/;
-/** A workflow file in the policy's repository. */
+/**
+ * A workflow file in the policy's repository. GitHub only runs files directly
+ * in .github/workflows, so subfolders are refused.
+ */
 export const WORKFLOW_PATTERN =
-  /^\.github\/workflows\/(?!.*\.\.)[A-Za-z0-9._/-]{1,200}\.ya?ml$/;
+  /^\.github\/workflows\/[A-Za-z0-9._-]{1,200}\.ya?ml$/;
 
 export class GithubOidcExchangeDto {
   @ApiProperty({ description: 'GitHub Actions OIDC token (JWT)' })
@@ -99,7 +102,7 @@ export class CreateGithubOidcTrustDto {
 
   @ApiPropertyOptional({
     description:
-      'Workflow events allowed to exchange tokens, e.g. push or workflow_dispatch. Omit for any event except pull_request_target, workflow_run, issue_comment, issues, discussion and discussion_comment, which outsiders can start; list one of those to allow it.',
+      'Workflow events allowed to exchange tokens, e.g. push or workflow_dispatch. Omit for any event except the ones outsiders can start (pull_request_target, workflow_run, check_run, check_suite, status, issue_comment, issues, discussion, discussion_comment, fork, watch, gollum); list one of those to allow it.',
     type: [String],
   })
   @IsOptional()
@@ -125,7 +128,8 @@ export class CreateGithubOidcTrustDto {
   @ArrayUnique()
   @Matches(WORKFLOW_PATTERN, {
     each: true,
-    message: 'each workflow must be a path like .github/workflows/deploy.yml',
+    message:
+      'each workflow must be a file directly in .github/workflows, like .github/workflows/deploy.yml',
   })
   allowedWorkflows?: string[];
 
