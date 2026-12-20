@@ -258,7 +258,18 @@ describe('parseP384PublicKey', () => {
         return b.toString('base64');
       },
     ],
-    ['base64url', () => der().toString('base64url')],
+    [
+      'base64url',
+      () => {
+        // base64url only differs from base64 where the encoding has + or /.
+        // Without either it is valid base64 too, so pick a key that has one.
+        let b = der();
+        while (!/[+/]/.test(b.toString('base64'))) {
+          b = Buffer.from(p384Pair().publicB64, 'base64');
+        }
+        return b.toString('base64url');
+      },
+    ],
     ['truncated', () => k.publicB64.slice(0, 156)],
     [
       'with a trailing byte',
