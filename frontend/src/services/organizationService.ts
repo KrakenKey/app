@@ -1,6 +1,12 @@
 import api from './api';
 import { API_ROUTES } from '@krakenkey/shared';
-import type { OrgRole } from '@krakenkey/shared';
+import type {
+  InviteMemberResponse,
+  OrgInvitation,
+  OrgRole,
+} from '@krakenkey/shared';
+
+export type { OrgInvitation };
 
 export interface OrgMember {
   id: string;
@@ -37,8 +43,45 @@ export async function inviteMember(
   orgId: string,
   email: string,
   role: Exclude<OrgRole, 'owner'>,
+): Promise<InviteMemberResponse> {
+  const response = await api.post<InviteMemberResponse>(
+    API_ROUTES.ORGANIZATIONS.MEMBERS(orgId),
+    { email, role },
+  );
+  return response.data;
+}
+
+/** The signed-in user's pending invitations. */
+export async function fetchMyInvitations(): Promise<OrgInvitation[]> {
+  const response = await api.get<OrgInvitation[]>(
+    API_ROUTES.ORGANIZATIONS.MY_INVITATIONS,
+  );
+  return response.data;
+}
+
+export async function acceptInvitation(invitationId: string): Promise<void> {
+  await api.post(API_ROUTES.ORGANIZATIONS.ACCEPT_INVITATION(invitationId));
+}
+
+export async function declineInvitation(invitationId: string): Promise<void> {
+  await api.post(API_ROUTES.ORGANIZATIONS.DECLINE_INVITATION(invitationId));
+}
+
+/** Pending invitations of an organization (owners and admins). */
+export async function fetchOrgInvitations(
+  orgId: string,
+): Promise<OrgInvitation[]> {
+  const response = await api.get<OrgInvitation[]>(
+    API_ROUTES.ORGANIZATIONS.INVITATIONS(orgId),
+  );
+  return response.data;
+}
+
+export async function revokeInvitation(
+  orgId: string,
+  invitationId: string,
 ): Promise<void> {
-  await api.post(API_ROUTES.ORGANIZATIONS.MEMBERS(orgId), { email, role });
+  await api.delete(API_ROUTES.ORGANIZATIONS.INVITATION(orgId, invitationId));
 }
 
 export async function removeMember(

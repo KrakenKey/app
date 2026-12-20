@@ -33,6 +33,16 @@ const MAX_FAILURE_REASON_LENGTH = 2000;
 const PERMANENT_FAILURE_PATTERNS: RegExp[] = [
   // Our own pre-flight validation
   /CSR appears to be invalid/i,
+  /Invalid CSR/i,
+  /CSR signature verification failed/i,
+  /CSR must /i,
+  /CSR subjectAltName must/i,
+  /CSR names do not match the authorized names/i,
+  /must be at least 2048 bits/i,
+  /Unsupported (ECDSA curve|key type)/i,
+  // The owner may no longer request these names (checked at issuance)
+  /CSR contains unauthorized domains/i,
+  /No verified domains found/i,
   /Unexpected ACME keyAuthorization format/i,
   /Unable to produce key authorization/i,
   // Missing or wrong _acme-challenge CNAME; only the customer can fix it
@@ -164,9 +174,21 @@ export class CertIssuerConsumer extends WorkerHost {
         ? (csrRecord.ariCertId ?? safeAriCertId(csrRecord.crtPem))
         : null;
 
+      // Every issuance, renewals and retries included, checks again that the
+      // owner may get these names: request-time checks can be stale (a
+      // domain lost its verification, the owner left the organization that
+      // has it), and a CSR stored before the strict CSR checks may hold
+      // names a different parser reads differently. The order is then for
+      // exactly the names authorized here.
+      const names = await this.tlsService.assertCsrAuthorized(
+        csrRecord.userId,
+        raw,
+      );
+
       // ACME issuance handles DNS-01 challenge creation, validation, and cert retrieval
       const fullChainPem = await this.acmeStrategy.issue(
         this.csrUtilService.formatPem(raw),
+        names,
         this.dnsStrategy,
         { replaces },
       );

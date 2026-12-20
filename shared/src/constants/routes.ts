@@ -83,6 +83,16 @@ export const API_ROUTES = {
       `/organizations/${id}/members/${userId}`,
     TRANSFER_OWNERSHIP: (id: string) =>
       `/organizations/${id}/transfer-ownership`,
+    /** Pending invitations for an organization (owner/admin). */
+    INVITATIONS: (id: string) => `/organizations/${id}/invitations`,
+    INVITATION: (id: string, invitationId: string) =>
+      `/organizations/${id}/invitations/${invitationId}`,
+    /** The signed-in user's own pending invitations. */
+    MY_INVITATIONS: '/organizations/invitations',
+    ACCEPT_INVITATION: (invitationId: string) =>
+      `/organizations/invitations/${invitationId}/accept`,
+    DECLINE_INVITATION: (invitationId: string) =>
+      `/organizations/invitations/${invitationId}/decline`,
   },
   NOTIFICATION_CHANNELS: {
     BASE: '/notifications/channels',
