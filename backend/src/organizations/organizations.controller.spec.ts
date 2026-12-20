@@ -22,6 +22,11 @@ describe('OrganizationsController', () => {
       delete: jest.fn(),
       transferOwnership: jest.fn(),
       updateMemberRole: jest.fn(),
+      listInvitationsForUser: jest.fn(),
+      acceptInvitation: jest.fn(),
+      declineInvitation: jest.fn(),
+      listOrgInvitations: jest.fn(),
+      revokeInvitation: jest.fn(),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -77,6 +82,53 @@ describe('OrganizationsController', () => {
         userId,
         'new@example.com',
         'member',
+      );
+    });
+  });
+
+  describe('invitations', () => {
+    it("lists the caller's own invitations", async () => {
+      mockOrgsService.listInvitationsForUser.mockResolvedValue([]);
+      await expect(controller.myInvitations(mockReq)).resolves.toEqual([]);
+      expect(mockOrgsService.listInvitationsForUser).toHaveBeenCalledWith(
+        userId,
+      );
+    });
+
+    it('accepts and declines as the caller', async () => {
+      await controller.acceptInvitation('inv-1', mockReq);
+      await controller.declineInvitation('inv-2', mockReq);
+      expect(mockOrgsService.acceptInvitation).toHaveBeenCalledWith(
+        userId,
+        'inv-1',
+      );
+      expect(mockOrgsService.declineInvitation).toHaveBeenCalledWith(
+        userId,
+        'inv-2',
+      );
+    });
+
+    it('lists and revokes for the organization', async () => {
+      await controller.orgInvitations(orgId, mockReq);
+      await controller.revokeInvitation(orgId, 'inv-1', mockReq);
+      expect(mockOrgsService.listOrgInvitations).toHaveBeenCalledWith(
+        orgId,
+        userId,
+      );
+      expect(mockOrgsService.revokeInvitation).toHaveBeenCalledWith(
+        orgId,
+        userId,
+        'inv-1',
+      );
+    });
+
+    it("declares GET invitations before GET :id, so it isn't read as an org id", () => {
+      const methods = Object.getOwnPropertyNames(
+        OrganizationsController.prototype,
+      );
+      expect(methods.indexOf('myInvitations')).toBeGreaterThan(-1);
+      expect(methods.indexOf('myInvitations')).toBeLessThan(
+        methods.indexOf('findOne'),
       );
     });
   });

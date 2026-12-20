@@ -7,8 +7,11 @@ import {
   HttpException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, MoreThan, Repository } from 'typeorm';
+import type { EntityManager } from 'typeorm';
 import { Organization } from './entities/organization.entity';
+import { OrganizationInvitation } from './entities/organization-invitation.entity';
+import { EmailService } from '../notifications/email.service';
 import { User } from '../users/entities/user.entity';
 import { BillingService } from '../billing/billing.service';
 import { PlanLimitsService } from '../billing/limits/plan-limits.service';
@@ -18,7 +21,14 @@ import {
   ORG_MIN_PLAN_LABEL,
 } from '../billing/subscription-source';
 import { planLabel } from '@krakenkey/shared';
-import type { OrgRole } from '@krakenkey/shared';
+import type {
+  InviteMemberResponse,
+  OrgInvitation,
+  OrgRole,
+} from '@krakenkey/shared';
+
+/** How long an invitation can be accepted. */
+export const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class OrganizationsService {
@@ -27,8 +37,11 @@ export class OrganizationsService {
     private readonly orgRepo: Repository<Organization>,
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
+    @InjectRepository(OrganizationInvitation)
+    private readonly invitationRepo: Repository<OrganizationInvitation>,
     private readonly billingService: BillingService,
     private readonly planLimits: PlanLimitsService,
+    private readonly emailService: EmailService,
   ) {}
 
   /**
@@ -105,59 +118,285 @@ export class OrganizationsService {
   }
 
   /**
-   * Invites a user into the organization by directly assigning their role.
-   * Only owners and admins may invite. The target user must exist in the system.
-   * Cannot invite someone already in a different organization.
+   * Invites a user to the organization. Only owners and admins may invite,
+   * and the user must already have an account.
+   *
+   * This only creates a pending invitation (and emails the user): they join
+   * when they accept it (acceptInvitation). Joining gives the organization
+   * access to the member's verified domains, so it must never happen
+   * without the member's consent. Inviting an existing member only changes
+   * their role.
    */
   async inviteMember(
     orgId: string,
     actorId: string,
     targetEmail: string,
     role: Exclude<OrgRole, 'owner'> = 'member',
-  ): Promise<void> {
+  ): Promise<InviteMemberResponse> {
     await this.assertOrgAdmin(orgId, actorId);
 
     const target = await this.userRepo.findOne({
       where: { email: targetEmail },
-      select: { id: true, organizationId: true, role: true },
+      select: {
+        id: true,
+        email: true,
+        username: true,
+        organizationId: true,
+        role: true,
+      },
     });
     if (!target) {
       throw new NotFoundException(
         `No user found with email ${targetEmail}. They must log in at least once before being invited.`,
       );
     }
-    if (target.organizationId && target.organizationId !== orgId) {
+
+    // Re-inviting a member only changes their role
+    if (target.organizationId === orgId) {
+      if (target.role === 'owner') {
+        throw new BadRequestException(
+          "Cannot change the owner's role. Transfer ownership first.",
+        );
+      }
+      await this.userRepo.update(target.id, { role });
+      return { status: 'role_updated' };
+    }
+    if (target.organizationId) {
       throw new ConflictException(
         'That user is already a member of another organization',
       );
     }
+    await this.assertNoActivePaidPlan(
+      target.id,
+      (plan) =>
+        `This user has an active ${plan} subscription. They must cancel it before joining your organization.`,
+    );
 
-    // Block invite if target has an active paid subscription they haven't cancelled
-    const targetSub = await this.billingService.getSubscription(target.id);
-    if (
-      targetSub &&
-      targetSub.plan !== 'free' &&
-      hasPlanEntitlement(targetSub) &&
-      !targetSub.cancelAtPeriodEnd
-    ) {
-      throw new ConflictException(
-        `This user has an active ${planLabel(targetSub.plan)} subscription. They must cancel it before joining your organization.`,
+    // Refused up front when the organization has no free seat; checked
+    // again, under the same lock, when the invitation is accepted.
+    const expiresAt = new Date(Date.now() + INVITATION_TTL_MS);
+    const invitationId = await this.planLimits.addMemberWithinLimit(
+      orgId,
+      actorId,
+      (manager) =>
+        this.saveInvitation(manager, {
+          organizationId: orgId,
+          userId: target.id,
+          role,
+          invitedById: actorId,
+          expiresAt,
+        }),
+    );
+
+    const invitation = await this.loadInvitation(invitationId);
+    this.emailService
+      .sendOrgInvitation({
+        username: target.username,
+        email: target.email,
+        organizationName: invitation.organizationName,
+        inviterName: invitation.invitedBy?.username ?? 'An administrator',
+        role,
+        expiresAt,
+      })
+      .catch(() => undefined); // logged by EmailService; never fails the invite
+
+    return { status: 'invited', invitation };
+  }
+
+  /** Pending invitations of an organization, for its owners and admins. */
+  async listOrgInvitations(
+    orgId: string,
+    actorId: string,
+  ): Promise<OrgInvitation[]> {
+    await this.assertOrgAdmin(orgId, actorId);
+    const rows = await this.invitationRepo.find({
+      where: { organizationId: orgId, expiresAt: MoreThan(new Date()) },
+      relations: ['organization', 'user', 'invitedBy'],
+      order: { createdAt: 'DESC' },
+    });
+    return rows.map(toInvitationDto);
+  }
+
+  /** Withdraws a pending invitation. Owners and admins only. */
+  async revokeInvitation(
+    orgId: string,
+    actorId: string,
+    invitationId: string,
+  ): Promise<void> {
+    await this.assertOrgAdmin(orgId, actorId);
+    const result = await this.invitationRepo.delete({
+      id: invitationId,
+      organizationId: orgId,
+    });
+    if (!result.affected) {
+      throw new NotFoundException(`Invitation ${invitationId} not found`);
+    }
+  }
+
+  /** The signed-in user's own pending invitations. */
+  async listInvitationsForUser(userId: string): Promise<OrgInvitation[]> {
+    const rows = await this.invitationRepo.find({
+      where: { userId, expiresAt: MoreThan(new Date()) },
+      relations: ['organization', 'user', 'invitedBy'],
+      order: { createdAt: 'DESC' },
+    });
+    return rows.map(toInvitationDto);
+  }
+
+  /**
+   * Joins the organization an invitation is for. Only the invited user can
+   * accept, and only while the invitation is unexpired, they are in no
+   * organization, have no active paid plan of their own, and the
+   * organization has a free seat (checked under the organization's lock).
+   * Their other pending invitations are dropped.
+   */
+  async acceptInvitation(userId: string, invitationId: string): Promise<void> {
+    const invitation = await this.invitationRepo.findOne({
+      where: { id: invitationId, userId },
+    });
+    if (!invitation || invitation.expiresAt.getTime() <= Date.now()) {
+      throw new NotFoundException(
+        'Invitation not found. It may have expired or been withdrawn.',
       );
     }
 
-    // Re-inviting a member only changes their role; a new member needs a
-    // free seat on the organization's plan, checked under a lock with the
-    // update so two invites can't both take the last seat.
-    if (target.organizationId === orgId) {
-      await this.userRepo.update(target.id, { organizationId: orgId, role });
-      return;
+    const org = await this.orgRepo.findOne({
+      where: { id: invitation.organizationId },
+      select: { id: true, ownerId: true, status: true },
+    });
+    if (!org) {
+      throw new NotFoundException(
+        'Invitation not found. It may have expired or been withdrawn.',
+      );
     }
-    await this.planLimits.addMemberWithinLimit(orgId, actorId, (manager) =>
-      manager.getRepository(User).update(target.id, {
-        organizationId: orgId,
-        role,
-      }),
+    if (org.status === 'dissolving') {
+      throw new ConflictException(
+        'This organization is being dissolved and cannot accept new members',
+      );
+    }
+
+    const user = await this.userRepo.findOne({
+      where: { id: userId },
+      select: { id: true, organizationId: true },
+    });
+    if (user?.organizationId) {
+      throw new ConflictException(
+        'You are already a member of an organization. Leave it before accepting another invitation.',
+      );
+    }
+    await this.assertNoActivePaidPlan(
+      userId,
+      (plan) =>
+        `You have an active ${plan} subscription. Cancel it before joining an organization.`,
     );
+
+    // The seat limit is the organization's plan, so it is resolved from
+    // the owner, not from the user joining
+    await this.planLimits.addMemberWithinLimit(
+      org.id,
+      org.ownerId,
+      async (manager) => {
+        // Re-read under the organization's lock: a dissolution may have
+        // started since the check above
+        const current = await manager.getRepository(Organization).findOne({
+          where: { id: org.id },
+          select: { id: true, status: true },
+        });
+        if (!current || current.status === 'dissolving') {
+          throw new ConflictException(
+            'This organization is being dissolved and cannot accept new members',
+          );
+        }
+        // The user row first: it serializes two accepts by the same user
+        // (the second sees organizationId set and stops), and always
+        // locking it before invitation rows avoids a deadlock between them.
+        const joined = await manager
+          .getRepository(User)
+          .update(
+            { id: userId, organizationId: IsNull() },
+            { organizationId: org.id, role: invitation.role },
+          );
+        if (!joined.affected) {
+          throw new ConflictException(
+            'You are already a member of an organization. Leave it before accepting another invitation.',
+          );
+        }
+        // Only while the invitation still exists (not withdrawn meanwhile);
+        // throwing rolls the join back
+        const stillThere = await manager
+          .getRepository(OrganizationInvitation)
+          .delete({
+            id: invitation.id,
+            userId,
+            expiresAt: MoreThan(new Date()),
+          });
+        if (!stillThere.affected) {
+          throw new NotFoundException(
+            'Invitation not found. It may have expired or been withdrawn.',
+          );
+        }
+        await manager.getRepository(OrganizationInvitation).delete({ userId });
+      },
+    );
+  }
+
+  /** Declines (deletes) one of the signed-in user's invitations. */
+  async declineInvitation(userId: string, invitationId: string): Promise<void> {
+    const result = await this.invitationRepo.delete({
+      id: invitationId,
+      userId,
+    });
+    if (!result.affected) {
+      throw new NotFoundException(
+        'Invitation not found. It may have expired or been withdrawn.',
+      );
+    }
+  }
+
+  /**
+   * Creates the invitation, or refreshes the pending one for the same user
+   * (new role, inviter and expiry). Returns its id.
+   */
+  private async saveInvitation(
+    manager: EntityManager,
+    fields: Pick<
+      OrganizationInvitation,
+      'organizationId' | 'userId' | 'role' | 'invitedById' | 'expiresAt'
+    >,
+  ): Promise<string> {
+    const repo = manager.getRepository(OrganizationInvitation);
+    await repo.upsert(fields, {
+      conflictPaths: ['organizationId', 'userId'],
+    });
+    const saved = await repo.findOneOrFail({
+      where: { organizationId: fields.organizationId, userId: fields.userId },
+      select: { id: true },
+    });
+    return saved.id;
+  }
+
+  private async loadInvitation(id: string): Promise<OrgInvitation> {
+    const row = await this.invitationRepo.findOneOrFail({
+      where: { id },
+      relations: ['organization', 'user', 'invitedBy'],
+    });
+    return toInvitationDto(row);
+  }
+
+  /** Refuses a user who pays for a plan of their own and hasn't cancelled it. */
+  private async assertNoActivePaidPlan(
+    userId: string,
+    message: (plan: string) => string,
+  ): Promise<void> {
+    const sub = await this.billingService.getSubscription(userId);
+    if (
+      sub &&
+      sub.plan !== 'free' &&
+      hasPlanEntitlement(sub) &&
+      !sub.cancelAtPeriodEnd
+    ) {
+      throw new ConflictException(message(planLabel(sub.plan)));
+    }
   }
 
   /**
@@ -330,4 +569,20 @@ export class OrganizationsService {
       );
     }
   }
+}
+
+function toInvitationDto(row: OrganizationInvitation): OrgInvitation {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    organizationName: row.organization?.name ?? '',
+    role: row.role,
+    email: row.user?.email ?? '',
+    username: row.user?.username ?? '',
+    invitedBy: row.invitedBy
+      ? { username: row.invitedBy.username, email: row.invitedBy.email }
+      : null,
+    createdAt: row.createdAt.toISOString(),
+    expiresAt: row.expiresAt.toISOString(),
+  };
 }

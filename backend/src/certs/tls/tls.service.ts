@@ -312,6 +312,27 @@ export class TlsService {
   }
 
   /**
+   * Parses a stored or submitted CSR with the strict checks and confirms
+   * that `ownerId` (the certificate's owner) may still get a certificate
+   * for every name in it: each must be under one of the owner's, or the
+   * owner's organization's, verified domains right now. Returns the names.
+   *
+   * Authorization is checked when a certificate is requested, but domains
+   * lose verification, are deleted, and members leave organizations, so
+   * every issuance (renewals and retries included) checks again. The
+   * issuance processor calls this right before ordering; renew and retry
+   * call it too, so a request that can't succeed fails at once.
+   */
+  async assertCsrAuthorized(
+    ownerId: string,
+    rawCsr: string,
+  ): Promise<string[]> {
+    const csr = await this.csrUtilService.validateAndParse(rawCsr);
+    await this.authorizeNames(ownerId, csr.domains);
+    return csr.domains;
+  }
+
+  /**
    * Runs `create` at most once per idempotency key within the idempotency
    * window: a repeat returns the original certificate instead.
    */
@@ -766,6 +787,10 @@ export class TlsService {
       if (skip) return skip;
     }
 
+    // The owner must still be allowed every name: a domain may have lost its
+    // verification, or the owner may have left the organization that has it
+    await this.assertCsrAuthorized(cert.userId, newCsr?.raw ?? cert.rawCsr!);
+
     // A renewal replaces a certificate rather than adding one, so the total
     // active and monthly limits don't apply, and past the concurrent pending
     // limit it waits for a slot instead of being refused. The new CSR is
@@ -967,6 +992,9 @@ export class TlsService {
       );
     }
 
+    // Checked again: the names may no longer be the owner's to request
+    await this.assertCsrAuthorized(cert.userId, cert.rawCsr);
+
     // Plan-based limit checks (retries consume the same quota as new certs)
     await this.enforceCertLimits(userId);
 
@@ -993,6 +1021,7 @@ export class TlsService {
         'Certificate missing CSR data, cannot retry',
       );
     }
+    await this.assertCsrAuthorized(cert.userId, cert.rawCsr);
     const claimed = await this.claimRenewal(
       cert.id,
       { previousRawCsr: null, previousParsedCsr: null },

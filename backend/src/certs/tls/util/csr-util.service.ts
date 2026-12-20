@@ -2,6 +2,9 @@ import { Injectable, BadRequestException } from '@nestjs/common';
 import * as x509 from '@peculiar/x509';
 import type { ParsedCsr, ParsedCsrPublicKey } from '@krakenkey/shared';
 
+const SAN_OID = '2.5.29.17';
+const EXTENSION_REQUEST_OID = '1.2.840.113549.1.9.14';
+
 @Injectable()
 export class CsrUtilService {
   /**
@@ -27,6 +30,11 @@ export class CsrUtilService {
       if (!valid) {
         throw new BadRequestException('CSR signature verification failed');
       }
+
+      // Refuse anything that different parsers could read differently,
+      // before reading any names. KrakenKey authorizes the names it reads
+      // here; the ACME order and the CA must see exactly the same ones.
+      this.assertUnambiguous(csr);
 
       const dnsNames = this.getDnsNames(csr);
 
@@ -81,6 +89,61 @@ export class CsrUtilService {
       if (e instanceof BadRequestException) throw e;
       const msg = e instanceof Error ? e.message : String(e);
       throw new BadRequestException(`Invalid CSR: ${msg}`);
+    }
+  }
+
+  /**
+   * Rejects CSRs whose names different parsers could read differently.
+   *
+   * A subject may legally carry several CN attributes, and a CSR several
+   * extension requests. Parsers disagree on which one counts: @peculiar/x509
+   * getField('CN')[0] reads the first CN, acme-client and Go's crypto/x509
+   * (which Let's Encrypt uses) read the last. Authorizing one name while the
+   * CA issues for another would let a CSR carry a name its owner never
+   * verified, so only one CN, one extension request and one extension of
+   * each type are accepted, and the subjectAltName may hold DNS names only
+   * (dns-01 can't validate anything else, and acme-client would turn every
+   * SAN value, of any type, into a DNS identifier).
+   */
+  private assertUnambiguous(csr: x509.Pkcs10CertificateRequest): void {
+    if (csr.subjectName.getField('CN').length > 1) {
+      throw new BadRequestException(
+        'CSR must not contain more than one Common Name (CN)',
+      );
+    }
+
+    const extensionRequests = csr.attributes.filter(
+      (a) => a.type === EXTENSION_REQUEST_OID,
+    );
+    if (extensionRequests.length > 1) {
+      throw new BadRequestException(
+        'CSR must not contain more than one extension request attribute',
+      );
+    }
+
+    const seen = new Set<string>();
+    for (const ext of csr.extensions) {
+      if (seen.has(ext.type)) {
+        throw new BadRequestException(
+          `CSR must not contain the same extension twice (${ext.type})`,
+        );
+      }
+      seen.add(ext.type);
+    }
+
+    const rawSanExt = csr.getExtension(SAN_OID);
+    if (rawSanExt) {
+      const sanExt = new x509.SubjectAlternativeNameExtension(
+        rawSanExt.rawData,
+      );
+      const other = sanExt.names.items.filter((item) => item.type !== 'dns');
+      if (other.length > 0) {
+        throw new BadRequestException(
+          `CSR subjectAltName must contain DNS names only (found: ${[
+            ...new Set(other.map((item) => item.type)),
+          ].join(', ')})`,
+        );
+      }
     }
   }
 
@@ -260,15 +323,16 @@ export class CsrUtilService {
   private getDnsNames(csr: x509.Pkcs10CertificateRequest): string[] {
     const names = new Set<string>();
 
-    // Extract Common Name (CN) from subject
+    // Extract Common Name (CN) from subject. assertUnambiguous has already
+    // refused a CSR with more than one.
     const cnValues = csr.subjectName.getField('CN');
-    if (cnValues.length > 0) {
+    if (cnValues.length === 1) {
       names.add(cnValues[0]);
     }
 
     // Extract Subject Alternative Names (SANs) from extensions
     // OID 2.5.29.17 = subjectAltName
-    const rawSanExt = csr.getExtension('2.5.29.17');
+    const rawSanExt = csr.getExtension(SAN_OID);
     if (rawSanExt) {
       const sanExt = new x509.SubjectAlternativeNameExtension(
         rawSanExt.rawData,

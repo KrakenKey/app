@@ -14,6 +14,9 @@ import { Organization } from '../organizations/entities/organization.entity';
 import { UnrecoverableError } from 'bullmq';
 import { EmailService } from '../notifications/email.service';
 import { effectivePlan } from './entitlement';
+import { Domain } from '../domains/entities/domain.entity';
+import { TlsCrt } from '../certs/tls/entities/tls-crt.entity';
+import { UserApiKey } from '../auth/entities/user-api-key.entity';
 
 // Mock Stripe
 const mockStripe = {
@@ -2047,6 +2050,23 @@ describe('BillingService', () => {
         Subscription,
         expect.objectContaining({ id: 'org-sub', userId: ownerId }),
       );
+    });
+
+    it("moves members' domains and certificates to the owner but leaves their API keys", async () => {
+      setup(null);
+      manager.find.mockResolvedValue([
+        { id: ownerId, role: 'owner' },
+        { id: 'member-1', role: 'member' },
+      ]);
+
+      await service.dissolveOrganization(orgId);
+
+      const qb = manager.createQueryBuilder();
+      const updated = (qb.update as jest.Mock).mock.calls.map((c) => c[0]);
+      expect(updated).toEqual(expect.arrayContaining([Domain, TlsCrt]));
+      // A member's key moved to the owner would act as the owner
+      expect(updated).not.toContain(UserApiKey);
+      expect(qb.set).toHaveBeenCalledWith({ userId: ownerId });
     });
 
     it('should fail without retry when both subscriptions are still billing', async () => {
