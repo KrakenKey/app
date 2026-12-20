@@ -59,7 +59,8 @@ export class FunnelService {
     );
     this.opsEmail = config.get<string>('KK_OPS_NOTIFY_EMAIL')?.trim() || null;
     this.opsRules = parseOpsNotifyEvents(
-      config.get<string>('KK_OPS_NOTIFY_EVENTS') ?? DEFAULT_OPS_NOTIFY_EVENTS,
+      config.get<string>('KK_OPS_NOTIFY_EVENTS')?.trim() ||
+        DEFAULT_OPS_NOTIFY_EVENTS,
     );
   }
 

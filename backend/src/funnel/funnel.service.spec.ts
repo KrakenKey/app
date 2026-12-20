@@ -136,6 +136,16 @@ describe('FunnelService', () => {
       await service.record('domain.added', 'u1', { first: false });
       expect(email.sendOpsNotification).toHaveBeenCalledTimes(1);
     });
+
+    it('uses the default events when KK_OPS_NOTIFY_EVENTS is empty', async () => {
+      // An optional <<?KEY>> placeholder in the deploy template renders as ''.
+      const service = build({
+        KK_OPS_NOTIFY_EMAIL: 'ops@example.com',
+        KK_OPS_NOTIFY_EVENTS: ' ',
+      });
+      await service.record('account.signed_up', 'u1');
+      expect(email.sendOpsNotification).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('markFirst', () => {
