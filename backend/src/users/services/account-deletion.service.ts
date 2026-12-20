@@ -1,3 +1,4 @@
+import { FunnelService } from '../../funnel/funnel.service';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -25,6 +26,7 @@ export class AccountDeletionService {
     @InjectRepository(Feedback)
     private readonly feedbackRepo: Repository<Feedback>,
     private readonly acmeIssuer: AcmeIssuerStrategy,
+    private readonly funnel: FunnelService,
   ) {}
 
   async deleteAccount(userId: string) {
@@ -65,6 +67,9 @@ export class AccountDeletionService {
     await this.apiKeysRepo.delete({ userId });
 
     // 6. Delete user
+    // Before the row goes: the event takes the loaded user for the ops
+    // notification and is stored without a userId.
+    await this.funnel.record('account.deleted', userId, {}, { user });
     await this.usersRepo.delete(userId);
 
     this.logger.log(

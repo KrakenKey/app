@@ -20,6 +20,7 @@ import {
   deployFailedTemplate,
   connectorStaleTemplate,
   paymentFailedTemplate,
+  opsNotificationTemplate,
 } from './templates';
 import type { EmailBranding, EmailContent } from './templates';
 import { User } from '../users/entities/user.entity';
@@ -247,6 +248,18 @@ export class EmailService {
         err instanceof Error ? err.stack : err,
       );
     }
+  }
+
+  /**
+   * Operator notice to an address from configuration (KK_OPS_NOTIFY_EMAIL),
+   * not to a user, so notification preferences don't apply.
+   */
+  async sendOpsNotification(
+    to: string,
+    subject: string,
+    text: string,
+  ): Promise<void> {
+    await this.send(to, subject, opsNotificationTemplate(text));
   }
 
   async sendCertIssued(ctx: CertEmailContext): Promise<void> {

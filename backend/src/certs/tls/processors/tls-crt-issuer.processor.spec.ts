@@ -6,6 +6,7 @@ import { TlsService } from '../tls.service';
 describe('CertIssuerConsumer', () => {
   const mockAlerts = { emit: jest.fn().mockResolvedValue(0) };
   let processor: CertIssuerConsumer;
+  let mockFunnel: { markFirst: jest.Mock; record: jest.Mock };
   let mockTlsService: Record<string, jest.Mock>;
   let mockAcme: Record<string, jest.Mock>;
   let mockDns: any;
@@ -71,9 +72,9 @@ describe('CertIssuerConsumer', () => {
       }),
     };
 
-    const mockUserRepo = {
-      findOneBy: jest.fn().mockResolvedValue(null),
-      save: jest.fn(),
+    mockFunnel = {
+      markFirst: jest.fn().mockResolvedValue(false),
+      record: jest.fn().mockResolvedValue(undefined),
     };
 
     processor = new CertIssuerConsumer(
@@ -84,8 +85,8 @@ describe('CertIssuerConsumer', () => {
       mockCertUtil as any,
       mockMetricsService,
       mockEmailService,
-      mockUserRepo as any,
       mockAlerts as any,
+      mockFunnel as any,
     );
   });
 
@@ -122,6 +123,49 @@ describe('CertIssuerConsumer', () => {
           expiresAt: expect.any(Date),
         }),
         'issued',
+      );
+    });
+
+    it('records cert.issued for the owner, marking the first issuance', async () => {
+      mockTlsService.findOneInternal.mockResolvedValue({
+        ...mockCsrRecord,
+        userId: 'owner-1',
+      });
+      mockFunnel.markFirst.mockResolvedValue(true);
+
+      await processor.process({
+        name: 'tlsCertIssuance',
+        data: { certId: 1 },
+      } as any);
+
+      expect(mockFunnel.markFirst).toHaveBeenCalledWith(
+        'owner-1',
+        'firstCertIssuedAt',
+      );
+      expect(mockFunnel.record).toHaveBeenCalledWith('cert.issued', 'owner-1', {
+        first: true,
+      });
+    });
+
+    it('records cert.renewed and the first renewal for renewal jobs', async () => {
+      mockTlsService.findOneInternal.mockResolvedValue({
+        ...mockCsrRecord,
+        userId: 'owner-1',
+      });
+
+      await processor.process({
+        name: 'tlsCertRenewal',
+        data: { certId: 1 },
+      } as any);
+
+      expect(mockFunnel.markFirst).toHaveBeenCalledWith(
+        'owner-1',
+        'firstCertRenewedAt',
+      );
+      expect(mockFunnel.record).toHaveBeenCalledWith(
+        'cert.renewed',
+        'owner-1',
+        { first: false },
       );
     });
 
@@ -387,6 +431,10 @@ describe('CertIssuerConsumer', () => {
       } as any;
 
       await expect(processor.process(job)).rejects.toThrow('ACME timeout');
+      expect(mockFunnel.record).toHaveBeenCalledWith('cert.failed', undefined, {
+        renewal: false,
+        permanent: false,
+      });
       expect(mockTlsService.finishProcessing).toHaveBeenCalledWith(
         1,
         expect.anything(),

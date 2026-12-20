@@ -1,3 +1,4 @@
+import { FunnelService } from '../funnel/funnel.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -36,6 +37,7 @@ const buildIdToken = (payload: object) =>
 
 describe('AuthService', () => {
   let service: AuthService;
+  let module: TestingModule;
   let mockUserApiKeyRepo: {
     create: jest.Mock;
     save: jest.Mock;
@@ -76,8 +78,16 @@ describe('AuthService', () => {
       shouldNotifyExpiredKeyUse: jest.fn().mockResolvedValue(true),
     };
 
-    const module: TestingModule = await Test.createTestingModule({
+    module = await Test.createTestingModule({
       providers: [
+        {
+          provide: FunnelService,
+          useValue: {
+            record: jest.fn().mockResolvedValue(undefined),
+            markFirst: jest.fn().mockResolvedValue(false),
+            isInternalEmail: jest.fn(() => false),
+          },
+        },
         AuthService,
         {
           provide: ConfigService,
@@ -373,9 +383,16 @@ describe('AuthService', () => {
           id: 'sub-123',
           username: 'alice',
           email: 'alice@example.com',
+          isInternal: false,
         }),
       );
       expect(mockUserRepo.save).toHaveBeenCalled();
+      expect(module.get(FunnelService).record).toHaveBeenCalledWith(
+        'account.signed_up',
+        'sub-123',
+        {},
+        { user: newUser },
+      );
     });
 
     it('skips user creation when the user already exists', async () => {
@@ -460,6 +477,10 @@ describe('AuthService', () => {
 
       const result = await service.createApiKey('user-1', 'My Key');
       expect(result.apiKey).toMatch(/^kk_/);
+      expect(module.get(FunnelService).record).toHaveBeenCalledWith(
+        'api_key.created',
+        'user-1',
+      );
     });
 
     it('stores the scrypt hash, not the raw key', async () => {

@@ -47,6 +47,7 @@ describe('DomainMonitorService', () => {
     hostname: 'example.com',
     verificationCode: 'krakenkey-site-verification=abc',
     isVerified: true,
+    verifiedAt: null,
     userId: 'u1',
     owner: {
       id: 'u1',
@@ -63,6 +64,10 @@ describe('DomainMonitorService', () => {
       firstDomainAddedAt: null,
       firstCertIssuedAt: null,
       onboardingEmailSentAt: null,
+      firstDomainVerifiedAt: null,
+      firstCertRenewedAt: null,
+      firstPaidAt: null,
+      isInternal: false,
       role: null,
       organizationId: null,
       organization: null as any,
@@ -502,6 +507,7 @@ describe('DomainMonitorService', () => {
           {} as any,
           { domainsVerifiedTotal: { inc: jest.fn() } } as any,
           {} as any,
+          { record: jest.fn(), markFirst: jest.fn() } as any,
         );
         realService = new DomainMonitorService(
           mockRepository as any,

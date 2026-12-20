@@ -1,0 +1,209 @@
+import { IsNull } from 'typeorm';
+import {
+  FunnelService,
+  opsNotificationText,
+  parseOpsNotifyEvents,
+} from './funnel.service';
+import type { User } from '../users/entities/user.entity';
+
+function makeUser(overrides: Partial<User> = {}): User {
+  return {
+    id: 'u1',
+    username: 'alice',
+    email: 'alice@example.com',
+    createdAt: new Date('2027-01-05T10:00:00Z'),
+    firstDomainAddedAt: null,
+    firstDomainVerifiedAt: null,
+    firstCertIssuedAt: null,
+    firstCertRenewedAt: null,
+    firstPaidAt: null,
+    isInternal: false,
+    ...overrides,
+  } as User;
+}
+
+describe('FunnelService', () => {
+  let eventRepo: { insert: jest.Mock };
+  let userRepo: { findOneBy: jest.Mock; update: jest.Mock };
+  let metrics: { funnelEventsTotal: { inc: jest.Mock } };
+  let email: { sendOpsNotification: jest.Mock };
+
+  function build(env: Record<string, string> = {}): FunnelService {
+    const config = { get: jest.fn((key: string) => env[key]) };
+    return new FunnelService(
+      eventRepo as never,
+      userRepo as never,
+      metrics as never,
+      email as never,
+      config as never,
+    );
+  }
+
+  beforeEach(() => {
+    eventRepo = { insert: jest.fn().mockResolvedValue({}) };
+    userRepo = {
+      findOneBy: jest.fn().mockResolvedValue(makeUser()),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
+    metrics = { funnelEventsTotal: { inc: jest.fn() } };
+    email = { sendOpsNotification: jest.fn().mockResolvedValue(undefined) };
+  });
+
+  describe('record', () => {
+    it('stores the event with sanitized props and counts it', async () => {
+      await build().record('domain.added', 'u1', {
+        first: true,
+        hostname: 'secret.example.com',
+      });
+      expect(eventRepo.insert).toHaveBeenCalledWith({
+        event: 'domain.added',
+        userId: 'u1',
+        props: { first: true },
+      });
+      expect(metrics.funnelEventsTotal.inc).toHaveBeenCalledWith({
+        event: 'domain.added',
+      });
+    });
+
+    it('does nothing for internal accounts', async () => {
+      userRepo.findOneBy.mockResolvedValue(makeUser({ isInternal: true }));
+      await build({ KK_OPS_NOTIFY_EMAIL: 'ops@example.com' }).record(
+        'account.signed_up',
+        'u1',
+      );
+      expect(eventRepo.insert).not.toHaveBeenCalled();
+      expect(metrics.funnelEventsTotal.inc).not.toHaveBeenCalled();
+      expect(email.sendOpsNotification).not.toHaveBeenCalled();
+    });
+
+    it('uses a preloaded user without looking it up', async () => {
+      await build().record('account.signed_up', 'u1', {}, { user: makeUser() });
+      expect(userRepo.findOneBy).not.toHaveBeenCalled();
+      expect(eventRepo.insert).toHaveBeenCalled();
+    });
+
+    it('stores account.deleted without a userId', async () => {
+      await build().record('account.deleted', 'u1', {}, { user: makeUser() });
+      expect(eventRepo.insert).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'account.deleted', userId: null }),
+      );
+    });
+
+    it('never throws', async () => {
+      eventRepo.insert.mockRejectedValue(new Error('db down'));
+      await expect(
+        build().record('domain.added', 'u1', { first: true }),
+      ).resolves.toBeUndefined();
+      userRepo.findOneBy.mockRejectedValue(new Error('db down'));
+      await expect(
+        build().record('domain.added', 'u1'),
+      ).resolves.toBeUndefined();
+    });
+
+    it('sends no ops email when KK_OPS_NOTIFY_EMAIL is unset', async () => {
+      await build().record('account.signed_up', 'u1');
+      expect(email.sendOpsNotification).not.toHaveBeenCalled();
+    });
+
+    it('emails ops for default events, :first only for the first one', async () => {
+      const service = build({ KK_OPS_NOTIFY_EMAIL: 'ops@example.com' });
+
+      await service.record('account.signed_up', 'u1');
+      expect(email.sendOpsNotification).toHaveBeenCalledWith(
+        'ops@example.com',
+        '[KK funnel] account.signed_up: alice',
+        expect.stringContaining('alice <alice@example.com>'),
+      );
+
+      email.sendOpsNotification.mockClear();
+      await service.record('domain.verified', 'u1', { first: false });
+      expect(email.sendOpsNotification).not.toHaveBeenCalled();
+      await service.record('domain.verified', 'u1', { first: true });
+      expect(email.sendOpsNotification).toHaveBeenCalledTimes(1);
+
+      email.sendOpsNotification.mockClear();
+      await service.record('domain.added', 'u1', { first: true });
+      expect(email.sendOpsNotification).not.toHaveBeenCalled();
+    });
+
+    it('follows KK_OPS_NOTIFY_EVENTS when set', async () => {
+      const service = build({
+        KK_OPS_NOTIFY_EMAIL: 'ops@example.com',
+        KK_OPS_NOTIFY_EVENTS: 'domain.added',
+      });
+      await service.record('account.signed_up', 'u1');
+      expect(email.sendOpsNotification).not.toHaveBeenCalled();
+      await service.record('domain.added', 'u1', { first: false });
+      expect(email.sendOpsNotification).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('markFirst', () => {
+    it('sets the column only while it is null', async () => {
+      await expect(build().markFirst('u1', 'firstPaidAt')).resolves.toBe(true);
+      expect(userRepo.update).toHaveBeenCalledWith(
+        { id: 'u1', firstPaidAt: IsNull() },
+        { firstPaidAt: expect.any(Date) },
+      );
+    });
+
+    it('returns false when another call already set it', async () => {
+      userRepo.update.mockResolvedValue({ affected: 0 });
+      await expect(build().markFirst('u1', 'firstPaidAt')).resolves.toBe(false);
+    });
+
+    it('returns false without a user or on error', async () => {
+      await expect(build().markFirst(null, 'firstPaidAt')).resolves.toBe(false);
+      userRepo.update.mockRejectedValue(new Error('db down'));
+      await expect(build().markFirst('u1', 'firstPaidAt')).resolves.toBe(false);
+    });
+
+    it('lets exactly one of two concurrent calls win', async () => {
+      let set = false;
+      userRepo.update.mockImplementation(async () => {
+        await Promise.resolve();
+        if (set) return { affected: 0 };
+        set = true;
+        return { affected: 1 };
+      });
+      const service = build();
+      const results = await Promise.all([
+        service.markFirst('u1', 'firstCertIssuedAt'),
+        service.markFirst('u1', 'firstCertIssuedAt'),
+      ]);
+      expect(results.filter(Boolean)).toHaveLength(1);
+    });
+  });
+
+  it('matches internal emails from KK_INTERNAL_USER_EMAILS', () => {
+    const service = build({ KK_INTERNAL_USER_EMAILS: '@krakenkey.io' });
+    expect(service.isInternalEmail('luke@krakenkey.io')).toBe(true);
+    expect(service.isInternalEmail('someone@example.com')).toBe(false);
+  });
+});
+
+describe('parseOpsNotifyEvents', () => {
+  it('reads events and :first, ignoring unknown names', () => {
+    expect(
+      parseOpsNotifyEvents(' account.signed_up , cert.issued:first, bogus '),
+    ).toEqual([
+      { event: 'account.signed_up', firstOnly: false },
+      { event: 'cert.issued', firstOnly: true },
+    ]);
+  });
+});
+
+describe('opsNotificationText', () => {
+  it('lists the event, the user and their milestones', () => {
+    const text = opsNotificationText(
+      'cert.issued',
+      { first: true },
+      makeUser({ firstDomainAddedAt: new Date('2027-01-05T11:00:00Z') }),
+      new Date('2027-01-06T00:00:00Z'),
+    );
+    expect(text).toContain('event:            cert.issued (first=true)');
+    expect(text).toContain('user id:          u1');
+    expect(text).toContain('domain added:     2027-01-05T11:00:00.000Z');
+    expect(text).toContain('domain verified:  no');
+  });
+});

@@ -1,3 +1,4 @@
+import { FunnelService } from '../funnel/funnel.service';
 import {
   BadRequestException,
   ForbiddenException,
@@ -79,6 +80,7 @@ export class AuthService implements OnModuleInit {
     private readonly billingService: BillingService,
     private readonly emailService: EmailService,
     private readonly apiKeySecurity: ApiKeySecurityService,
+    private readonly funnel: FunnelService,
     // Only for the profile's newer usage counts, which are left out without it
     @Optional() private readonly planLimits?: PlanLimitsService,
   ) {}
@@ -383,6 +385,7 @@ export class AuthService implements OnModuleInit {
       ...limits,
     });
     await this.userApiKeyRepo.save(apiKey);
+    void this.funnel.record('api_key.created', userId);
 
     const response: CreateApiKeyResponse = {
       apiKey: rawKey,
@@ -871,8 +874,10 @@ export class AuthService implements OnModuleInit {
         email: authUser.email,
         groups: authUser.groups || [],
         autoRenewalConfirmedAt: new Date(),
+        isInternal: this.funnel.isInternalEmail(authUser.email),
       });
       await this.userRepo.save(user);
+      void this.funnel.record('account.signed_up', user.id, {}, { user });
       this.emailService
         .sendWelcome({
           userId: user.id,

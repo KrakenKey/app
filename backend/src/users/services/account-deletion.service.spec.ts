@@ -1,3 +1,4 @@
+import { FunnelService } from '../../funnel/funnel.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { NotFoundException } from '@nestjs/common';
@@ -11,6 +12,7 @@ import { AcmeIssuerStrategy } from '../../certs/tls/strategies/acme-issuer.strat
 
 describe('AccountDeletionService', () => {
   let service: AccountDeletionService;
+  let funnel: FunnelService;
   let mockUsersRepo: Record<string, jest.Mock>;
   let mockTlsCrtRepo: Record<string, jest.Mock>;
   let mockDomainsRepo: Record<string, jest.Mock>;
@@ -30,6 +32,14 @@ describe('AccountDeletionService', () => {
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
+        {
+          provide: FunnelService,
+          useValue: {
+            record: jest.fn().mockResolvedValue(undefined),
+            markFirst: jest.fn().mockResolvedValue(false),
+            isInternalEmail: jest.fn(() => false),
+          },
+        },
         AccountDeletionService,
         { provide: getRepositoryToken(User), useValue: mockUsersRepo },
         { provide: getRepositoryToken(TlsCrt), useValue: mockTlsCrtRepo },
@@ -41,6 +51,7 @@ describe('AccountDeletionService', () => {
     }).compile();
 
     service = module.get<AccountDeletionService>(AccountDeletionService);
+    funnel = module.get(FunnelService);
   });
 
   it('should be defined', () => {
@@ -78,6 +89,18 @@ describe('AccountDeletionService', () => {
       expect(mockApiKeysRepo.delete).toHaveBeenCalledWith({ userId });
       expect(mockUsersRepo.delete).toHaveBeenCalledWith(userId);
       expect(result).toEqual({ deleted: true, certsRevoked: 2 });
+      const record = funnel.record as jest.Mock;
+      expect(record).toHaveBeenCalledWith(
+        'account.deleted',
+        userId,
+        {},
+        {
+          user: { id: userId },
+        },
+      );
+      expect(record.mock.invocationCallOrder[0]).toBeLessThan(
+        mockUsersRepo.delete.mock.invocationCallOrder[0],
+      );
     });
 
     it('should skip certs without crtPem', async () => {
