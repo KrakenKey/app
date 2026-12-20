@@ -1335,6 +1335,55 @@ describe('TlsService', () => {
       expect(result).toEqual({ id: 1, ...started });
     });
 
+    it("checks that the owner may still get the certificate's names", async () => {
+      mockRepository.findOneBy.mockResolvedValue({ ...issuedCert });
+
+      await service.renew(1, userId);
+
+      expect(csrUtilService.validateAndParse).toHaveBeenCalledWith(
+        'pem-csr-data',
+      );
+      expect(domainsService.findAllVerified).toHaveBeenCalledWith(userId);
+      expect(csrUtilService.isAuthorized).toHaveBeenCalledWith(
+        ['example.com'],
+        ['example.com', 'www.example.com'],
+      );
+    });
+
+    it('refuses to renew names the owner no longer has (left the org, domain removed)', async () => {
+      mockRepository.findOneBy.mockResolvedValue({ ...issuedCert });
+      jest
+        .spyOn(domainsService, 'findAllVerified')
+        .mockResolvedValue([
+          { hostname: 'other.example', isVerified: true } as any,
+        ]);
+      (csrUtilService.isAuthorized as jest.Mock).mockImplementation(() => {
+        throw new BadRequestException(
+          'CSR contains unauthorized domains: example.com',
+        );
+      });
+
+      await expect(service.renew(1, userId)).rejects.toThrow(
+        'CSR contains unauthorized domains: example.com',
+      );
+      expect(mockRepository.update).not.toHaveBeenCalled();
+      expect(mockQueue.addBulk).not.toHaveBeenCalled();
+    });
+
+    it('refuses to renew from a stored CSR that fails the strict checks', async () => {
+      mockRepository.findOneBy.mockResolvedValue({ ...issuedCert });
+      (csrUtilService.validateAndParse as jest.Mock).mockRejectedValue(
+        new BadRequestException(
+          'CSR must not contain more than one Common Name (CN)',
+        ),
+      );
+
+      await expect(service.renew(1, userId)).rejects.toThrow(
+        'CSR must not contain more than one Common Name (CN)',
+      );
+      expect(mockQueue.addBulk).not.toHaveBeenCalled();
+    });
+
     it('returns 409 when another request claimed the certificate first', async () => {
       mockRepository.findOneBy.mockResolvedValue({ ...issuedCert });
       mockRepository.update.mockResolvedValue({ affected: 0 });
@@ -1812,6 +1861,40 @@ describe('TlsService', () => {
         { attempts: 3, backoff: { type: 'exponential', delay: 5000 } },
       );
       expect(result).toEqual({ id: 1, status: 'pending' });
+    });
+
+    it('refuses to retry names the owner no longer has', async () => {
+      mockRepository.findOneBy.mockResolvedValue({ ...failedCert });
+      (csrUtilService.isAuthorized as jest.Mock).mockImplementation(() => {
+        throw new BadRequestException(
+          'CSR contains unauthorized domains: example.com',
+        );
+      });
+
+      await expect(service.retry(1, userId)).rejects.toThrow(
+        'CSR contains unauthorized domains: example.com',
+      );
+      expect(mockRepository.update).not.toHaveBeenCalled();
+      expect(mockQueue.add).not.toHaveBeenCalled();
+    });
+
+    it('refuses to retry a failed renewal for names the owner no longer has', async () => {
+      mockRepository.findOneBy.mockResolvedValue({
+        ...failedCert,
+        status: 'issued',
+        renewalFailedAt: new Date(),
+        failureReason: 'DNS propagation timeout',
+      });
+      (csrUtilService.isAuthorized as jest.Mock).mockImplementation(() => {
+        throw new BadRequestException(
+          'CSR contains unauthorized domains: example.com',
+        );
+      });
+
+      await expect(service.retry(1, userId)).rejects.toThrow(
+        'CSR contains unauthorized domains: example.com',
+      );
+      expect(mockQueue.addBulk).not.toHaveBeenCalled();
     });
 
     it('throws BadRequestException when cert is not failed', async () => {
