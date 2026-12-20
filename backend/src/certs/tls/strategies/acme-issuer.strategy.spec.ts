@@ -351,6 +351,7 @@ describe('AcmeIssuerStrategy', () => {
 
       expect(mockDnsProvider.removeRecord).toHaveBeenCalledWith(
         '_acme-challenge.example.com',
+        KEY_AUTHZ,
       );
     });
 
@@ -370,6 +371,7 @@ describe('AcmeIssuerStrategy', () => {
       expect(result.message).toBe('Finalization failed');
       expect(mockDnsProvider.removeRecord).toHaveBeenCalledWith(
         '_acme-challenge.example.com',
+        KEY_AUTHZ,
       );
     });
 
