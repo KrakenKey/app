@@ -225,7 +225,9 @@ The BullMQ job processor handles issuance asynchronously:
 5. **Challenge completed** with the ACME server
 6. **Order finalized** with the original CSR
 7. **Certificate PEM** retrieved and stored
-8. **DNS TXT records cleaned up**
+8. **DNS TXT records cleaned up**: each challenge removes only its own value, so other orders publishing at the same record keep theirs
+
+A value whose order never cleaned it up (the worker died mid-order, for example during a redeploy, or the cleanup failed) is removed by `ChallengeRecordSweeperService`, hourly at :50. It removes values in the auth zone that look like a key authorization (43 base64url characters), are at least an hour old (Cloudflare's `created_on`; on Route53, which keeps no creation time, the first run that saw the value, stored in `acme_challenge_txt_seen`) and are not at the record of a certificate that is `pending`, `issuing` or a started `renewing`. It cleans at most 100 records a run. Removal goes through the DNS strategy, so on Route53 it is the same compare-and-swap batch an order uses.
 
 ### Challenge delegation precheck
 
