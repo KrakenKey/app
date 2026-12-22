@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { scryptSync } from 'crypto';
 import {
+  BadGatewayException,
   InternalServerErrorException,
   NotFoundException,
   UnauthorizedException,
@@ -419,15 +420,32 @@ describe('AuthService', () => {
       expect(mockUserRepo.findOne).not.toHaveBeenCalled();
     });
 
-    it('throws when Authentik returns a non-ok response', async () => {
+    it('answers 401 when the code expired or was already used', async () => {
       global.fetch = jest.fn().mockResolvedValue({
         ok: false,
-        text: async () => 'invalid_grant',
+        status: 400,
+        text: async () => '{"error":"invalid_grant"}',
       });
 
       await expect(
         service.handleCallback('bad-code', validState, validState),
-      ).rejects.toThrow('Failed to exchange code for token');
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it.each([
+      ['our client is refused', 400, '{"error":"invalid_client"}'],
+      ['Authentik is down', 503, 'upstream authentik-server:9000 refused'],
+    ])('answers 502 without the details when %s', async (_, status, body) => {
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue({ ok: false, status, text: async () => body });
+
+      const error = await service
+        .handleCallback('code', validState, validState)
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(BadGatewayException);
+      expect((error as Error).message).not.toContain(body);
     });
 
     it('throws UnauthorizedException when state is missing from cookie', async () => {

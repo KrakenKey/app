@@ -147,6 +147,12 @@ export class AuthController {
     description: 'OAuth state parameter for CSRF protection',
   })
   @ApiResponse({ status: 200, description: 'Returns JWT access token' })
+  @ApiResponse({
+    status: 401,
+    description:
+      'The state does not match, or the code expired or was already used',
+  })
+  @ApiResponse({ status: 502, description: 'The sign-in service failed' })
   async callback(
     @Query('code') code: string,
     @Query('state') state: string,
