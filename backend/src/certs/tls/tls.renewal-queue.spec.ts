@@ -1085,8 +1085,11 @@ describe('Renewal claims and queue', () => {
           sendCertFailed: email.sendCertFailed,
           sendCertRenewalFailed: email.sendCertRenewalFailed,
         } as any,
-        { findOneBy: jest.fn(), save: jest.fn() } as any,
         alerts as any,
+        {
+          markFirst: jest.fn().mockResolvedValue(false),
+          record: jest.fn().mockResolvedValue(undefined),
+        } as any,
       );
     });
 

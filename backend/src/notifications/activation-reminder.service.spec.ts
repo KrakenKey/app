@@ -5,7 +5,7 @@ import {
 } from '../common/scheduling/scheduled-job-lock.testing';
 
 describe('ActivationReminderService', () => {
-  let userRepo: { find: jest.Mock; save: jest.Mock };
+  let userRepo: { find: jest.Mock; update: jest.Mock; save: jest.Mock };
   let email: { sendActivationReminder: jest.Mock };
   let lockStore: InMemoryLockStore;
 
@@ -27,6 +27,7 @@ describe('ActivationReminderService', () => {
     jest.useFakeTimers({ now: new Date('2026-10-13T10:00:00.040Z') });
     userRepo = {
       find: jest.fn().mockResolvedValue([inactiveUser()]),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
       save: jest.fn().mockResolvedValue(undefined),
     };
     email = { sendActivationReminder: jest.fn().mockResolvedValue(undefined) };
@@ -43,9 +44,11 @@ describe('ActivationReminderService', () => {
       username: 'newuser',
       email: 'new@example.com',
     });
-    expect(userRepo.save).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'u1', onboardingEmailSentAt: new Date() }),
-    );
+    // Not save(): the loaded user is stale by now and would undo milestones
+    expect(userRepo.update).toHaveBeenCalledWith('u1', {
+      onboardingEmailSentAt: new Date(),
+    });
+    expect(userRepo.save).not.toHaveBeenCalled();
   });
 
   it('emails once when two API processes run it at the same time', async () => {

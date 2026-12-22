@@ -30,6 +30,13 @@ export class Domain {
   isVerified: boolean;
 
   /**
+   * When the domain last passed verification. Backfilled with createdAt for
+   * domains verified before this column existed.
+   */
+  @Column({ type: 'timestamp', nullable: true, default: null })
+  verifiedAt: Date | null;
+
+  /**
    * Consecutive daily re-checks whose DNS lookup failed without an answer
    * (SERVFAIL, timeout, refused, ...). Reset to 0 by any definitive answer.
    * The domain is unverified once it reaches the monitor's limit. Internal

@@ -894,3 +894,14 @@ export function connectorStaleTemplate(
     brand,
   );
 }
+
+/**
+ * Plain operator notice (funnel events, weekly digest) sent to
+ * KK_OPS_NOTIFY_EMAIL: preformatted text, no branding.
+ */
+export function opsNotificationTemplate(text: string): EmailContent {
+  return {
+    text,
+    html: `<pre style="font-family:${MONO};font-size:13px;line-height:1.5;white-space:pre-wrap">${escapeHtml(text)}</pre>`,
+  };
+}

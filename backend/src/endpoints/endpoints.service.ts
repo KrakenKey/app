@@ -1,3 +1,4 @@
+import { FunnelService } from '../funnel/funnel.service';
 import {
   Injectable,
   Logger,
@@ -93,6 +94,7 @@ export class EndpointsService {
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
     private readonly billingService: BillingService,
+    private readonly funnel: FunnelService,
   ) {}
 
   async create(userId: string, dto: CreateEndpointDto): Promise<Endpoint> {
@@ -166,6 +168,10 @@ export class EndpointsService {
         await this.addHostedRegion(saved.id, userId, region);
       }
     }
+
+    void this.funnel.record('endpoint.created', userId, {
+      hosted: (dto.hostedRegions?.length ?? 0) > 0,
+    });
 
     // Re-fetch with relations
     return this.findOne(saved.id, userId);

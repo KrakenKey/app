@@ -121,6 +121,28 @@ export class MetricsService implements OnModuleInit {
     registers: [this.registry],
   });
 
+  // --- Funnel (outside accounts only; see funnel/) ---
+  readonly funnelUsers = new Gauge({
+    name: 'funnel_users',
+    help: 'Outside (non-internal) accounts that reached each funnel stage',
+    labelNames: ['stage'] as const,
+    registers: [this.registry],
+  });
+
+  readonly funnelEventsTotal = new Counter({
+    name: 'funnel_events_total',
+    help: 'Funnel events recorded for outside (non-internal) accounts',
+    labelNames: ['event'] as const,
+    registers: [this.registry],
+  });
+
+  readonly publicScansTotal = new Counter({
+    name: 'public_scans_total',
+    help: 'Public (no sign-in) scans by result (ok, refused, error)',
+    labelNames: ['result'] as const,
+    registers: [this.registry],
+  });
+
   // --- AWS Marketplace ---
   readonly awsMarketplaceSyncsTotal = new Counter({
     name: 'aws_marketplace_syncs_total',

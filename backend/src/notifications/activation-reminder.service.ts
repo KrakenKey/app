@@ -49,8 +49,11 @@ export class ActivationReminderService {
         username: user.username,
         email: user.email,
       });
-      user.onboardingEmailSentAt = new Date();
-      await this.userRepo.save(user);
+      // Only this column: `user` was loaded before the whole batch was
+      // emailed, and saving it would undo milestones set since then.
+      await this.userRepo.update(user.id, {
+        onboardingEmailSentAt: new Date(),
+      });
     }
   }
 }
