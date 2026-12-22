@@ -154,6 +154,7 @@ describe('@RequireScope coverage', () => {
       'GET /endpoints/:id/results/export': 'endpoints:read',
       'GET /endpoints/:id/results/latest': 'endpoints:read',
       'GET /endpoints/probes/mine': 'endpoints:read',
+      'GET /endpoints/results/latest': 'endpoints:read',
       'GET /notifications/channels': 'account:read',
       'GET /organizations/:id': 'account:read',
       'GET /organizations/:id/invitations': 'account:read',

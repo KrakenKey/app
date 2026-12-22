@@ -838,7 +838,7 @@ export const HEALTH_SOURCES: readonly HealthSource[] = [
 
 /**
  * Where a source (or an area) stands. `partial` means some of it loaded:
- * the latest results for some endpoints, or endpoints without probes.
+ * endpoints without their latest results or probes.
  */
 export type LoadState = 'loading' | 'loaded' | 'partial' | 'failed';
 

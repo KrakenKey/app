@@ -55,6 +55,7 @@ export const API_ROUTES = {
       `/endpoints/${id}/probes/${probeId}`,
     SCAN: (id: string) => `/endpoints/${id}/scan`,
     EXPORT_RESULTS: (id: string) => `/endpoints/${id}/results/export`,
+    ALL_LATEST_RESULTS: '/endpoints/results/latest',
     LATEST_RESULTS: (id: string) => `/endpoints/${id}/results/latest`,
   },
   BILLING: {

@@ -1,3 +1,5 @@
+import type { ParsedCsr, TlsCert } from '@krakenkey/shared';
+
 /* ── Billing ────────────────────────────────────────────────────────────── */
 
 export const freeSub = {
@@ -94,34 +96,58 @@ export const mockDomains = [
 
 /* ── Certificates ──────────────────────────────────────────────────────── */
 
+const csr = (commonName: string): ParsedCsr => ({
+  subject: [{ name: 'commonName', shortName: 'CN', value: commonName }],
+  attributes: [],
+  publicKey: { keyType: 'ECDSA', bitLength: 384 },
+  extensions: [],
+});
+
+/** What GET /certs/tls returns: an issued and a failed certificate. */
 export const mockCertificates = [
   {
-    id: 'cert_001',
-    commonName: 'example.com',
+    id: 1,
+    rawCsr: null,
+    parsedCsr: csr('shop.example.com'),
+    requestedNames: null,
+    crtPem: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----',
+    chainPem: null,
     status: 'issued',
-    domains: ['example.com'],
-    expiresAt: '2026-06-01T00:00:00.000Z',
+    expiresAt: new Date(Date.now() + 80.5 * 86_400_000).toISOString(),
+    lastRenewedAt: null,
     autoRenew: true,
     renewalCount: 0,
-    pem: '-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----',
-    createdAt: '2025-03-01T00:00:00.000Z',
-    lastRenewedAt: null,
+    lastRenewalAttemptAt: null,
+    revocationReason: null,
+    failureReason: null,
     revokedAt: null,
+    managedBy: null,
+    renewAfter: new Date(Date.now() + 50.5 * 86_400_000).toISOString(),
+    createdAt: '2025-03-01T00:00:00.000Z',
+    userId: 'usr_test_001',
   },
   {
-    id: 'cert_002',
-    commonName: 'staging.example.com',
+    id: 2,
+    rawCsr: null,
+    parsedCsr: csr('broken.example.com'),
+    requestedNames: null,
+    crtPem: null,
+    chainPem: null,
     status: 'failed',
-    domains: ['staging.example.com'],
     expiresAt: null,
+    lastRenewedAt: null,
     autoRenew: false,
     renewalCount: 0,
-    pem: null,
-    createdAt: '2025-03-15T00:00:00.000Z',
-    lastRenewedAt: null,
+    lastRenewalAttemptAt: null,
+    revocationReason: null,
+    failureReason: 'DNS problem',
     revokedAt: null,
+    managedBy: null,
+    renewAfter: null,
+    createdAt: '2025-03-15T00:00:00.000Z',
+    userId: 'usr_test_001',
   },
-];
+] satisfies TlsCert[];
 
 /* ── Org-Aware User Overrides ──────────────────────────────────────────── */
 

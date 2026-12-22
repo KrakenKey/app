@@ -65,6 +65,12 @@ export interface HealthContextValue {
 /** A health request that has not answered by then counts as failed. */
 export const HEALTH_TIMEOUT_MS = 15_000;
 
+/**
+ * How long health data counts as fresh: moving between pages does not load
+ * it again before then.
+ */
+export const HEALTH_FRESH_MS = 60_000;
+
 const EMPTY_AREAS = countByArea([]);
 
 function allSources(state: LoadState): Record<HealthSource, LoadState> {
@@ -140,10 +146,11 @@ export function HealthProvider({ children }: { children: ReactNode }) {
     // Endpoints and their latest results are committed together, so the
     // endpoint counts never mix a new list with old results.
     const loadEndpoints = async () => {
-      let endpoints: Endpoint[];
-      try {
-        endpoints = await timed(endpointService.fetchEndpoints);
-      } catch {
+      const [list, results] = await Promise.allSettled([
+        timed(endpointService.fetchEndpoints),
+        timed(endpointService.fetchAllLatestResults),
+      ]);
+      if (list.status === 'rejected') {
         setData((d) => ({
           ...d,
           endpoints: [],
@@ -157,30 +164,19 @@ export function HealthProvider({ children }: { children: ReactNode }) {
         }));
         return;
       }
-      const latestResults: Record<string, ProbeScanResult[]> = {};
-      const resultsUnavailable: string[] = [];
-      await Promise.all(
-        endpoints.map((ep) =>
-          timed(() => endpointService.fetchLatestResults(ep.id)).then(
-            (results) => {
-              latestResults[ep.id] = results;
-            },
-            () => {
-              resultsUnavailable.push(ep.id);
-            },
-          ),
-        ),
-      );
-      setData((d) => ({ ...d, endpoints, latestResults, resultsUnavailable }));
+      const endpoints = list.value;
+      // Without endpoints there are no results to miss.
+      const failed = results.status === 'rejected' && endpoints.length > 0;
+      setData((d) => ({
+        ...d,
+        endpoints,
+        latestResults: results.status === 'fulfilled' ? results.value : {},
+        resultsUnavailable: failed ? endpoints.map((ep) => ep.id) : [],
+      }));
       setStatus((s) => ({
         ...s,
         endpoints: 'loaded',
-        latestResults:
-          resultsUnavailable.length === 0
-            ? 'loaded'
-            : resultsUnavailable.length === endpoints.length
-              ? 'failed'
-              : 'partial',
+        latestResults: failed ? 'failed' : 'loaded',
       }));
     };
 

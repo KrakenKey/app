@@ -1,4 +1,11 @@
-import { useState, useEffect, useCallback, Fragment } from 'react';
+import {
+  useState,
+  useEffect,
+  useCallback,
+  lazy,
+  Fragment,
+  Suspense,
+} from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Shield,
@@ -35,7 +42,7 @@ import { usePolling } from '../hooks/usePolling';
 import { useActionSet } from '../hooks/useActionSet';
 import { useConfirm } from '../hooks/useConfirm';
 import * as certService from '../services/certificateService';
-import CsrGenerator from './CsrGenerator';
+import { LoadErrorBoundary } from './PageBoundary';
 import { CertificateDeployments } from './connectors/CertificateDeployments';
 import { Card } from './ui/Card';
 import { Modal } from './ui/Modal';
@@ -48,6 +55,13 @@ import { Table, TableHeader, TableRow, TableHead, TableCell } from './ui/Table';
 import { PageHeader } from './ui/PageHeader';
 import { EmptyState } from './ui/EmptyState';
 import { Switch } from './ui/Switch';
+
+/**
+ * Loaded when it is opened: it brings the X.509 library, by far the largest
+ * dependency. Not a lazyPage, which reloads on its own when a chunk is gone:
+ * that would close the request dialog without a word.
+ */
+const CsrGenerator = lazy(() => import('./CsrGenerator'));
 
 const requestModeCardClass = (selected: boolean) =>
   `flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
@@ -522,10 +536,20 @@ export default function CertificateManagement() {
             </div>
           </form>
         ) : showCsrGenerator ? (
-          <CsrGenerator
-            onCsrGenerated={handleCsrGenerated}
-            onCancel={() => setShowCsrGenerator(false)}
-          />
+          <LoadErrorBoundary what="the CSR generator">
+            <Suspense
+              fallback={
+                <p className="text-sm text-zinc-400">
+                  Loading the CSR generator...
+                </p>
+              }
+            >
+              <CsrGenerator
+                onCsrGenerated={handleCsrGenerated}
+                onCancel={() => setShowCsrGenerator(false)}
+              />
+            </Suspense>
+          </LoadErrorBoundary>
         ) : (
           <form onSubmit={handleSubmitCsr} className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">

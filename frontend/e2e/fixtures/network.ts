@@ -31,7 +31,7 @@ const DEFAULT_GET_MOCKS: Array<[RegExp, unknown]> = [
   [/^\/domains$/, []],
   [/^\/endpoints$/, []],
   [/^\/endpoints\/probes\/mine$/, []],
-  [/^\/endpoints\/[^/]+\/results\/latest$/, []],
+  [/^\/endpoints\/results\/latest$/, []],
   [/^\/connectors$/, []],
   [/^\/notifications\/channels$/, []],
   // Organization page: no pending invitations (yours, or your org's)
