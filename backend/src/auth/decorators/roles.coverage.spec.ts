@@ -22,6 +22,8 @@ const OPEN_TO_VIEWERS: Record<string, string> = {
   'DELETE /auth/github-oidc/trusts/:id': "the caller's own credentials",
   'DELETE /connectors/:id': "revokes the caller's own connector credentials",
   'DELETE /connectors/config': 'connector-issued keys only',
+  'DELETE /organizations/:id/members/:userId':
+    'leaving; OrganizationsService allows only owners and admins to remove others',
   'DELETE /users/:id': "the caller's own account",
   'PATCH /auth/profile': "the caller's own profile",
   'PATCH /users/:id': "the caller's own account",

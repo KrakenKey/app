@@ -21,7 +21,7 @@ Organizations allow teams to share domains, certificates, and endpoints under a 
 - Only owners can transfer ownership, delete the organization, or manage billing
 - Admins can invite/remove members and update settings but cannot change the owner or access billing
 - Members can create and manage resources (domains, certs, endpoints, portfolio reports, alert channels, connectors) but cannot manage the organization itself
-- Viewers have read-only access: they get `403` on every route that creates or changes those resources. They can still edit their own profile, manage their own API keys and GitHub trust policies, and revoke their own connectors
+- Viewers have read-only access: they get `403` on every route that creates or changes those resources. They can still edit their own profile, manage their own API keys and GitHub trust policies, revoke their own connectors, and leave the organization
 
 ## API Endpoints
 
@@ -131,7 +131,7 @@ DELETE /organizations/:id/members/:userId
 ```
 
 - Owners and admins can remove any non-owner member
-- Members can remove themselves (leave the organization)
+- Members and viewers can remove themselves (leave the organization), and nobody else (`403`)
 - The owner cannot be removed — use ownership transfer instead
 
 ### Update Organization

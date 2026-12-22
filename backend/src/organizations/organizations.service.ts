@@ -402,7 +402,7 @@ export class OrganizationsService {
   /**
    * Removes a member from the organization (resets their role and organizationId to null).
    * Only owners and admins may remove members. The owner cannot be removed.
-   * A member may remove themselves.
+   * Anyone else, viewers included, may only remove themselves.
    */
   async removeMember(
     orgId: string,
