@@ -1,6 +1,6 @@
 services:
   node:
-    image: mcr.microsoft.com/devcontainers/typescript-node:4.0.5-24-bookworm
+    image: mcr.microsoft.com/devcontainers/typescript-node:5-26-bookworm
     container_name: krakenkey-api-dev
     env_file:
       - .env
@@ -45,7 +45,7 @@ services:
       retries: 5
 
   redis:
-    image: redis:8.6-rc1-trixie
+    image: redis:8.8-rc1-trixie
     container_name: krakenkey-redis-dev
     ports:
       - '6379:6379'
