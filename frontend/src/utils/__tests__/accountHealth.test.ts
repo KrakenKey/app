@@ -418,6 +418,26 @@ describe('load state', () => {
 });
 
 describe('fleetCounts', () => {
+  it('counts renewing certificates as expiring, like the renewal schedule', () => {
+    const { certs } = fleetCounts({
+      ...empty,
+      certs: [
+        cert({ id: 1, expiresAt: inDays(12.5) }),
+        cert({
+          id: 2,
+          status: 'renewing' as TlsCert['status'],
+          expiresAt: inDays(4.5),
+        }),
+        cert({
+          id: 3,
+          status: 'renewing' as TlsCert['status'],
+          expiresAt: inDays(80),
+        }),
+      ],
+    });
+    expect(certs.expiring.map((e) => e.days)).toEqual([4, 12]);
+  });
+
   it('counts certificates, endpoint states, connectors and domains', () => {
     const f = fleetCounts({
       ...empty,
@@ -426,7 +446,11 @@ describe('fleetCounts', () => {
         cert({ id: 2, expiresAt: inDays(4.5) }),
         cert({ id: 3, expiresAt: inDays(80) }),
         cert({ id: 4, status: 'failed' as TlsCert['status'] }),
-        cert({ id: 5, status: 'renewing' as TlsCert['status'] }),
+        cert({
+          id: 5,
+          status: 'renewing' as TlsCert['status'],
+          expiresAt: inDays(80),
+        }),
         cert({ id: 6, status: 'revoked' as TlsCert['status'] }),
         cert({ id: 7, status: 'revoked' as TlsCert['status'] }),
         cert({ id: 8, status: 'awaiting_csr' as TlsCert['status'] }),
