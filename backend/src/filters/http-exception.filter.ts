@@ -52,6 +52,32 @@ function pickKeyAlgorithmFields(
 }
 
 /**
+ * The status of an error Express's body parsers raise for a bad request, or
+ * null for any other error. They fail before a route runs and pass on a plain
+ * error, not an HttpException: 400 for a body that doesn't decompress, 413
+ * for one that is too large, 415 for an unknown encoding or charset. (Nest
+ * itself turns malformed JSON into a BadRequestException.)
+ *
+ * `expose` is how the `http-errors` package marks an error as the client's
+ * fault, with a message meant for the client. Don't go by the status alone:
+ * Stripe and Axios errors carry the 4xx an upstream API gave us, and those
+ * are still our own 500.
+ */
+function clientErrorStatus(exception: unknown): number | null {
+  if (!(exception instanceof Error)) return null;
+  const { expose, status } = exception as {
+    expose?: unknown;
+    status?: unknown;
+  };
+  return expose === true &&
+    typeof status === 'number' &&
+    status >= 400 &&
+    status < 500
+    ? status
+    : null;
+}
+
+/**
  * Global exception filter that catches all HTTP exceptions
  * and formats them consistently for the frontend
  */
@@ -65,10 +91,11 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const request = ctx.getRequest<Request>();
 
     // Determine status code
+    const clientError = clientErrorStatus(exception);
     const status =
       exception instanceof HttpException
         ? exception.getStatus()
-        : HttpStatus.INTERNAL_SERVER_ERROR;
+        : (clientError ?? HttpStatus.INTERNAL_SERVER_ERROR);
 
     // Extract error message
     let message: string | string[] = 'Internal server error';
@@ -97,7 +124,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
       }
     } else if (exception instanceof Error) {
       message = exception.message;
-      error = exception.name;
+      // A client error keeps the reason phrase of its status, like the rest.
+      if (clientError === null) error = exception.name;
     }
 
     // Log the error (useful for debugging)

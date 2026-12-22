@@ -160,6 +160,37 @@ describe('HttpExceptionFilter', () => {
     );
   });
 
+  it('uses the status of an error body-parser raises for a bad request', () => {
+    // What it passes on for a body that doesn't decompress
+    const exception = Object.assign(new Error('incorrect header check'), {
+      code: 'Z_DATA_ERROR',
+      expose: true,
+      status: 400,
+      statusCode: 400,
+    });
+
+    filter.catch(exception, mockHost);
+
+    expect(mockResponse.status).toHaveBeenCalledWith(400);
+    expect(mockResponse.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        statusCode: 400,
+        message: 'incorrect header check',
+        error: 'Bad Request',
+      }),
+    );
+  });
+
+  it.each([
+    ['a 4xx from an upstream API', { status: 404, statusCode: 404 }],
+    ['a hidden 4xx', { expose: false, status: 404, statusCode: 404 }],
+    ['an exposed 5xx', { expose: true, status: 503, statusCode: 503 }],
+  ])('keeps an error with %s a 500', (_name, props) => {
+    filter.catch(Object.assign(new Error('x'), props), mockHost);
+
+    expect(mockResponse.status).toHaveBeenCalledWith(500);
+  });
+
   it('handles unknown exceptions (non-Error)', () => {
     filter.catch('string error', mockHost);
 
