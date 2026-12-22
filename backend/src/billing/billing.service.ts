@@ -1323,8 +1323,9 @@ export class BillingService {
    * A second checkout completed while the owner already had a live
    * subscription. Keep the one KrakenKey tracks and cancel the new one right
    * away so it never renews. The first invoice of the new subscription is
-   * already paid and is not refunded here; the error log carries the ids
-   * needed to refund it from the Stripe dashboard.
+   * already paid and is not refunded here; the error log and a notice to
+   * KK_OPS_NOTIFY_EMAIL (when set) carry the ids needed to refund it from the
+   * Stripe dashboard.
    */
   private async cancelDuplicateSubscription(
     owner: string,
@@ -1345,6 +1346,40 @@ export class BillingService {
     await this.stripe.subscriptions.cancel(duplicateSubscriptionId);
     this.logger.warn(
       `Canceled duplicate subscription: ${owner} duplicate=${duplicateSubscriptionId}`,
+    );
+    await this.notifyRefundNeeded(
+      owner,
+      keptSubscriptionId,
+      duplicateSubscriptionId,
+      checkoutSessionId,
+    );
+  }
+
+  /** Ids only: the notice needs no customer details. Never throws. */
+  private async notifyRefundNeeded(
+    owner: string,
+    keptSubscriptionId: string,
+    duplicateSubscriptionId: string,
+    checkoutSessionId: string,
+  ): Promise<void> {
+    const to = this.configService.get<string>('KK_OPS_NOTIFY_EMAIL')?.trim();
+    if (!to) return;
+    const testMode = this.configService
+      .get<string>('KK_STRIPE_SECRET_KEY', '')
+      .includes('_test_');
+    await this.emailService.sendOpsNotification(
+      to,
+      '[KK billing] Refund needed: duplicate subscription canceled',
+      [
+        'A checkout completed for an account that already had a live subscription.',
+        'The new subscription was canceled. Its first invoice was not refunded: refund it in Stripe.',
+        '',
+        `Account: ${owner}`,
+        `Kept: ${keptSubscriptionId}`,
+        `Canceled: ${duplicateSubscriptionId}`,
+        `Checkout session: ${checkoutSessionId}`,
+        `https://dashboard.stripe.com/${testMode ? 'test/' : ''}subscriptions/${duplicateSubscriptionId}`,
+      ].join('\n'),
     );
   }
 
