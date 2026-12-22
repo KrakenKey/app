@@ -13,6 +13,7 @@ import { CreateDomainDto } from './dto/create-domain.dto';
 import { randomBytes } from 'crypto';
 import { resolveTxt } from 'dns/promises';
 import { MetricsService } from '../metrics/metrics.service';
+import { FunnelService } from '../funnel/funnel.service';
 import { BillingService } from '../billing/billing.service';
 import { PLAN_LIMITS } from '../billing/constants/plan-limits';
 import type { SubscriptionPlan } from '@krakenkey/shared';
@@ -55,6 +56,7 @@ export class DomainsService {
     private readonly userRepo: Repository<User>,
     private readonly metricsService: MetricsService,
     private readonly billingService: BillingService,
+    private readonly funnel: FunnelService,
   ) {}
 
   /**
@@ -112,11 +114,8 @@ export class DomainsService {
 
     const saved = await this.domainsRepository.save(domain);
 
-    const user = await this.userRepo.findOneBy({ id: userId });
-    if (user && !user.firstDomainAddedAt) {
-      user.firstDomainAddedAt = new Date();
-      await this.userRepo.save(user);
-    }
+    const first = await this.funnel.markFirst(userId, 'firstDomainAddedAt');
+    void this.funnel.record('domain.added', userId, { first });
 
     return saved;
   }
@@ -210,6 +209,9 @@ export class DomainsService {
 
     if (check.status === 'inconclusive') {
       this.metricsService.domainsVerifiedTotal.inc({ status: 'failed' });
+      void this.funnel.record('domain.verify_failed', domain.userId, {
+        reason: 'dns_error',
+      });
       throw new BadRequestException(
         `DNS lookup failed: could not look up TXT records for ${domain.hostname} (${check.errorCode}). This is usually temporary; please try again in a few minutes.`,
       );
@@ -217,6 +219,9 @@ export class DomainsService {
 
     if (check.status === 'missing') {
       this.metricsService.domainsVerifiedTotal.inc({ status: 'failed' });
+      void this.funnel.record('domain.verify_failed', domain.userId, {
+        reason: check.errorCode === 'ENOTFOUND' ? 'not_found' : 'txt_missing',
+      });
       this.logger.debug(
         `Verification failed for ${domain.hostname}: ${check.errorCode ?? 'expected code not found among TXT records'}`,
       );
@@ -231,8 +236,17 @@ export class DomainsService {
     }
 
     domain.isVerified = true;
+    domain.verifiedAt = new Date();
     this.metricsService.domainsVerifiedTotal.inc({ status: 'verified' });
-    return this.domainsRepository.save(domain);
+    const saved = await this.domainsRepository.save(domain);
+    // Milestones belong to the domain's owner, who may not be the caller
+    // (an organization member can verify another member's domain).
+    const first = await this.funnel.markFirst(
+      domain.userId,
+      'firstDomainVerifiedAt',
+    );
+    void this.funnel.record('domain.verified', domain.userId, { first });
+    return saved;
   }
 
   /**

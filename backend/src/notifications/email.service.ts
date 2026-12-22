@@ -20,6 +20,7 @@ import {
   deployFailedTemplate,
   connectorStaleTemplate,
   paymentFailedTemplate,
+  opsNotificationTemplate,
   orgInvitationTemplate,
 } from './templates';
 import type { EmailBranding, EmailContent } from './templates';
@@ -235,9 +236,11 @@ export class EmailService {
     to: string,
     subject: string,
     content: EmailContent,
+    /** How the recipient appears in the log. */
+    recipient = to,
   ): Promise<void> {
     if (!this.transporter) {
-      this.logger.debug(`Email skipped (no SMTP): "${subject}" → ${to}`);
+      this.logger.debug(`Email skipped (no SMTP): "${subject}" → ${recipient}`);
       return;
     }
 
@@ -250,13 +253,26 @@ export class EmailService {
         text: content.text,
         ...(this.replyTo && { replyTo: this.replyTo }),
       });
-      this.logger.log(`Email sent: "${subject}" → ${to}`);
+      this.logger.log(`Email sent: "${subject}" → ${recipient}`);
     } catch (err) {
       this.logger.error(
-        `Failed to send email: "${subject}" → ${to}`,
+        `Failed to send email: "${subject}" → ${recipient}`,
         err instanceof Error ? err.stack : err,
       );
     }
+  }
+
+  /**
+   * Operator notice to an address from configuration (KK_OPS_NOTIFY_EMAIL),
+   * not to a user, so notification preferences don't apply. The subject is
+   * logged, so it must not name an account; the address is not logged.
+   */
+  async sendOpsNotification(
+    to: string,
+    subject: string,
+    text: string,
+  ): Promise<void> {
+    await this.send(to, subject, opsNotificationTemplate(text), 'ops');
   }
 
   async sendCertIssued(ctx: CertEmailContext): Promise<void> {

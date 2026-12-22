@@ -38,6 +38,10 @@ describe('CertMonitorService', () => {
     firstDomainAddedAt: null,
     firstCertIssuedAt: null,
     onboardingEmailSentAt: null,
+    firstDomainVerifiedAt: null,
+    firstCertRenewedAt: null,
+    firstPaidAt: null,
+    isInternal: false,
     role: null,
     organizationId: null,
     organization: null as any,
@@ -63,6 +67,7 @@ describe('CertMonitorService', () => {
 
     mockUserRepository = {
       findOneBy: jest.fn().mockResolvedValue(mockUser),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
       save: jest.fn().mockResolvedValue(mockUser),
     };
 
@@ -290,6 +295,24 @@ describe('CertMonitorService', () => {
         expect(email.sendAutoRenewalPaused).not.toHaveBeenCalled();
         expect(mockTlsService.renewInternal).not.toHaveBeenCalled();
       });
+    });
+
+    it('writes only the reminder time when a free owner has not confirmed', async () => {
+      const lapsedUser = { ...mockUser, autoRenewalConfirmedAt: null };
+      mockRepository.find.mockResolvedValue([
+        { ...expiringCert, user: lapsedUser },
+      ]);
+
+      await service.checkExpiringCertificates();
+
+      expect(
+        module.get(EmailService).sendAutoRenewalPaused,
+      ).toHaveBeenCalledTimes(1);
+      // Not save(): the loaded user is stale by now and would undo milestones
+      expect(mockUserRepository.update).toHaveBeenCalledWith('user-123', {
+        autoRenewalReminderSentAt: expect.any(Date),
+      });
+      expect(mockUserRepository.save).not.toHaveBeenCalled();
     });
 
     it('handles no expiring certs', async () => {

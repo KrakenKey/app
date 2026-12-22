@@ -16,6 +16,7 @@ import { HealthModule } from './health/health.module';
 import { FeedbackModule } from './feedback/feedback.module';
 import { MetricsModule } from './metrics/metrics.module';
 import { NotificationsModule } from './notifications/notifications.module';
+import { FunnelModule } from './funnel/funnel.module';
 import { BillingModule } from './billing/billing.module';
 import { OrganizationsModule } from './organizations/organizations.module';
 import { ProbesModule } from './probes/probes.module';
@@ -78,6 +79,7 @@ import { ScheduledJobLockModule } from './common/scheduling/scheduled-job-lock.m
     FeedbackModule,
     MetricsModule,
     NotificationsModule,
+    FunnelModule,
     OrganizationsModule,
     ProbesModule,
     EndpointsModule,

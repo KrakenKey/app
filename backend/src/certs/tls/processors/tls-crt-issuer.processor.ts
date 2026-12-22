@@ -8,15 +8,13 @@ import { CertUtilService } from '../util/cert-util.service';
 import { AcmeIssuerStrategy } from '../strategies/acme-issuer.strategy';
 import type { DnsProvider } from '../interfaces/dns-provider.interface';
 import { Inject, Logger } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
 import { CertStatus } from '@krakenkey/shared';
 import type { TlsCertJobPayload } from '@krakenkey/shared';
+import { FunnelService } from '../../../funnel/funnel.service';
 import { MetricsService } from '../../../metrics/metrics.service';
 import { EmailService } from '../../../notifications/email.service';
 import { AlertsService } from '../../../notifications/channels/alerts.service';
 import type { CertEmailContext } from '../../../notifications/email.service';
-import { User } from '../../../users/entities/user.entity';
 import { ariCertId } from '../util/ari';
 import { certDisplayName } from '../util/cert-names';
 
@@ -90,9 +88,8 @@ export class CertIssuerConsumer extends WorkerHost {
     private readonly certUtilService: CertUtilService,
     private readonly metricsService: MetricsService,
     private readonly emailService: EmailService,
-    @InjectRepository(User)
-    private readonly userRepo: Repository<User>,
     private readonly alerts: AlertsService,
+    private readonly funnel: FunnelService,
   ) {
     super();
   }
@@ -245,13 +242,18 @@ export class CertIssuerConsumer extends WorkerHost {
 
       this.metricsService.certIssuanceTotal.inc({ status: 'issued' });
 
-      if (csrRecord.user && !isRenewal) {
-        const user = await this.userRepo.findOneBy({ id: csrRecord.user.id });
-        if (user && !user.firstCertIssuedAt) {
-          user.firstCertIssuedAt = new Date();
-          await this.userRepo.save(user);
-        }
-      }
+      const ownerId = csrRecord.user?.id ?? csrRecord.userId;
+      const first = await this.funnel.markFirst(
+        ownerId,
+        isRenewal ? 'firstCertRenewedAt' : 'firstCertIssuedAt',
+      );
+      void this.funnel.record(
+        isRenewal ? 'cert.renewed' : 'cert.issued',
+        ownerId,
+        {
+          first,
+        },
+      );
 
       if (csrRecord.user) {
         const ctx: CertEmailContext = {
@@ -352,6 +354,11 @@ export class CertIssuerConsumer extends WorkerHost {
         );
       }
       this.metricsService.certIssuanceTotal.inc({ status: 'failed' });
+      void this.funnel.record(
+        'cert.failed',
+        csrRecord.user?.id ?? csrRecord.userId,
+        { renewal: isRenewal, permanent },
+      );
       await this.startWaitingRenewals(csrRecord);
       await this.tlsService.notifyFailure(csrRecord, {
         renewal: isRenewal,

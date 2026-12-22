@@ -1,3 +1,4 @@
+import { FunnelService } from '../funnel/funnel.service';
 import {
   BadRequestException,
   HttpException,
@@ -64,6 +65,7 @@ export class ReportsService {
     @InjectQueue(REPORT_QUEUE)
     private readonly queue: Queue<ReportScanJob>,
     private readonly billingService: BillingService,
+    private readonly funnel: FunnelService,
     config: ConfigService,
   ) {
     this.appDomain = config.get<string>('KK_APP_DOMAIN', 'app.krakenkey.io');
@@ -131,6 +133,9 @@ export class ReportsService {
     this.logger.log(
       `Report ${report.id} queued: ${targets.length} host(s), user=${userId}`,
     );
+    void this.funnel.record('report.created', userId, {
+      hosts: targets.length,
+    });
     return this.toResponse(report, hosts);
   }
 
