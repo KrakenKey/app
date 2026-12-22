@@ -160,9 +160,8 @@ export function RestrictionPicker({
                         +{names.length - 1}
                       </span>
                     )}
-                  </span>
+                  </span>{' '}
                   <span className="shrink-0 text-xs text-text-muted">
-                    {' '}
                     {STATUS_LABEL[cert.status] ?? cert.status}
                   </span>
                 </label>
@@ -206,10 +205,9 @@ export function RestrictionPicker({
                     title={d.hostname}
                   >
                     {d.hostname}
-                  </span>
+                  </span>{' '}
                   {!d.isVerified && (
                     <span className="shrink-0 text-xs text-text-muted">
-                      {' '}
                       Unverified
                     </span>
                   )}
