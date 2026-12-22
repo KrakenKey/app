@@ -11,36 +11,47 @@ import { ConfirmProvider } from './context/ConfirmContext';
 import { useAuth } from './hooks/useAuth';
 import { DomainsProvider } from './context/DomainsContext';
 import { DashboardLayout } from './layouts/DashboardLayout';
+import { PageBoundary } from './components/PageBoundary';
+import { lazyPage } from './utils/lazyPage';
 import Home from './pages/Home';
 import Callback from './pages/Callback';
-import Device from './pages/Device';
-import Marketplace from './pages/Marketplace';
-import AwsMarketplace from './pages/AwsMarketplace';
-import Overview from './pages/Overview';
-import Settings from './pages/Settings';
-import DomainManagement from './components/DomainManagement';
-import CertificateManagement from './components/CertificateManagement';
-import ApiKeys from './pages/ApiKeys';
-import EndpointManagement from './components/EndpointManagement';
-import Feedback from './components/Feedback';
-import Billing from './pages/Billing';
-import Organizations from './pages/Organizations';
-import Reports from './pages/Reports';
-import ReportDetail from './pages/ReportDetail';
-import SharedReport from './pages/SharedReport';
-import Connectors from './pages/Connectors';
-import ConnectorDetail from './pages/ConnectorDetail';
+
+// The sign-in pages above are in the entry bundle; every other page is a
+// chunk of its own, loaded when it is first opened.
+const Device = lazyPage(() => import('./pages/Device'));
+const Marketplace = lazyPage(() => import('./pages/Marketplace'));
+const AwsMarketplace = lazyPage(() => import('./pages/AwsMarketplace'));
+const Overview = lazyPage(() => import('./pages/Overview'));
+const Settings = lazyPage(() => import('./pages/Settings'));
+const DomainManagement = lazyPage(
+  () => import('./components/DomainManagement'),
+);
+const CertificateManagement = lazyPage(
+  () => import('./components/CertificateManagement'),
+);
+const ApiKeys = lazyPage(() => import('./pages/ApiKeys'));
+const EndpointManagement = lazyPage(
+  () => import('./components/EndpointManagement'),
+);
+const Feedback = lazyPage(() => import('./components/Feedback'));
+const Billing = lazyPage(() => import('./pages/Billing'));
+const Organizations = lazyPage(() => import('./pages/Organizations'));
+const Reports = lazyPage(() => import('./pages/Reports'));
+const ReportDetail = lazyPage(() => import('./pages/ReportDetail'));
+const SharedReport = lazyPage(() => import('./pages/SharedReport'));
+const Connectors = lazyPage(() => import('./pages/Connectors'));
+const ConnectorDetail = lazyPage(() => import('./pages/ConnectorDetail'));
+
+const FullPageLoading = () => (
+  <div className="flex items-center justify-center h-screen bg-bg">
+    <div className="text-zinc-500 text-sm">Loading...</div>
+  </div>
+);
 
 const ProtectedRoute = ({ children }: { children: {} & ReactNode }) => {
   const { isAuthenticated, isLoading } = useAuth();
 
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center h-screen bg-bg">
-        <div className="text-zinc-500 text-sm">Loading...</div>
-      </div>
-    );
-  }
+  if (isLoading) return <FullPageLoading />;
 
   if (!isAuthenticated) {
     return <Navigate to="/" replace />;
@@ -98,7 +109,9 @@ function App() {
     <BrowserRouter>
       <AuthProvider>
         <ConfirmProvider>
-          <AppRoutes />
+          <PageBoundary fallback={<FullPageLoading />}>
+            <AppRoutes />
+          </PageBoundary>
         </ConfirmProvider>
       </AuthProvider>
     </BrowserRouter>
