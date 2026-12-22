@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
 /*
  * "Midnight" theme: the krakenkey.io navy slate palette with brand cyan as the
@@ -51,8 +51,10 @@
   --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
 
-  --shadow-card: inset 0 1px 0 0 rgb(255 255 255 / 0.035), 0 1px 2px 0 rgb(2 6 23 / 0.4);
-  --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.04), 0 12px 32px -8px rgb(2 6 23 / 0.7);
+  --shadow-card:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.035), 0 1px 2px 0 rgb(2 6 23 / 0.4);
+  --shadow-pop:
+    0 0 0 1px rgb(255 255 255 / 0.04), 0 12px 32px -8px rgb(2 6 23 / 0.7);
 }
 
 @layer base {

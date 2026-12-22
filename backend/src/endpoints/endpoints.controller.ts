@@ -79,6 +79,26 @@ export class EndpointsController {
     return this.keyAccess.filterEndpoints(req.user, endpoints);
   }
 
+  // Declared before the :id routes so "results" is never read as an id.
+  @Get('results/latest')
+  @RequireScope('endpoints:read')
+  @ApiOperation({
+    summary: 'Get the latest scan result per probe for all endpoints',
+    description:
+      'One flat list for every endpoint `GET /endpoints` returns; group by `endpointId`. Endpoints without results are not in it.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Latest scan results by endpoint and probe',
+  })
+  @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_READ)
+  getAllLatestResults(@Request() req: RequestWithUser) {
+    return this.endpointsService.getAllLatestResults(
+      req.user.userId,
+      (endpoints) => this.keyAccess.filterEndpoints(req.user, endpoints),
+    );
+  }
+
   @Get(':id')
   @RequireScope('endpoints:read')
   @ApiOperation({ summary: 'Get endpoint details' })

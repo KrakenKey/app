@@ -1,8 +1,10 @@
+import { FunnelService } from '../funnel/funnel.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { scryptSync } from 'crypto';
 import {
+  BadGatewayException,
   InternalServerErrorException,
   NotFoundException,
   UnauthorizedException,
@@ -36,6 +38,7 @@ const buildIdToken = (payload: object) =>
 
 describe('AuthService', () => {
   let service: AuthService;
+  let module: TestingModule;
   let mockUserApiKeyRepo: {
     create: jest.Mock;
     save: jest.Mock;
@@ -45,7 +48,10 @@ describe('AuthService', () => {
     update: jest.Mock;
     count: jest.Mock;
   };
-  let mockUserRepo: { findOne: jest.Mock; create: jest.Mock; save: jest.Mock };
+  let mockUserRepo: Record<
+    'findOne' | 'findOneBy' | 'create' | 'save' | 'update',
+    jest.Mock
+  >;
   let mockEmailService: {
     sendWelcome: jest.Mock;
     sendApiKeyExpiredUse: jest.Mock;
@@ -65,8 +71,10 @@ describe('AuthService', () => {
     };
     mockUserRepo = {
       findOne: jest.fn(),
+      findOneBy: jest.fn(),
       create: jest.fn(),
       save: jest.fn(),
+      update: jest.fn(),
     };
     mockEmailService = {
       sendWelcome: jest.fn().mockResolvedValue(undefined),
@@ -76,8 +84,16 @@ describe('AuthService', () => {
       shouldNotifyExpiredKeyUse: jest.fn().mockResolvedValue(true),
     };
 
-    const module: TestingModule = await Test.createTestingModule({
+    module = await Test.createTestingModule({
       providers: [
+        {
+          provide: FunnelService,
+          useValue: {
+            record: jest.fn().mockResolvedValue(undefined),
+            markFirst: jest.fn().mockResolvedValue(false),
+            isInternalEmail: jest.fn(() => false),
+          },
+        },
         AuthService,
         {
           provide: ConfigService,
@@ -373,9 +389,16 @@ describe('AuthService', () => {
           id: 'sub-123',
           username: 'alice',
           email: 'alice@example.com',
+          isInternal: false,
         }),
       );
       expect(mockUserRepo.save).toHaveBeenCalled();
+      expect(module.get(FunnelService).record).toHaveBeenCalledWith(
+        'account.signed_up',
+        'sub-123',
+        {},
+        { user: newUser },
+      );
     });
 
     it('skips user creation when the user already exists', async () => {
@@ -419,15 +442,32 @@ describe('AuthService', () => {
       expect(mockUserRepo.findOne).not.toHaveBeenCalled();
     });
 
-    it('throws when Authentik returns a non-ok response', async () => {
+    it('answers 401 when the code expired or was already used', async () => {
       global.fetch = jest.fn().mockResolvedValue({
         ok: false,
-        text: async () => 'invalid_grant',
+        status: 400,
+        text: async () => '{"error":"invalid_grant"}',
       });
 
       await expect(
         service.handleCallback('bad-code', validState, validState),
-      ).rejects.toThrow('Failed to exchange code for token');
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it.each([
+      ['our client is refused', 400, '{"error":"invalid_client"}'],
+      ['Authentik is down', 503, 'upstream authentik-server:9000 refused'],
+    ])('answers 502 without the details when %s', async (_, status, body) => {
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue({ ok: false, status, text: async () => body });
+
+      const error = await service
+        .handleCallback('code', validState, validState)
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(BadGatewayException);
+      expect((error as Error).message).not.toContain(body);
     });
 
     it('throws UnauthorizedException when state is missing from cookie', async () => {
@@ -460,6 +500,10 @@ describe('AuthService', () => {
 
       const result = await service.createApiKey('user-1', 'My Key');
       expect(result.apiKey).toMatch(/^kk_/);
+      expect(module.get(FunnelService).record).toHaveBeenCalledWith(
+        'api_key.created',
+        'user-1',
+      );
     });
 
     it('stores the scrypt hash, not the raw key', async () => {
@@ -926,6 +970,53 @@ describe('AuthService', () => {
       const cutoff = (arg.revokedAt as { value: Date }).value;
       const days = (Date.now() - cutoff.getTime()) / 86_400_000;
       expect(Math.round(days)).toBe(REVOKED_KEY_RETENTION_DAYS);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // updateProfile / confirmAutoRenewal
+  // ---------------------------------------------------------------------------
+  // Both write only their own columns. Saving the loaded user would write
+  // back a milestone that was set after it was loaded.
+  describe('profile writes', () => {
+    beforeEach(() => {
+      mockUserRepo.findOneBy.mockResolvedValue({
+        id: 'user-1',
+        displayName: null,
+        notificationPreferences: { cert_issued: false },
+        firstDomainAddedAt: null,
+      });
+      jest
+        .spyOn(service, 'getFullProfile')
+        .mockResolvedValue({ id: 'user-1' } as never);
+    });
+
+    it('updates only the profile fields that were sent', async () => {
+      await service.updateProfile('user-1', {
+        displayName: 'Jo',
+        notificationPreferences: { cert_renewed: false },
+      });
+      expect(mockUserRepo.update).toHaveBeenCalledWith('user-1', {
+        displayName: 'Jo',
+        notificationPreferences: { cert_issued: false, cert_renewed: false },
+      });
+      expect(mockUserRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('writes nothing when no field was sent', async () => {
+      await expect(service.updateProfile('user-1', {})).resolves.toEqual({
+        id: 'user-1',
+      });
+      expect(mockUserRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('updates only the auto-renewal columns on confirmation', async () => {
+      const { confirmedAt } = await service.confirmAutoRenewal('user-1');
+      expect(mockUserRepo.update).toHaveBeenCalledWith('user-1', {
+        autoRenewalConfirmedAt: new Date(confirmedAt),
+        autoRenewalReminderSentAt: null,
+      });
+      expect(mockUserRepo.save).not.toHaveBeenCalled();
     });
   });
 });

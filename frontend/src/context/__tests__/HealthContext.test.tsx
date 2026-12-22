@@ -3,6 +3,7 @@ import { act, render, waitFor } from '@testing-library/react';
 import type { Endpoint, TlsCert } from '@krakenkey/shared';
 import { mockCerts } from '../../test/mocks/data';
 import {
+  HEALTH_FRESH_MS,
   HEALTH_TIMEOUT_MS,
   HealthContext,
   HealthProvider,
@@ -12,7 +13,7 @@ import {
 const api = vi.hoisted(() => ({
   fetchCertificates: vi.fn(),
   fetchEndpoints: vi.fn(),
-  fetchLatestResults: vi.fn(),
+  fetchAllLatestResults: vi.fn(),
   fetchUserProbes: vi.fn(),
   fetchConnectors: vi.fn(),
   fetchDomains: vi.fn(),
@@ -23,7 +24,7 @@ vi.mock('../../services/certificateService', () => ({
 }));
 vi.mock('../../services/endpointService', () => ({
   fetchEndpoints: api.fetchEndpoints,
-  fetchLatestResults: api.fetchLatestResults,
+  fetchAllLatestResults: api.fetchAllLatestResults,
   fetchUserProbes: api.fetchUserProbes,
 }));
 vi.mock('../../services/connectorService', () => ({
@@ -63,7 +64,7 @@ describe('HealthProvider', () => {
   beforeEach(() => {
     api.fetchCertificates.mockResolvedValue([failedCert]);
     api.fetchEndpoints.mockResolvedValue([endpoint('a')]);
-    api.fetchLatestResults.mockResolvedValue([]);
+    api.fetchAllLatestResults.mockResolvedValue({});
     api.fetchUserProbes.mockResolvedValue([]);
     api.fetchConnectors.mockResolvedValue([]);
     api.fetchDomains.mockResolvedValue([]);
@@ -127,27 +128,64 @@ describe('HealthProvider', () => {
     expect(current.loading).toBe(false);
   });
 
-  it('treats endpoints as partly loaded when some latest results fail', async () => {
-    api.fetchEndpoints.mockResolvedValue([endpoint('a'), endpoint('b')]);
-    api.fetchLatestResults.mockImplementation((id: string) =>
-      id === 'b'
-        ? Promise.reject(new Error('500'))
-        : Promise.resolve([
-            {
-              id: 's',
-              probeId: 'p',
-              connectionSuccess: true,
-              certTrusted: true,
-              certDaysUntilExpiry: 60,
-              scannedAt: new Date().toISOString(),
-            },
-          ]),
+  const healthyScan = {
+    id: 's',
+    probeId: 'p',
+    connectionSuccess: true,
+    certTrusted: true,
+    certDaysUntilExpiry: 60,
+    scannedAt: new Date().toISOString(),
+  };
+
+  it('loads the latest results of every endpoint with one request', async () => {
+    const endpoints = Array.from({ length: 300 }, (_, i) => endpoint(`e${i}`));
+    api.fetchEndpoints.mockResolvedValue(endpoints);
+    api.fetchAllLatestResults.mockResolvedValue(
+      Object.fromEntries(endpoints.map((ep) => [ep.id, [healthyScan]])),
     );
     renderProvider();
     await waitFor(() => expect(current.loading).toBe(false));
-    expect(current.status.latestResults).toBe('partial');
+    expect(Object.keys(current.data!.latestResults)).toHaveLength(300);
+    for (const fn of Object.values(api)) expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats endpoints as partly loaded when the latest results fail', async () => {
+    api.fetchEndpoints.mockResolvedValue([endpoint('a'), endpoint('b')]);
+    api.fetchAllLatestResults.mockRejectedValue(new Error('500'));
+    renderProvider();
+    await waitFor(() => expect(current.loading).toBe(false));
+    expect(current.status.endpoints).toBe('loaded');
+    expect(current.status.latestResults).toBe('failed');
     expect(current.areas.endpoints).toBe('partial');
-    expect(current.data?.resultsUnavailable).toEqual(['b']);
+    expect(current.data?.resultsUnavailable).toEqual(['a', 'b']);
+  });
+
+  it('has nothing missing when the results fail without endpoints', async () => {
+    api.fetchEndpoints.mockResolvedValue([]);
+    api.fetchAllLatestResults.mockRejectedValue(new Error('500'));
+    renderProvider();
+    await waitFor(() => expect(current.loading).toBe(false));
+    expect(current.areas.endpoints).toBe('loaded');
+    expect(current.data?.resultsUnavailable).toEqual([]);
+  });
+
+  it('does not refetch while the data is fresh, unless asked to', async () => {
+    vi.useFakeTimers();
+    renderProvider();
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(api.fetchCertificates).toHaveBeenCalledTimes(1);
+
+    await act(() => vi.advanceTimersByTimeAsync(HEALTH_FRESH_MS - 1));
+    await act(() => current.refresh(HEALTH_FRESH_MS));
+    for (const fn of Object.values(api)) expect(fn).toHaveBeenCalledTimes(1);
+
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    await act(() => current.refresh(HEALTH_FRESH_MS));
+    for (const fn of Object.values(api)) expect(fn).toHaveBeenCalledTimes(2);
+
+    // The refresh button always reloads.
+    await act(() => current.refresh());
+    for (const fn of Object.values(api)) expect(fn).toHaveBeenCalledTimes(3);
   });
 
   it('recovers a failed source on refresh', async () => {

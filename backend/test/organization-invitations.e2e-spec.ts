@@ -4,6 +4,7 @@ import { DataSource, FindOperator } from 'typeorm';
 import request from 'supertest';
 import { BillingService } from '../src/billing/billing.service';
 import { PlanLimitsService } from '../src/billing/limits/plan-limits.service';
+import { FunnelService } from '../src/funnel/funnel.service';
 import { EmailService } from '../src/notifications/email.service';
 import { OrganizationInvitation } from '../src/organizations/entities/organization-invitation.entity';
 import { Organization } from '../src/organizations/entities/organization.entity';
@@ -125,6 +126,10 @@ describe('Organization invitations (e2e)', () => {
           },
         },
         { provide: EmailService, useValue: email },
+        {
+          provide: FunnelService,
+          useValue: { carryFirstPaid: async () => {} },
+        },
       ],
     }));
   });

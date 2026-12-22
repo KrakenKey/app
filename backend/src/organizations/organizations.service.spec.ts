@@ -13,6 +13,7 @@ import { OrganizationsService } from './organizations.service';
 import { Organization } from './entities/organization.entity';
 import { OrganizationInvitation } from './entities/organization-invitation.entity';
 import { EmailService } from '../notifications/email.service';
+import { FunnelService } from '../funnel/funnel.service';
 import { User } from '../users/entities/user.entity';
 import { BillingService } from '../billing/billing.service';
 import { PlanLimitsService } from '../billing/limits/plan-limits.service';
@@ -29,6 +30,7 @@ describe('OrganizationsService', () => {
   let mockPlanLimits: { addMemberWithinLimit: jest.Mock };
   let mockInvRepo: Record<string, jest.Mock>;
   let mockEmail: { isConfigured: boolean; sendOrgInvitation: jest.Mock };
+  let mockFunnel: { carryFirstPaid: jest.Mock };
 
   const ownerId = 'user-owner';
   const orgId = 'org-1';
@@ -74,6 +76,8 @@ describe('OrganizationsService', () => {
       sendOrgInvitation: jest.fn().mockResolvedValue(true),
     };
 
+    mockFunnel = { carryFirstPaid: jest.fn().mockResolvedValue(undefined) };
+
     // Runs the update through the given manager, like the real one
     mockPlanLimits = {
       addMemberWithinLimit: jest.fn(
@@ -101,6 +105,7 @@ describe('OrganizationsService', () => {
           useValue: mockInvRepo,
         },
         { provide: EmailService, useValue: mockEmail },
+        { provide: FunnelService, useValue: mockFunnel },
       ],
     }).compile();
 
@@ -1016,6 +1021,15 @@ describe('OrganizationsService', () => {
       expect(mockUserRepo.update).toHaveBeenCalledWith(ownerId, {
         role: 'admin',
       });
+      // The subscription isn't new for the new owner. Carried over before
+      // the roles change, so the first-payment sweep can't get in between.
+      expect(mockFunnel.carryFirstPaid).toHaveBeenCalledWith(
+        ownerId,
+        'new-owner',
+      );
+      expect(
+        mockFunnel.carryFirstPaid.mock.invocationCallOrder[0],
+      ).toBeLessThan(mockUserRepo.update.mock.invocationCallOrder[0]);
     });
 
     it('should throw if actor is not the owner', async () => {

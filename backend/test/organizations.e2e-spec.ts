@@ -5,6 +5,7 @@ import type { OrgRole } from '@krakenkey/shared';
 import request from 'supertest';
 import { BillingService } from '../src/billing/billing.service';
 import { PlanLimitsService } from '../src/billing/limits/plan-limits.service';
+import { FunnelService } from '../src/funnel/funnel.service';
 import { EmailService } from '../src/notifications/email.service';
 import { OrganizationInvitation } from '../src/organizations/entities/organization-invitation.entity';
 import { Organization } from '../src/organizations/entities/organization.entity';
@@ -53,6 +54,7 @@ describe('Removing organization members (e2e)', () => {
         { provide: BillingService, useValue: {} },
         { provide: PlanLimitsService, useValue: {} },
         { provide: EmailService, useValue: {} },
+        { provide: FunnelService, useValue: {} },
       ],
     }));
   });

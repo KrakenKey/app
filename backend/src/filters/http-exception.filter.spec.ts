@@ -1,4 +1,5 @@
 import { HttpException, HttpStatus, BadRequestException } from '@nestjs/common';
+import { QueryFailedError } from 'typeorm';
 import { HttpExceptionFilter } from './http-exception.filter';
 
 describe('HttpExceptionFilter', () => {
@@ -145,8 +146,10 @@ describe('HttpExceptionFilter', () => {
     expect(body).not.toHaveProperty('limit');
   });
 
-  it('handles non-HttpException errors with 500 status', () => {
-    const exception = new Error('Something broke');
+  it('answers 500 without the message of an unexpected error', () => {
+    const exception = new TypeError(
+      'connect ECONNREFUSED 172.25.0.4:5432 (user kk_app)',
+    );
 
     filter.catch(exception, mockHost);
 
@@ -154,8 +157,8 @@ describe('HttpExceptionFilter', () => {
     expect(mockResponse.json).toHaveBeenCalledWith(
       expect.objectContaining({
         statusCode: 500,
-        message: 'Something broke',
-        error: 'Error',
+        message: 'Internal server error',
+        error: 'Internal Server Error',
       }),
     );
   });
@@ -189,6 +192,56 @@ describe('HttpExceptionFilter', () => {
     filter.catch(Object.assign(new Error('x'), props), mockHost);
 
     expect(mockResponse.status).toHaveBeenCalledWith(500);
+  });
+
+  describe('a value the database refuses', () => {
+    const refused = (code: string, message: string) =>
+      new QueryFailedError(
+        'SELECT 1',
+        [],
+        Object.assign(new Error(message), { code }),
+      );
+
+    it.each([
+      ['22P02', 'invalid input syntax for type uuid: "nope"', 'nope'],
+      ['22P02', 'invalid input syntax for type integer: "NaN"', 'nope'],
+      ['22P02', 'invalid input syntax for type integer: "1.5"', '1.5'],
+      [
+        '22003',
+        'value "99999999999" is out of range for type integer',
+        '99999999999',
+      ],
+    ])(
+      'is a 400 when it is the id in the URL (%s, %s)',
+      (code, message, id) => {
+        mockRequest.params = { id };
+
+        filter.catch(refused(code, message), mockHost);
+
+        expect(mockResponse.status).toHaveBeenCalledWith(400);
+        expect(mockResponse.json).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: 'The id in the URL is not valid',
+            error: 'Bad Request',
+          }),
+        );
+      },
+    );
+
+    it.each([
+      ['a value that is not in the URL', '22P02', 'type uuid: "other"'],
+      ['NaN with a numeric id', '22P02', 'type integer: "NaN"'],
+      ['another database error', '23505', 'duplicate key "7"'],
+    ])('stays a 500 for %s', (_name, code, message) => {
+      mockRequest.params = { id: '7' };
+
+      filter.catch(refused(code, message), mockHost);
+
+      expect(mockResponse.status).toHaveBeenCalledWith(500);
+      expect(mockResponse.json).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Internal server error' }),
+      );
+    });
   });
 
   it('handles unknown exceptions (non-Error)', () => {

@@ -15,6 +15,7 @@ import type { EntityManager } from 'typeorm';
 import { Organization } from './entities/organization.entity';
 import { OrganizationInvitation } from './entities/organization-invitation.entity';
 import { EmailService } from '../notifications/email.service';
+import { FunnelService } from '../funnel/funnel.service';
 import { User } from '../users/entities/user.entity';
 import { BillingService } from '../billing/billing.service';
 import { PlanLimitsService } from '../billing/limits/plan-limits.service';
@@ -60,6 +61,7 @@ export class OrganizationsService {
     private readonly billingService: BillingService,
     private readonly planLimits: PlanLimitsService,
     private readonly emailService: EmailService,
+    private readonly funnel: FunnelService,
   ) {}
 
   /**
@@ -590,6 +592,10 @@ export class OrganizationsService {
     if (actorId === target.id) {
       throw new BadRequestException('You are already the owner');
     }
+
+    // Before the roles change, so the first-payment sweep never sees the new
+    // owner without it.
+    await this.funnel.carryFirstPaid(actorId, target.id);
 
     // Transfer: new owner gets 'owner', previous owner becomes 'admin'
     await this.orgRepo.update(orgId, { ownerId: target.id });

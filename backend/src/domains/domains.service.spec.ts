@@ -1,3 +1,4 @@
+import { FunnelService } from '../funnel/funnel.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
@@ -32,6 +33,7 @@ function dnsError(code: string): NodeJS.ErrnoException {
 
 describe('DomainsService', () => {
   let service: DomainsService;
+  let funnel: FunnelService;
   let mockRepository: Record<string, jest.Mock>;
 
   const userId = 'user-123';
@@ -40,6 +42,7 @@ describe('DomainsService', () => {
     hostname: 'example.com',
     verificationCode: 'krakenkey-site-verification=abc123',
     isVerified: false,
+    verifiedAt: null,
     userId,
     owner: {} as any,
     createdAt: new Date(),
@@ -59,6 +62,14 @@ describe('DomainsService', () => {
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
+        {
+          provide: FunnelService,
+          useValue: {
+            record: jest.fn().mockResolvedValue(undefined),
+            markFirst: jest.fn().mockResolvedValue(false),
+            isInternalEmail: jest.fn(() => false),
+          },
+        },
         DomainsService,
         {
           provide: getRepositoryToken(Domain),
@@ -90,6 +101,7 @@ describe('DomainsService', () => {
     }).compile();
 
     service = module.get<DomainsService>(DomainsService);
+    funnel = module.get(FunnelService);
     jest.clearAllMocks();
   });
 
@@ -125,6 +137,23 @@ describe('DomainsService', () => {
       );
       expect(mockRepository.save).toHaveBeenCalled();
       expect(result).toEqual(newDomain);
+    });
+
+    it('records domain.added with whether it is the first', async () => {
+      mockRepository.findOne.mockResolvedValue(null);
+      mockRepository.create.mockReturnValue({ ...mockDomain });
+      mockRepository.save.mockResolvedValue({ ...mockDomain });
+      (funnel.markFirst as jest.Mock).mockResolvedValueOnce(true);
+
+      await service.create(userId, { hostname: 'example.com' });
+
+      expect(funnel.markFirst).toHaveBeenCalledWith(
+        userId,
+        'firstDomainAddedAt',
+      );
+      expect(funnel.record).toHaveBeenCalledWith('domain.added', userId, {
+        first: true,
+      });
     });
 
     it('generates verification code with krakenkey-site-verification= prefix', async () => {
@@ -217,7 +246,29 @@ describe('DomainsService', () => {
       const result = await service.verify(userId, 'domain-uuid-1');
 
       expect(result.isVerified).toBe(true);
-      expect(mockRepository.save).toHaveBeenCalled();
+      expect(mockRepository.save).toHaveBeenCalledWith(
+        expect.objectContaining({ verifiedAt: expect.any(Date) }),
+      );
+    });
+
+    it("records domain.verified for the domain's owner, not the caller", async () => {
+      mockRepository.findOne.mockResolvedValue({
+        ...mockDomain,
+        userId: 'owner-1',
+      });
+      mockResolveTxt.mockResolvedValue([[mockDomain.verificationCode]]);
+      mockRepository.save.mockImplementation((d) => Promise.resolve(d));
+      (funnel.markFirst as jest.Mock).mockResolvedValueOnce(true);
+
+      await service.verify(userId, 'domain-uuid-1');
+
+      expect(funnel.markFirst).toHaveBeenCalledWith(
+        'owner-1',
+        'firstDomainVerifiedAt',
+      );
+      expect(funnel.record).toHaveBeenCalledWith('domain.verified', 'owner-1', {
+        first: true,
+      });
     });
 
     it('handles chunked TXT records (joined)', async () => {
@@ -243,6 +294,11 @@ describe('DomainsService', () => {
 
       await expect(service.verify(userId, 'domain-uuid-1')).rejects.toThrow(
         BadRequestException,
+      );
+      expect(funnel.record).toHaveBeenCalledWith(
+        'domain.verify_failed',
+        userId,
+        { reason: 'txt_missing' },
       );
     });
 
@@ -271,6 +327,11 @@ describe('DomainsService', () => {
 
       await expect(service.verify(userId, 'domain-uuid-1')).rejects.toThrow(
         'example.com does not exist in DNS (ENOTFOUND)',
+      );
+      expect(funnel.record).toHaveBeenCalledWith(
+        'domain.verify_failed',
+        userId,
+        { reason: 'not_found' },
       );
     });
 

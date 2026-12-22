@@ -1,4 +1,6 @@
+import { FunnelService } from '../funnel/funnel.service';
 import {
+  BadGatewayException,
   BadRequestException,
   ForbiddenException,
   Injectable,
@@ -79,6 +81,7 @@ export class AuthService implements OnModuleInit {
     private readonly billingService: BillingService,
     private readonly emailService: EmailService,
     private readonly apiKeySecurity: ApiKeySecurityService,
+    private readonly funnel: FunnelService,
     // Only for the profile's newer usage counts, which are left out without it
     @Optional() private readonly planLimits?: PlanLimitsService,
   ) {}
@@ -325,7 +328,20 @@ export class AuthService implements OnModuleInit {
 
     if (!response.ok) {
       const errorText = await response.text();
-      throw new Error(`Failed to exchange code for token: ${errorText}`);
+      // invalid_grant (RFC 6749, section 5.2): the code expired, was already
+      // used or isn't one of ours. Signing in again fixes it. Anything else,
+      // such as a wrong client secret or Authentik being down, is our problem.
+      if (response.status === 400 && errorText.includes('invalid_grant')) {
+        throw new UnauthorizedException(
+          'This sign-in has expired or was already completed. Please sign in again.',
+        );
+      }
+      Logger.error(
+        `AuthService: token exchange failed (${response.status}): ${errorText}`,
+      );
+      throw new BadGatewayException(
+        'The sign-in service did not accept the request. Please try again later.',
+      );
     }
 
     const data = (await response.json()) as AuthCallbackResponse;
@@ -383,6 +399,7 @@ export class AuthService implements OnModuleInit {
       ...limits,
     });
     await this.userApiKeyRepo.save(apiKey);
+    void this.funnel.record('api_key.created', userId);
 
     const response: CreateApiKeyResponse = {
       apiKey: rawKey,
@@ -831,18 +848,24 @@ export class AuthService implements OnModuleInit {
       throw new NotFoundException('User not found');
     }
 
+    // Only the changed columns: saving the loaded user would undo a
+    // milestone set in the meantime.
+    const changes: Partial<
+      Pick<User, 'displayName' | 'notificationPreferences'>
+    > = {};
     if (dto.displayName !== undefined) {
-      user.displayName = dto.displayName || null;
+      changes.displayName = dto.displayName || null;
     }
-
     if (dto.notificationPreferences !== undefined) {
-      user.notificationPreferences = {
+      changes.notificationPreferences = {
         ...user.notificationPreferences,
         ...dto.notificationPreferences,
       };
     }
-
-    await this.userRepo.save(user);
+    // TypeORM rejects an update without columns
+    if (Object.keys(changes).length > 0) {
+      await this.userRepo.update(userId, changes);
+    }
     return this.getFullProfile(userId);
   }
 
@@ -851,10 +874,12 @@ export class AuthService implements OnModuleInit {
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    user.autoRenewalConfirmedAt = new Date();
-    user.autoRenewalReminderSentAt = null;
-    await this.userRepo.save(user);
-    return { confirmedAt: user.autoRenewalConfirmedAt.toISOString() };
+    const confirmedAt = new Date();
+    await this.userRepo.update(userId, {
+      autoRenewalConfirmedAt: confirmedAt,
+      autoRenewalReminderSentAt: null,
+    });
+    return { confirmedAt: confirmedAt.toISOString() };
   }
 
   private async ensureUserExists(authUser: {
@@ -871,8 +896,10 @@ export class AuthService implements OnModuleInit {
         email: authUser.email,
         groups: authUser.groups || [],
         autoRenewalConfirmedAt: new Date(),
+        isInternal: this.funnel.isInternalEmail(authUser.email),
       });
       await this.userRepo.save(user);
+      void this.funnel.record('account.signed_up', user.id, {}, { user });
       this.emailService
         .sendWelcome({
           userId: user.id,

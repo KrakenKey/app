@@ -64,6 +64,7 @@ function hostRow(host: string, position: number, scanned = true): ReportHost {
 
 describe('ReportsService', () => {
   let service: ReportsService;
+  let funnel: { record: jest.Mock };
   let reportRepo: {
     manager: unknown;
     findOne: jest.Mock;
@@ -108,11 +109,13 @@ describe('ReportsService', () => {
       remove: jest.fn().mockResolvedValue(1),
     };
     billing = { resolveUserTier: jest.fn().mockResolvedValue('free') };
+    funnel = { record: jest.fn() };
     service = new ReportsService(
       reportRepo as never,
       hostRepo as never,
       queue as never,
       billing as never,
+      funnel as never,
       { get: (_k: string, d: string) => d } as never,
     );
   });
@@ -143,6 +146,9 @@ describe('ReportsService', () => {
         { reportId: saved.report!.id },
         expect.objectContaining({ jobId: saved.report!.id }),
       );
+      expect(funnel.record).toHaveBeenCalledWith('report.created', USER, {
+        hosts: 2,
+      });
     });
 
     it('rejects invalid and private hosts with every reason', async () => {

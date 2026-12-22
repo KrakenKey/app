@@ -239,7 +239,7 @@ Internal endpoint — receives signed webhook events from Stripe. Not called by 
 
 A card payment has cleared by the time checkout completes, so the subscription is `active` and the paid limits apply at once. A payment that clears later (a bank debit, or a card waiting for authentication) leaves the subscription `incomplete`: the account stays on the free (Starter) limits, the billing page says the payment is being processed, and a second checkout answers `409`. When the payment clears, `customer.subscription.updated` and `checkout.session.async_payment_succeeded` move it to `active`. If it fails, Stripe expires the subscription (`incomplete_expired`) and the account stays on Starter.
 
-If the record already points at a different subscription that Stripe still reports as live (for example, two checkout tabs were completed), the webhook keeps the existing subscription, cancels the new one immediately, and logs an error with both IDs. The new subscription's first invoice is not refunded automatically; refund it from the Stripe dashboard. A repeated delivery of the same event changes nothing.
+If the record already points at a different subscription that Stripe still reports as live (for example, two checkout tabs were completed), the webhook keeps the existing subscription, cancels the new one immediately, and logs an error with both IDs. The new subscription's first invoice is not refunded automatically; refund it from the Stripe dashboard. With `KK_OPS_NOTIFY_EMAIL` set, a notice with the ids and a link to the canceled subscription goes to that address. A repeated delivery of the same event changes nothing.
 
 ### Plan Upgrade
 1. User requests upgrade preview to see prorated cost

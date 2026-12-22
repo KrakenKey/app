@@ -1,3 +1,4 @@
+import { FunnelService } from '../../funnel/funnel.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { NotFoundException } from '@nestjs/common';
@@ -11,6 +12,7 @@ import { AcmeIssuerStrategy } from '../../certs/tls/strategies/acme-issuer.strat
 
 describe('AccountDeletionService', () => {
   let service: AccountDeletionService;
+  let funnel: FunnelService;
   let mockUsersRepo: Record<string, jest.Mock>;
   let mockTlsCrtRepo: Record<string, jest.Mock>;
   let mockDomainsRepo: Record<string, jest.Mock>;
@@ -21,7 +23,7 @@ describe('AccountDeletionService', () => {
   const userId = 'user-to-delete';
 
   beforeEach(async () => {
-    mockUsersRepo = { findOneBy: jest.fn(), delete: jest.fn() };
+    mockUsersRepo = { findOne: jest.fn(), delete: jest.fn() };
     mockTlsCrtRepo = { find: jest.fn(), delete: jest.fn() };
     mockDomainsRepo = { delete: jest.fn() };
     mockApiKeysRepo = { delete: jest.fn() };
@@ -30,6 +32,14 @@ describe('AccountDeletionService', () => {
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
+        {
+          provide: FunnelService,
+          useValue: {
+            record: jest.fn().mockResolvedValue(undefined),
+            markFirst: jest.fn().mockResolvedValue(false),
+            isInternalEmail: jest.fn(() => false),
+          },
+        },
         AccountDeletionService,
         { provide: getRepositoryToken(User), useValue: mockUsersRepo },
         { provide: getRepositoryToken(TlsCrt), useValue: mockTlsCrtRepo },
@@ -41,6 +51,7 @@ describe('AccountDeletionService', () => {
     }).compile();
 
     service = module.get<AccountDeletionService>(AccountDeletionService);
+    funnel = module.get(FunnelService);
   });
 
   it('should be defined', () => {
@@ -49,7 +60,7 @@ describe('AccountDeletionService', () => {
 
   describe('deleteAccount', () => {
     it('should throw NotFoundException if user not found', async () => {
-      mockUsersRepo.findOneBy.mockResolvedValue(null);
+      mockUsersRepo.findOne.mockResolvedValue(null);
 
       await expect(service.deleteAccount(userId)).rejects.toThrow(
         NotFoundException,
@@ -57,7 +68,7 @@ describe('AccountDeletionService', () => {
     });
 
     it('should revoke issued certs and delete all user data', async () => {
-      mockUsersRepo.findOneBy.mockResolvedValue({ id: userId });
+      mockUsersRepo.findOne.mockResolvedValue({ id: userId });
       mockTlsCrtRepo.find.mockResolvedValue([
         { id: 'cert-1', crtPem: 'PEM1' },
         { id: 'cert-2', crtPem: 'PEM2' },
@@ -78,10 +89,49 @@ describe('AccountDeletionService', () => {
       expect(mockApiKeysRepo.delete).toHaveBeenCalledWith({ userId });
       expect(mockUsersRepo.delete).toHaveBeenCalledWith(userId);
       expect(result).toEqual({ deleted: true, certsRevoked: 2 });
+      const record = funnel.record as jest.Mock;
+      expect(record).toHaveBeenCalledWith(
+        'account.deleted',
+        userId,
+        {},
+        {
+          user: { id: userId },
+        },
+      );
+      // The event needs isInternal, which is not selected by default
+      expect(mockUsersRepo.findOne).toHaveBeenCalledWith({
+        where: { id: userId },
+        select: { id: true, isInternal: true },
+      });
+      // Only reported once the account is gone
+      expect(record.mock.invocationCallOrder[0]).toBeGreaterThan(
+        mockUsersRepo.delete.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('does not wait for the funnel event or its email', async () => {
+      mockUsersRepo.findOne.mockResolvedValue({ id: userId });
+      mockTlsCrtRepo.find.mockResolvedValue([]);
+      // A mail server that never answers
+      (funnel.record as jest.Mock).mockReturnValue(new Promise(() => {}));
+
+      await expect(service.deleteAccount(userId)).resolves.toEqual({
+        deleted: true,
+        certsRevoked: 0,
+      });
+    });
+
+    it('records nothing when the user could not be deleted', async () => {
+      mockUsersRepo.findOne.mockResolvedValue({ id: userId });
+      mockTlsCrtRepo.find.mockResolvedValue([]);
+      mockUsersRepo.delete.mockRejectedValue(new Error('db down'));
+
+      await expect(service.deleteAccount(userId)).rejects.toThrow('db down');
+      expect(funnel.record).not.toHaveBeenCalled();
     });
 
     it('should skip certs without crtPem', async () => {
-      mockUsersRepo.findOneBy.mockResolvedValue({ id: userId });
+      mockUsersRepo.findOne.mockResolvedValue({ id: userId });
       mockTlsCrtRepo.find.mockResolvedValue([{ id: 'cert-1', crtPem: null }]);
 
       const result = await service.deleteAccount(userId);
@@ -91,7 +141,7 @@ describe('AccountDeletionService', () => {
     });
 
     it('should continue deletion if cert revocation fails', async () => {
-      mockUsersRepo.findOneBy.mockResolvedValue({ id: userId });
+      mockUsersRepo.findOne.mockResolvedValue({ id: userId });
       mockTlsCrtRepo.find.mockResolvedValue([
         { id: 'cert-1', crtPem: 'PEM1' },
         { id: 'cert-2', crtPem: 'PEM2' },
@@ -108,7 +158,7 @@ describe('AccountDeletionService', () => {
     });
 
     it('should handle user with no issued certs', async () => {
-      mockUsersRepo.findOneBy.mockResolvedValue({ id: userId });
+      mockUsersRepo.findOne.mockResolvedValue({ id: userId });
       mockTlsCrtRepo.find.mockResolvedValue([]);
 
       const result = await service.deleteAccount(userId);

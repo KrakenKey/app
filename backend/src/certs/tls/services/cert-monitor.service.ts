@@ -280,8 +280,12 @@ export class CertMonitorService {
       username: user.username,
       email: user.email,
     });
+    // Only this column: `user` was loaded when the run started, and saving
+    // it would undo milestones set since then.
     user.autoRenewalReminderSentAt = new Date();
-    await this.userRepository.save(user);
+    await this.userRepository.update(user.id, {
+      autoRenewalReminderSentAt: user.autoRenewalReminderSentAt,
+    });
   }
 }
 

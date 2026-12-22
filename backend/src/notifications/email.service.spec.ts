@@ -795,4 +795,33 @@ describe('EmailService', () => {
       expect(mockSendMail).not.toHaveBeenCalled();
     });
   });
+
+  describe('sendOpsNotification', () => {
+    it.each([
+      ['sent', () => Promise.resolve({})],
+      ['failed', () => Promise.reject(new Error('SMTP connection failed'))],
+    ])('does not log the address when the email is %s', async (_n, send) => {
+      const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+      mockSendMail.mockImplementation(send);
+
+      await service.sendOpsNotification(
+        'ops@example.com',
+        '[KK funnel] account.signed_up',
+        'user: alice <alice@example.com>',
+      );
+
+      expect(mockSendMail).toHaveBeenCalledWith(
+        expect.objectContaining({ to: 'ops@example.com' }),
+      );
+      const lines = [...log.mock.calls, ...error.mock.calls].map((c) =>
+        String(c[0]),
+      );
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('[KK funnel] account.signed_up');
+      expect(lines[0]).not.toContain('@');
+      log.mockRestore();
+      error.mockRestore();
+    });
+  });
 });

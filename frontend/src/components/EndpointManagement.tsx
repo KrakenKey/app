@@ -299,26 +299,15 @@ export default function EndpointManagement() {
   const fetchAll = useCallback(async () => {
     try {
       setLoading(true);
-      const [data, probes] = await Promise.all([
+      const [data, probes, latest] = await Promise.all([
         endpointService.fetchEndpoints(),
         endpointService.fetchUserProbes().catch(() => [] as ProbeOption[]),
+        endpointService.fetchAllLatestResults().catch(() => null),
       ]);
       setEndpoints(data);
       setAvailableProbes(probes);
-
-      // Fetch latest results for each endpoint
-      const latestMap: Record<string, ProbeScanResult[]> = {};
-      await Promise.all(
-        data.map(async (ep) => {
-          try {
-            const latest = await endpointService.fetchLatestResults(ep.id);
-            latestMap[ep.id] = latest;
-          } catch {
-            latestMap[ep.id] = [];
-          }
-        }),
-      );
-      setLatestResults(latestMap);
+      // When only the results fail, keep the ones already shown.
+      if (latest) setLatestResults(latest);
     } catch (error) {
       console.error('Failed to fetch endpoints:', error);
     } finally {
