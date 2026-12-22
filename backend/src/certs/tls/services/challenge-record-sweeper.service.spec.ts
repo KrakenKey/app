@@ -1,6 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { In, IsNull } from 'typeorm';
-import { CertStatus } from '@krakenkey/shared';
+import { CertStatus, type ParsedCsr } from '@krakenkey/shared';
 import {
   CHALLENGE_STALE_AFTER_MS,
   ChallengeRecordSweeperService,
@@ -60,8 +60,8 @@ class InMemorySeen {
 
 interface CertRow {
   id: number;
-  parsedCsr: null;
-  requestedNames: string[];
+  parsedCsr: ParsedCsr | null;
+  requestedNames: string[] | null;
 }
 
 function sweeper(
@@ -160,6 +160,51 @@ describe('ChallengeRecordSweeperService on Route53', () => {
         },
       }),
     );
+  });
+
+  it('finds the names in flight from the CSR, loading it from the database', async () => {
+    const { strategy, fake } = fakeRoute53Strategy();
+    fake.put(name, [token('old')]);
+    const { svc, repo } = sweeper(strategy);
+    const row: CertRow = {
+      id: 1,
+      parsedCsr: {
+        subject: [{ shortName: 'CN', value: 'example.com' }],
+        extensions: [],
+      } as unknown as ParsedCsr,
+      requestedNames: null,
+    };
+    // Like the database, return only the selected columns
+    repo.find.mockImplementation(
+      ({ select }: { select: Record<string, boolean> }) =>
+        Promise.resolve([
+          Object.fromEntries(Object.entries(row).filter(([k]) => select[k])),
+        ]),
+    );
+
+    await svc.sweep(T0);
+    expect(await svc.sweep(later(2 * CHALLENGE_STALE_AFTER_MS))).toBe(0);
+    expect(fake.values(`${name}.`)).toEqual([`"${token('old')}"`]);
+  });
+
+  it('keeps an old value whose certificate is retried during the sweep', async () => {
+    const { strategy, fake } = fakeRoute53Strategy();
+    fake.put(name, [token('old')]);
+    fake.put(`other-com.${AUTH_ZONE}`, [token('old')]);
+    const { svc, repo } = sweeper(strategy);
+    await svc.sweep(T0);
+
+    // The retry starts after the first look at the certificates. The CA can
+    // return the same pending order, which needs the same value again
+    repo.find
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([
+        { id: 1, parsedCsr: null, requestedNames: ['example.com'] },
+      ]);
+
+    expect(await svc.sweep(later(2 * CHALLENGE_STALE_AFTER_MS))).toBe(1);
+    expect(fake.values(`${name}.`)).toEqual([`"${token('old')}"`]);
+    expect(fake.sets.has(`other-com.${AUTH_ZONE}.`)).toBe(false);
   });
 
   it('forgets values that are no longer in the zone', async () => {

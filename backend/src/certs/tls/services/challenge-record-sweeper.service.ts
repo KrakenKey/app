@@ -48,10 +48,11 @@ const IN_FLIGHT: CertStatus[] = [
  * - not at the record of a certificate that is in flight (pending, issuing
  *   or a started renewal), whose order could still need it.
  *
- * Either of the last two would do on its own. A live order only needs the
+ * Both of the last two are needed. A live order usually needs only the
  * value of the challenge it is working on, published a few minutes
- * earlier; values of challenges it already passed are no longer read. The
- * in-flight check covers an order stuck far longer than that.
+ * earlier, but the CA can hand a retry the same pending order again, which
+ * needs the same, by then old, value. So age alone proves nothing, and the
+ * in-flight check is repeated right before each removal.
  *
  * Removal goes through the provider, so on Route53 it is the same
  * compare-and-swap batch an order uses, and a value an order adds to the
@@ -135,6 +136,8 @@ export class ChallengeRecordSweeperService {
     let failed = 0;
     for (const [recordName, values] of [...stale].slice(0, MAX_NAMES_PER_RUN)) {
       try {
+        // A retry or a queued renewal may have started since the first check
+        if ((await this.recordNamesInFlight()).has(recordName)) continue;
         await this.dns.removeChallengeValues(recordName, [...values]);
         removed += values.size;
       } catch (err) {
