@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { AxiosError, type AxiosResponse } from 'axios';
 import { render } from '../../test/test-utils';
 import { mockUser } from '../../test/mocks/data';
 import Settings from '../Settings';
@@ -237,6 +238,30 @@ describe('Settings', () => {
     await waitFor(() => {
       expect(mockDeleteAccount).toHaveBeenCalled();
     });
+  });
+
+  it('shows why the API refused to delete the account', async () => {
+    const user = userEvent.setup();
+    const message = 'You own the organization "Acme". Dissolve it first.';
+    mockDeleteAccount.mockRejectedValue(
+      new AxiosError('Conflict', 'ERR_BAD_REQUEST', undefined, undefined, {
+        status: 409,
+        data: { statusCode: 409, message },
+      } as AxiosResponse),
+    );
+    render(<Settings />);
+
+    await user.click(await screen.findByText('Delete Account'));
+    await user.type(
+      screen.getByPlaceholderText(mockUser.username),
+      mockUser.username,
+    );
+    await user.click(screen.getByText('Permanently Delete Account'));
+
+    await waitFor(() => {
+      expect(mockToast.error).toHaveBeenCalledWith(message);
+    });
+    expect(screen.getByText('Permanently Delete Account')).toBeEnabled();
   });
 
   it('cancels delete confirmation', async () => {

@@ -6,6 +6,7 @@ import {
   ForbiddenException,
   HttpException,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -143,7 +144,7 @@ const CHECKOUT_IDEMPOTENCY_WINDOW_MS = 60_000;
 function isStripeError(
   err: unknown,
   type: string,
-): err is { type: string; code?: string } {
+): err is { type: string; code?: string; param?: string } {
   return (
     typeof err === 'object' &&
     err !== null &&
@@ -1093,6 +1094,82 @@ export class BillingService {
         `Organization dissolved: org=${organizationId} owner=${org.ownerId} transferredFrom=${nonOwnerIds.length} members`,
       );
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Account deletion
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Stops everything that bills the user personally, before the account and
+   * its subscription row are deleted. Throws when that isn't certain, so the
+   * account is kept: 409 for a marketplace subscription, which only the
+   * customer can cancel, and 503 when Stripe can't be reached.
+   */
+  async endBillingForAccountDeletion(userId: string): Promise<void> {
+    const sub = await this.subscriptionRepository.findOne({
+      where: { userId },
+    });
+    if (!sub) return;
+
+    if (
+      hasLiveMarketplaceSubscription(sub) ||
+      isActivatingMarketplacePurchase(sub)
+    ) {
+      throw new ConflictException(
+        'Your subscription is billed through Microsoft. Cancel it in the Azure portal, then delete your account.',
+      );
+    }
+    if (hasLiveAwsMarketplaceSubscription(sub)) {
+      throw new ConflictException(
+        'Your subscription is billed through AWS Marketplace. Cancel it in the AWS Marketplace console, then delete your account.',
+      );
+    }
+    if (isAwaitingAwsEntitlement(sub)) {
+      throw new ConflictException(
+        'An AWS Marketplace purchase is linked to this account and waiting for AWS to confirm it. Remove the pending purchase on the billing page, then delete your account.',
+      );
+    }
+
+    const customer = sub.stripeCustomerId;
+    if (!customer) return;
+    try {
+      // Checkouts first: one that is still open could start a subscription
+      // after the list below was read.
+      for await (const session of this.stripe.checkout.sessions.list({
+        customer,
+        status: 'open',
+      })) {
+        await this.stripe.checkout.sessions.expire(session.id);
+      }
+      // Ask Stripe for the customer's subscriptions rather than trusting the
+      // row, which can lag behind the webhooks.
+      for await (const stripeSub of this.stripe.subscriptions.list({
+        customer,
+        status: 'all',
+      })) {
+        if (ENDED_STRIPE_STATUSES.has(stripeSub.status)) continue;
+        await this.stripe.subscriptions.cancel(stripeSub.id);
+        this.logger.log(
+          `Canceled Stripe subscription for account deletion: user=${userId} sub=${stripeSub.id}`,
+        );
+      }
+    } catch (err) {
+      // The customer was deleted in Stripe, which also ended its billing.
+      if (
+        isStripeError(err, 'StripeInvalidRequestError') &&
+        err.code === 'resource_missing' &&
+        err.param === 'customer'
+      ) {
+        return;
+      }
+      this.logger.error(
+        `Could not end billing for account deletion: user=${userId} customer=${customer}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      throw new ServiceUnavailableException(
+        'Your subscription could not be canceled right now, so your account was not deleted. Try again in a few minutes.',
+      );
+    }
   }
 
   // ---------------------------------------------------------------------------

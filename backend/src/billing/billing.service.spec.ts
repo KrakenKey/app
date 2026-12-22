@@ -21,9 +21,16 @@ import { UserApiKey } from '../auth/entities/user-api-key.entity';
 // Mock Stripe
 const mockStripe = {
   customers: { create: jest.fn() },
-  checkout: { sessions: { create: jest.fn() } },
+  checkout: {
+    sessions: { create: jest.fn(), list: jest.fn(), expire: jest.fn() },
+  },
   billingPortal: { sessions: { create: jest.fn() } },
-  subscriptions: { retrieve: jest.fn(), update: jest.fn(), cancel: jest.fn() },
+  subscriptions: {
+    retrieve: jest.fn(),
+    update: jest.fn(),
+    cancel: jest.fn(),
+    list: jest.fn(),
+  },
   subscriptionSchedules: { release: jest.fn() },
   prices: { retrieve: jest.fn() },
   invoiceItems: { create: jest.fn() },
@@ -2661,6 +2668,152 @@ describe('BillingService', () => {
         await expect(service.scheduledChange(sub)).resolves.toBeNull();
       }
       expect(mockStripe.subscriptions.retrieve).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('endBillingForAccountDeletion', () => {
+    const list = (...items: object[]) =>
+      (async function* () {
+        yield* await Promise.resolve(items);
+      })();
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+      mockStripe.checkout.sessions.list.mockReturnValue(list());
+      mockStripe.subscriptions.list.mockReturnValue(list());
+    });
+
+    it('expires open checkouts, then cancels every subscription that has not ended', async () => {
+      mockRepository.findOne.mockResolvedValue({ ...mockSubscription });
+      mockStripe.checkout.sessions.list.mockReturnValue(list({ id: 'cs_1' }));
+      mockStripe.subscriptions.list.mockReturnValue(
+        list(
+          { id: 'sub_active', status: 'active' },
+          { id: 'sub_old', status: 'canceled' },
+          { id: 'sub_expired', status: 'incomplete_expired' },
+          { id: 'sub_debit', status: 'incomplete' },
+        ),
+      );
+
+      await service.endBillingForAccountDeletion(userId);
+
+      expect(mockStripe.subscriptions.list).toHaveBeenCalledWith({
+        customer: 'cus_test123',
+        status: 'all',
+      });
+      expect(mockStripe.checkout.sessions.expire.mock.calls).toEqual([
+        ['cs_1'],
+      ]);
+      expect(mockStripe.subscriptions.cancel.mock.calls).toEqual([
+        ['sub_active'],
+        ['sub_debit'],
+      ]);
+      expect(
+        mockStripe.checkout.sessions.expire.mock.invocationCallOrder[0],
+      ).toBeLessThan(mockStripe.subscriptions.list.mock.invocationCallOrder[0]);
+    });
+
+    it('cancels a subscription our own row does not know about', async () => {
+      mockRepository.findOne.mockResolvedValue({
+        ...mockSubscription,
+        stripeSubscriptionId: null,
+        plan: 'free',
+      });
+      mockStripe.subscriptions.list.mockReturnValue(
+        list({ id: 'sub_new', status: 'active' }),
+      );
+
+      await service.endBillingForAccountDeletion(userId);
+
+      expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_new');
+    });
+
+    it('does not call Stripe for a user who never had billing', async () => {
+      mockRepository.findOne.mockResolvedValue(null);
+      await service.endBillingForAccountDeletion(userId);
+      mockRepository.findOne.mockResolvedValue({
+        ...mockSubscription,
+        stripeCustomerId: null,
+      });
+      await service.endBillingForAccountDeletion(userId);
+
+      expect(mockStripe.subscriptions.list).not.toHaveBeenCalled();
+    });
+
+    it('fails when Stripe cannot cancel, so the account is kept', async () => {
+      mockRepository.findOne.mockResolvedValue({ ...mockSubscription });
+      mockStripe.subscriptions.list.mockReturnValue(
+        list({ id: 'sub_active', status: 'active' }),
+      );
+      mockStripe.subscriptions.cancel.mockRejectedValueOnce(
+        new Error('network'),
+      );
+
+      await expect(
+        service.endBillingForAccountDeletion(userId),
+      ).rejects.toMatchObject({ status: 503 });
+    });
+
+    it('goes on when the customer no longer exists in Stripe', async () => {
+      mockRepository.findOne.mockResolvedValue({ ...mockSubscription });
+      mockStripe.checkout.sessions.list.mockImplementation(() => {
+        throw {
+          type: 'StripeInvalidRequestError',
+          code: 'resource_missing',
+          param: 'customer',
+        };
+      });
+
+      await expect(
+        service.endBillingForAccountDeletion(userId),
+      ).resolves.toBeUndefined();
+    });
+
+    it.each([
+      [
+        'live Microsoft',
+        {
+          source: 'marketplace',
+          marketplaceSubscriptionId: 'ms-1',
+          status: 'past_due',
+        },
+        /Azure portal/,
+      ],
+      [
+        'activating Microsoft',
+        {
+          source: 'marketplace',
+          marketplaceStatus: 'PendingFulfillmentStart',
+          status: 'canceled',
+          updatedAt: new Date(),
+        },
+        /Azure portal/,
+      ],
+      [
+        'live AWS',
+        {
+          source: 'aws_marketplace',
+          marketplaceSubscriptionId: 'arn:1',
+          marketplaceStatus: 'active',
+          status: 'active',
+        },
+        /AWS Marketplace console/,
+      ],
+      [
+        'pending AWS',
+        { source: 'aws_marketplace', marketplaceStatus: 'pending' },
+        /pending purchase/,
+      ],
+    ])('refuses while a %s purchase bills it', async (_name, row, message) => {
+      mockRepository.findOne.mockResolvedValue({ ...mockSubscription, ...row });
+
+      const error: unknown = await service
+        .endBillingForAccountDeletion(userId)
+        .catch((e: unknown) => e);
+
+      expect(error).toMatchObject({ status: 409 });
+      expect((error as Error).message).toMatch(message);
+      expect(mockStripe.subscriptions.list).not.toHaveBeenCalled();
     });
   });
 });

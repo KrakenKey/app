@@ -1,7 +1,9 @@
 import { FunnelService } from '../../funnel/funnel.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { NotFoundException } from '@nestjs/common';
+import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { Organization } from '../../organizations/entities/organization.entity';
+import { BillingService } from '../../billing/billing.service';
 import { AccountDeletionService } from './account-deletion.service';
 import { User } from '../entities/user.entity';
 import { TlsCrt } from '../../certs/tls/entities/tls-crt.entity';
@@ -19,6 +21,8 @@ describe('AccountDeletionService', () => {
   let mockApiKeysRepo: Record<string, jest.Mock>;
   let mockFeedbackRepo: Record<string, jest.Mock>;
   let mockAcmeIssuer: Record<string, jest.Mock>;
+  let mockOrgsRepo: Record<string, jest.Mock>;
+  let mockBilling: Record<string, jest.Mock>;
 
   const userId = 'user-to-delete';
 
@@ -29,6 +33,10 @@ describe('AccountDeletionService', () => {
     mockApiKeysRepo = { delete: jest.fn() };
     mockFeedbackRepo = { update: jest.fn() };
     mockAcmeIssuer = { revoke: jest.fn() };
+    mockOrgsRepo = { findOne: jest.fn().mockResolvedValue(null) };
+    mockBilling = {
+      endBillingForAccountDeletion: jest.fn().mockResolvedValue(undefined),
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -47,6 +55,8 @@ describe('AccountDeletionService', () => {
         { provide: getRepositoryToken(UserApiKey), useValue: mockApiKeysRepo },
         { provide: getRepositoryToken(Feedback), useValue: mockFeedbackRepo },
         { provide: AcmeIssuerStrategy, useValue: mockAcmeIssuer },
+        { provide: getRepositoryToken(Organization), useValue: mockOrgsRepo },
+        { provide: BillingService, useValue: mockBilling },
       ],
     }).compile();
 
@@ -78,8 +88,8 @@ describe('AccountDeletionService', () => {
       const result = await service.deleteAccount(userId);
 
       expect(mockAcmeIssuer.revoke).toHaveBeenCalledTimes(2);
-      expect(mockAcmeIssuer.revoke).toHaveBeenCalledWith('PEM1', 1);
-      expect(mockAcmeIssuer.revoke).toHaveBeenCalledWith('PEM2', 1);
+      expect(mockAcmeIssuer.revoke).toHaveBeenCalledWith('PEM1', 5);
+      expect(mockAcmeIssuer.revoke).toHaveBeenCalledWith('PEM2', 5);
       expect(mockTlsCrtRepo.delete).toHaveBeenCalledWith({ userId });
       expect(mockDomainsRepo.delete).toHaveBeenCalledWith({ userId });
       expect(mockFeedbackRepo.update).toHaveBeenCalledWith(
@@ -107,6 +117,51 @@ describe('AccountDeletionService', () => {
       expect(record.mock.invocationCallOrder[0]).toBeGreaterThan(
         mockUsersRepo.delete.mock.invocationCallOrder[0],
       );
+    });
+
+    const expectNothingDeleted = () => {
+      expect(mockAcmeIssuer.revoke).not.toHaveBeenCalled();
+      expect(mockTlsCrtRepo.delete).not.toHaveBeenCalled();
+      expect(mockDomainsRepo.delete).not.toHaveBeenCalled();
+      expect(mockFeedbackRepo.update).not.toHaveBeenCalled();
+      expect(mockApiKeysRepo.delete).not.toHaveBeenCalled();
+      expect(mockUsersRepo.delete).not.toHaveBeenCalled();
+    };
+
+    it.each([
+      ['active', /Transfer its ownership or dissolve it/],
+      ['dissolving', /still being dissolved/],
+    ])(
+      'refuses while the user owns an %s organization',
+      async (status, msg) => {
+        mockUsersRepo.findOne.mockResolvedValue({ id: userId });
+        mockOrgsRepo.findOne.mockResolvedValue({
+          id: 'o',
+          name: 'Acme',
+          status,
+        });
+
+        const error: unknown = await service
+          .deleteAccount(userId)
+          .catch((e: unknown) => e);
+
+        expect(error).toMatchObject({ status: 409 });
+        expect((error as Error).message).toMatch(msg);
+        expect(mockBilling.endBillingForAccountDeletion).not.toHaveBeenCalled();
+        expectNothingDeleted();
+      },
+    );
+
+    it('deletes nothing when the billing could not be ended', async () => {
+      mockUsersRepo.findOne.mockResolvedValue({ id: userId });
+      mockBilling.endBillingForAccountDeletion.mockRejectedValue(
+        new ServiceUnavailableException(),
+      );
+
+      await expect(service.deleteAccount(userId)).rejects.toThrow(
+        ServiceUnavailableException,
+      );
+      expectNothingDeleted();
     });
 
     it('does not wait for the funnel event or its email', async () => {
