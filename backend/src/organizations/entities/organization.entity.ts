@@ -30,7 +30,8 @@ export class Organization {
   @CreateDateColumn()
   createdAt: Date;
 
-  @ManyToOne(() => User)
+  /** No cascade: an owner's account can't be deleted under the organization. */
+  @ManyToOne(() => User, { onDelete: 'NO ACTION' })
   @JoinColumn({ name: 'ownerId' })
   owner: User;
 

@@ -9,11 +9,21 @@ import { TlsCrt } from '../certs/tls/entities/tls-crt.entity';
 import { UserApiKey } from '../auth/entities/user-api-key.entity';
 import { Feedback } from '../feedback/entities/feedback.entity';
 import { TlsModule } from '../certs/tls/tls.module';
+import { BillingModule } from '../billing/billing.module';
+import { Organization } from '../organizations/entities/organization.entity';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, Domain, TlsCrt, UserApiKey, Feedback]),
+    TypeOrmModule.forFeature([
+      User,
+      Domain,
+      TlsCrt,
+      UserApiKey,
+      Feedback,
+      Organization,
+    ]),
     TlsModule,
+    BillingModule,
   ],
   controllers: [UsersController],
   providers: [UsersService, AccountDeletionService],

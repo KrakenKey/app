@@ -40,6 +40,42 @@ jobs:
         working-directory: backend
         run: yarn test
 
+  backend-postgres:
+    name: Backend tests on Postgres
+    runs-on: ubuntu-latest
+    # A fresh database: the tests run every migration from the start.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: kk_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d kk_test"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.24.0'
+          cache: yarn
+          cache-dependency-path: backend/yarn.lock
+      - name: Install and build shared
+        working-directory: shared
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/retry.sh" yarn install --frozen-lockfile --non-interactive && yarn build
+      - name: Install backend dependencies
+        working-directory: backend
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/retry.sh" yarn install --frozen-lockfile --non-interactive
+      - name: Run the Postgres tests
+        working-directory: backend
+        env:
+          KK_TEST_DATABASE_URL: postgres://postgres@localhost:5432/kk_test
+        # One file at a time: they share the database.
+        run: yarn test --runInBand postgres
+
   backend-e2e:
     name: Backend e2e tests
     runs-on: ubuntu-latest
