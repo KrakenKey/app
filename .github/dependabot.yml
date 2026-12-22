@@ -52,6 +52,11 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: ts-loader
         update-types: ["version-update:semver-major"]
+      # 7.1 reports effects that load data and set state, in most dashboard
+      # pages. Rework those first, then remove this and take the update.
+      - dependency-name: eslint-plugin-react-hooks
+        update-types:
+          ["version-update:semver-major", "version-update:semver-minor"]
       # NestJS and what plugs into it move together in one planned change:
       # @nest-lab/throttler-storage-redis stops at NestJS 11, @nestjs/bullmq
       # and @nestjs/typeorm limit the bullmq and typeorm majors, and bullmq
@@ -130,6 +135,9 @@ updates:
     ignore:
       # Same major as production; the data volume doesn't survive a new one.
       - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+      # Its tag ends in the Node.js major, which moves with the images above.
+      - dependency-name: devcontainers/typescript-node
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions

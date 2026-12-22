@@ -4,10 +4,7 @@ import type { AlertEvent } from '@krakenkey/shared';
 export type AlertDeliveryEvent = AlertEvent | 'test';
 
 export type AlertResourceType =
-  | 'certificate'
-  | 'domain'
-  | 'endpoint'
-  | 'connector';
+  'certificate' | 'domain' | 'endpoint' | 'connector';
 
 export type AlertDetailValue = string | number | boolean | null;
 

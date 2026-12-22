@@ -5,12 +5,7 @@
 export type SubscriptionPlan = 'free' | 'pro' | 'business' | 'enterprise';
 
 export type SubscriptionStatus =
-  | 'active'
-  | 'past_due'
-  | 'unpaid'
-  | 'canceled'
-  | 'incomplete'
-  | 'trialing';
+  'active' | 'past_due' | 'unpaid' | 'canceled' | 'incomplete' | 'trialing';
 
 /** How often a paid plan is billed. A year costs ten months. */
 export type BillingInterval = 'month' | 'year';
@@ -26,10 +21,7 @@ export type BillingSource = 'stripe' | 'marketplace' | 'aws_marketplace';
 
 /** A Microsoft Marketplace SaaS subscription's status as Microsoft reports it. */
 export type MarketplaceSaasStatus =
-  | 'PendingFulfillmentStart'
-  | 'Subscribed'
-  | 'Suspended'
-  | 'Unsubscribed';
+  'PendingFulfillmentStart' | 'Subscribed' | 'Suspended' | 'Unsubscribed';
 
 /**
  * An AWS Marketplace license as KrakenKey tracks it:
@@ -72,9 +64,7 @@ export interface Subscription {
    * license status for `aws_marketplace`, null for Stripe.
    */
   marketplaceStatus?:
-    | MarketplaceSaasStatus
-    | AwsMarketplaceLicenseStatus
-    | null;
+    MarketplaceSaasStatus | AwsMarketplaceLicenseStatus | null;
   /**
    * How often a Stripe subscription is billed; null on the free plan, for
    * Marketplace subscriptions and for rows from before annual billing.

@@ -89,10 +89,7 @@ export const REGISTRATION_EXPIRED_MESSAGE =
 
 /** Why the fulfillment URL sent the buyer to the landing page without a purchase. */
 export type RegisterError =
-  | 'missing_token'
-  | 'invalid_token'
-  | 'unknown_product'
-  | 'unavailable';
+  'missing_token' | 'invalid_token' | 'unknown_product' | 'unavailable';
 
 /** KrakenKey's status for an AWS license, stored in marketplaceStatus. */
 type LicenseStatus = 'pending' | 'active' | 'ended';

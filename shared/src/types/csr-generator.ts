@@ -6,11 +6,7 @@
  * Supported cryptographic key types for CSR generation
  */
 export type KeyType =
-  | 'RSA-2048'
-  | 'RSA-3072'
-  | 'RSA-4096'
-  | 'ECDSA-P256'
-  | 'ECDSA-P384';
+  'RSA-2048' | 'RSA-3072' | 'RSA-4096' | 'ECDSA-P256' | 'ECDSA-P384';
 
 /**
  * X.509 subject fields for CSR

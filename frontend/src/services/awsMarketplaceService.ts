@@ -22,10 +22,7 @@ export const AWS_MARKETPLACE_CONSOLE_URL =
 
 /** Why the fulfillment URL sent the buyer here without a purchase. */
 export type AwsMarketplaceRegisterError =
-  | 'missing_token'
-  | 'invalid_token'
-  | 'unknown_product'
-  | 'unavailable';
+  'missing_token' | 'invalid_token' | 'unknown_product' | 'unavailable';
 
 const REGISTER_ERRORS: readonly string[] = [
   'missing_token',

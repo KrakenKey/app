@@ -22,18 +22,11 @@ const DAY = 86_400_000;
 
 export type HealthSeverity = 'critical' | 'warning' | 'notice';
 export type HealthArea =
-  | 'certificates'
-  | 'endpoints'
-  | 'connectors'
-  | 'domains';
+  'certificates' | 'endpoints' | 'connectors' | 'domains';
 
 /** What a row is about, shown as a small tag next to its name. */
 export type AttentionKind =
-  | 'Certificate'
-  | 'Endpoint'
-  | 'Probe'
-  | 'Connector'
-  | 'Domain';
+  'Certificate' | 'Endpoint' | 'Probe' | 'Connector' | 'Domain';
 
 /** Something the Overview can do in place, without leaving the page. */
 export type AttentionAction =
@@ -199,12 +192,7 @@ export function renewalFailed(cert: TlsCert): boolean {
  * - renewing: renewal is running now
  */
 export type RenewalState =
-  | 'scheduled'
-  | 'connector'
-  | 'manual'
-  | 'overdue'
-  | 'replace'
-  | 'renewing';
+  'scheduled' | 'connector' | 'manual' | 'overdue' | 'replace' | 'renewing';
 
 export interface CertRenewal {
   state: RenewalState;
@@ -820,12 +808,7 @@ export function countByArea(
 
 /** The requests behind the account health data. */
 export type HealthSource =
-  | 'certs'
-  | 'endpoints'
-  | 'latestResults'
-  | 'probes'
-  | 'connectors'
-  | 'domains';
+  'certs' | 'endpoints' | 'latestResults' | 'probes' | 'connectors' | 'domains';
 
 export const HEALTH_SOURCES: readonly HealthSource[] = [
   'certs',
@@ -927,10 +910,7 @@ export function greetingName(
 /* ── Overview layout ───────────────────────────────────────────────────── */
 
 export type OverviewPanel =
-  | 'attention'
-  | 'schedule'
-  | 'connectors'
-  | 'endpoints';
+  'attention' | 'schedule' | 'connectors' | 'endpoints';
 
 /**
  * Rough rendered heights in pixels, from row counts. Only used to balance

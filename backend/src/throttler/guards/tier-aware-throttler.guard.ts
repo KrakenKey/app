@@ -28,7 +28,7 @@ import { RATE_LIMIT_CATEGORY_KEY } from '../decorators/rate-limit-category.decor
 
 @Injectable()
 export class TierAwareThrottlerGuard extends ThrottlerGuard {
-  private readonly logger = new Logger(TierAwareThrottlerGuard.name);
+  protected logger = new Logger(TierAwareThrottlerGuard.name);
 
   /** Per-request user ID, so getTracker and handleRequest share one lookup. */
   private readonly userIds = new WeakMap<object, Promise<string | null>>();
@@ -48,7 +48,8 @@ export class TierAwareThrottlerGuard extends ThrottlerGuard {
 
   /**
    * Determines the tracking key.
-   * Authenticated requests are tracked by user ID; public requests by IP.
+   * Authenticated requests are tracked by user ID; public requests by IP
+   * (IPv6 by /64 network, since one client can use any address in its own).
    */
   protected async getTracker(
     req: Record<string, any>,
@@ -66,7 +67,7 @@ export class TierAwareThrottlerGuard extends ThrottlerGuard {
       this.resolveCategory(context) === RateLimitCategory.CONNECTOR_REPORT
     ) {
       const connectorId = await this.tryExtractConnectorId(req);
-      return connectorId ? `connector:${connectorId}` : req.ip;
+      return connectorId ? `connector:${connectorId}` : super.getTracker(req);
     }
     const userId =
       context && isPublicCategory(this.resolveCategory(context))
@@ -80,7 +81,7 @@ export class TierAwareThrottlerGuard extends ThrottlerGuard {
     // through the trusted proxy chain (see src/config/trusted-proxies.ts);
     // req.ips[0] would trust the leftmost X-Forwarded-For entry, which a
     // client can forge, so it must not be used for rate-limit keying.
-    return req.ip;
+    return super.getTracker(req);
   }
 
   /**
