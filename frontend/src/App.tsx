@@ -10,6 +10,7 @@ import Callback from './pages/Callback';
 import Device from './pages/Device';
 import Marketplace from './pages/Marketplace';
 import AwsMarketplace from './pages/AwsMarketplace';
+import Invitation from './pages/Invitation';
 import Overview from './pages/Overview';
 import Settings from './pages/Settings';
 import DomainManagement from './components/DomainManagement';
@@ -51,6 +52,7 @@ function AppRoutes() {
       <Route path="/device" element={<Device />} />
       <Route path="/marketplace" element={<Marketplace />} />
       <Route path="/aws-marketplace" element={<AwsMarketplace />} />
+      <Route path="/invitation" element={<Invitation />} />
       <Route path="/r/:token" element={<SharedReport />} />
       <Route
         path="/dashboard"

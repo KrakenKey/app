@@ -2,7 +2,8 @@ export type OrgRole = 'owner' | 'admin' | 'member' | 'viewer';
 
 /**
  * A pending invitation to join an organization. Joining takes the invited
- * user's acceptance: an invitation alone gives the organization nothing.
+ * user's acceptance, from the link in the invitation email: an invitation
+ * alone gives the organization nothing.
  */
 export interface OrgInvitation {
   id: string;
@@ -15,6 +16,16 @@ export interface OrgInvitation {
   /** Who sent it; null once that user has been deleted. */
   invitedBy: { username: string; email: string } | null;
   createdAt: string;
+  expiresAt: string;
+}
+
+/**
+ * GET /organizations/invitations: one of the signed-in user's own pending
+ * invitations. Who sent it, and for which organization, is shown from the
+ * link in the invitation email.
+ */
+export interface PendingInvitation {
+  id: string;
   expiresAt: string;
 }
 

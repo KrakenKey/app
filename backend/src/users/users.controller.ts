@@ -81,9 +81,9 @@ export class UsersController {
     if (req.user.userId !== id && !isAdmin(req.user)) {
       throw new ForbiddenException('You can only update your own record');
     }
-    // The email address comes from the sign-in provider, which verified it.
-    // Invitations and notifications go to it, so users must not set one
-    // they have not proven they own.
+    // The email address is copied from the sign-in provider at the first
+    // sign-in. Invitations and notifications go to it, so only an admin can
+    // change it here.
     if (updateUserDto.email !== undefined && !isAdmin(req.user)) {
       throw new ForbiddenException(
         'Your email address comes from your sign-in provider and cannot be changed here',

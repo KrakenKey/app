@@ -707,7 +707,15 @@ export function orgInvitationTemplate(
         para(
           "If you join, the organization's members can see your domains, certificates and endpoints and request certificates for your verified domains. If the organization is deleted, your domains and certificates move to its owner. Only accept if you know and trust this organization.",
         ),
-        button('Review invitation', `${brand.appUrl}/dashboard/organizations`),
+        para(
+          'Open this link to see the invitation and accept it. It works once, only for your account. Do not forward this email.',
+        ),
+        // After the "#", so browsers don't send the token to the server or
+        // to other sites
+        button(
+          'Review invitation',
+          `${brand.appUrl}/invitation#token=${ctx.token}`,
+        ),
       ],
       reason: ACCOUNT_REASON,
     },

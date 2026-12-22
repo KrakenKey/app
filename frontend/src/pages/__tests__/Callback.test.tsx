@@ -91,6 +91,17 @@ describe('Callback', () => {
     expect(sessionStorage.getItem('kk_pending_marketplace_token')).toBeNull();
   });
 
+  it('returns to an emailed organization invitation, token in the fragment', async () => {
+    sessionStorage.setItem('kk_pending_invitation_token', 'AbC_-123');
+    mockHandleCallback.mockResolvedValue(undefined);
+    render(<Callback />);
+
+    await waitFor(() => {
+      expect(mockNavigate).toHaveBeenCalledWith('/invitation#token=AbC_-123');
+    });
+    expect(sessionStorage.getItem('kk_pending_invitation_token')).toBeNull();
+  });
+
   it('returns to the AWS Marketplace landing page with the registration', async () => {
     sessionStorage.setItem(
       'kk_pending_aws_marketplace_registration',

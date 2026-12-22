@@ -95,6 +95,8 @@ export interface OrgInvitationContext {
   inviterName: string;
   role: string;
   expiresAt: Date;
+  /** Secret: goes into the emailed link only, never into a log line. */
+  token: string;
 }
 
 export interface ApiKeyExpiredUseContext {
@@ -155,6 +157,9 @@ export interface PaymentFailedContext {
   organizationName?: string;
 }
 
+/** How long an inviter waits for the mail server to take the invitation. */
+const INVITATION_SEND_TIMEOUT_MS = 20_000;
+
 @Injectable()
 export class EmailService {
   private readonly logger = new Logger(EmailService.name);
@@ -182,6 +187,11 @@ export class EmailService {
         'KK_SMTP_HOST not configured — email notifications disabled',
       );
     }
+  }
+
+  /** Whether SMTP is set up; when it isn't, no email is sent. */
+  get isConfigured(): boolean {
+    return this.transporter !== null;
   }
 
   private get from(): string {
@@ -428,13 +438,48 @@ export class EmailService {
    * An invitation to join an organization. Not gated by notification
    * preferences: nothing happens unless the user accepts, so they need to
    * hear about it, and an unexpected one is worth knowing about.
+   *
+   * Returns whether the mail server took it, because the invitation can't be
+   * accepted without the link in it. Never throws. A failure is logged with
+   * its codes only: a server's rejection text can quote the link.
    */
-  async sendOrgInvitation(ctx: OrgInvitationContext): Promise<void> {
-    await this.send(
-      ctx.email,
-      `You're invited to join ${ctx.organizationName} on KrakenKey`,
-      orgInvitationTemplate(ctx, this.brand),
-    );
+  async sendOrgInvitation(ctx: OrgInvitationContext): Promise<boolean> {
+    if (!this.transporter) return false;
+    const content = orgInvitationTemplate(ctx, this.brand);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        this.transporter.sendMail({
+          from: this.from,
+          to: ctx.email,
+          replyTo: this.replyTo,
+          subject: `You're invited to join ${ctx.organizationName} on KrakenKey`,
+          html: content.html,
+          text: content.text,
+        }),
+        new Promise((_resolve, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(
+                Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }),
+              ),
+            INVITATION_SEND_TIMEOUT_MS,
+          );
+        }),
+      ]);
+      return true;
+    } catch (err) {
+      const { code, responseCode } = err as {
+        code?: string;
+        responseCode?: number;
+      };
+      this.logger.error(
+        `Failed to send an organization invitation email: code=${code ?? 'unknown'} smtp=${responseCode ?? 'none'}`,
+      );
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**

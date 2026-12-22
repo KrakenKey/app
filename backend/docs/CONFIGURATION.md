@@ -153,7 +153,7 @@ Sells plans through a SaaS contract listing in AWS Marketplace. See [Integration
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `KK_SMTP_HOST` | No | — | SMTP server. Email notifications are disabled when unset |
+| `KK_SMTP_HOST` | No | — | SMTP server. Email notifications are disabled when unset, and organization members can't be invited |
 | `KK_SMTP_PORT` | No | `587` | SMTP port. Port `465` uses implicit TLS |
 | `KK_SMTP_USER` | No | — | SMTP username |
 | `KK_SMTP_PASSWORD` | No | — | SMTP password |

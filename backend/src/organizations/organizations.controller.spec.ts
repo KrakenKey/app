@@ -96,11 +96,11 @@ describe('OrganizationsController', () => {
     });
 
     it('accepts and declines as the caller', async () => {
-      await controller.acceptInvitation('inv-1', mockReq);
+      await controller.acceptInvitation({ token: 'tok' }, mockReq);
       await controller.declineInvitation('inv-2', mockReq);
       expect(mockOrgsService.acceptInvitation).toHaveBeenCalledWith(
         userId,
-        'inv-1',
+        'tok',
       );
       expect(mockOrgsService.declineInvitation).toHaveBeenCalledWith(
         userId,

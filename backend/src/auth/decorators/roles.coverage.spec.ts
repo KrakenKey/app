@@ -47,8 +47,10 @@ const OPEN_TO_VIEWERS: Record<string, string> = {
   'POST /connectors/report': 'connector-issued keys only',
   'POST /feedback': 'anyone may send feedback',
   'POST /organizations': 'creating a new organization',
-  'POST /organizations/invitations/:invitationId/accept':
+  'POST /organizations/invitations/accept':
     'only the invited user, who is in no organization yet',
+  'POST /organizations/invitations/view':
+    "only the invited user's own invitation; changes nothing",
   'POST /organizations/invitations/:invitationId/decline':
     "only the invited user's own invitation",
   'POST /probes/register': 'probe keys; endpoints are assigned by members',

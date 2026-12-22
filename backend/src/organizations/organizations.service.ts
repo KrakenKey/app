@@ -5,9 +5,12 @@ import {
   ConflictException,
   BadRequestException,
   HttpException,
+  Logger,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, MoreThan, Repository } from 'typeorm';
+import { createHash, randomBytes } from 'crypto';
+import { IsNull, MoreThan, Raw, Repository } from 'typeorm';
 import type { EntityManager } from 'typeorm';
 import { Organization } from './entities/organization.entity';
 import { OrganizationInvitation } from './entities/organization-invitation.entity';
@@ -25,13 +28,28 @@ import type {
   InviteMemberResponse,
   OrgInvitation,
   OrgRole,
+  PendingInvitation,
 } from '@krakenkey/shared';
 
 /** How long an invitation can be accepted. */
 export const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+const INVITATION_NOT_FOUND =
+  "This invitation link doesn't work for the account you're signed in to. It may have expired, been withdrawn, been replaced by a newer email, or be meant for another account.";
+
+/** 256 random bits, so a plain hash is enough to store and look it up by. */
+function newInvitationToken(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+function hashInvitationToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
 @Injectable()
 export class OrganizationsService {
+  private readonly logger = new Logger(OrganizationsService.name);
+
   constructor(
     @InjectRepository(Organization)
     private readonly orgRepo: Repository<Organization>,
@@ -121,11 +139,13 @@ export class OrganizationsService {
    * Invites a user to the organization. Only owners and admins may invite,
    * and the user must already have an account.
    *
-   * This only creates a pending invitation (and emails the user): they join
-   * when they accept it (acceptInvitation). Joining gives the organization
-   * access to the member's verified domains, so it must never happen
-   * without the member's consent. Inviting an existing member only changes
-   * their role.
+   * This only creates a pending invitation and emails the user a link: they
+   * join when they accept it there (acceptInvitation). Joining gives the
+   * organization access to the member's verified domains, so it must never
+   * happen without the member's consent. Inviting again sends a new link and
+   * the old one stops working. When the email can't be sent the invitation
+   * is removed and the caller gets a 503, since nobody could accept it.
+   * Inviting an existing member only changes their role.
    */
   async inviteMember(
     orgId: string,
@@ -135,21 +155,7 @@ export class OrganizationsService {
   ): Promise<InviteMemberResponse> {
     await this.assertOrgAdmin(orgId, actorId);
 
-    const target = await this.userRepo.findOne({
-      where: { email: targetEmail },
-      select: {
-        id: true,
-        email: true,
-        username: true,
-        organizationId: true,
-        role: true,
-      },
-    });
-    if (!target) {
-      throw new NotFoundException(
-        `No user found with email ${targetEmail}. They must log in at least once before being invited.`,
-      );
-    }
+    const target = await this.findInvitee(targetEmail);
 
     // Re-inviting a member only changes their role
     if (target.organizationId === orgId) {
@@ -172,8 +178,16 @@ export class OrganizationsService {
         `This user has an active ${plan} subscription. They must cancel it before joining your organization.`,
     );
 
+    if (!this.emailService.isConfigured) {
+      throw new ServiceUnavailableException(
+        "Email isn't set up on this server, so invitations can't be sent. Nobody was invited.",
+      );
+    }
+
     // Refused up front when the organization has no free seat; checked
     // again, under the same lock, when the invitation is accepted.
+    const token = newInvitationToken();
+    const tokenHash = hashInvitationToken(token);
     const expiresAt = new Date(Date.now() + INVITATION_TTL_MS);
     const invitationId = await this.planLimits.addMemberWithinLimit(
       orgId,
@@ -184,23 +198,70 @@ export class OrganizationsService {
           userId: target.id,
           role,
           invitedById: actorId,
+          tokenHash,
           expiresAt,
+          legacyExpiresAt: new Date(0),
         }),
     );
 
     const invitation = await this.loadInvitation(invitationId);
-    this.emailService
-      .sendOrgInvitation({
-        username: target.username,
-        email: target.email,
-        organizationName: invitation.organizationName,
-        inviterName: invitation.invitedBy?.username ?? 'An administrator',
-        role,
-        expiresAt,
-      })
-      .catch(() => undefined); // logged by EmailService; never fails the invite
+    const sent = await this.emailService.sendOrgInvitation({
+      username: target.username,
+      email: target.email,
+      organizationName: invitation.organizationName,
+      inviterName: invitation.invitedBy?.username ?? 'An administrator',
+      role,
+      expiresAt,
+      token,
+    });
+    if (!sent) {
+      // By hash too: a newer invitation sent meanwhile stays
+      await this.invitationRepo
+        .delete({ id: invitationId, tokenHash })
+        .catch((err: unknown) =>
+          this.logger.error(
+            `Could not remove invitation ${invitationId} after its email failed: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+        );
+      throw new ServiceUnavailableException(
+        "The invitation email couldn't be sent, so nobody was invited. Try again in a few minutes.",
+      );
+    }
 
     return { status: 'invited', invitation };
+  }
+
+  /**
+   * The account an invitation goes to, matched on its email address without
+   * regard to letter case. Refuses to pick when several accounts match.
+   */
+  private async findInvitee(email: string): Promise<User> {
+    const matches = await this.userRepo.find({
+      where: {
+        email: Raw((column) => `LOWER(${column}) = LOWER(:inviteeEmail)`, {
+          inviteeEmail: email,
+        }),
+      },
+      select: {
+        id: true,
+        email: true,
+        username: true,
+        organizationId: true,
+        role: true,
+      },
+      take: 2,
+    });
+    if (matches.length === 0) {
+      throw new NotFoundException(
+        `No user found with email ${email}. They must log in at least once before being invited.`,
+      );
+    }
+    if (matches.length > 1) {
+      throw new ConflictException(
+        `More than one account uses ${email}, so it can't be invited. Contact support to sort this out.`,
+      );
+    }
+    return matches[0];
   }
 
   /** Pending invitations of an organization, for its owners and admins. */
@@ -233,42 +294,64 @@ export class OrganizationsService {
     }
   }
 
-  /** The signed-in user's own pending invitations. */
-  async listInvitationsForUser(userId: string): Promise<OrgInvitation[]> {
+  /**
+   * The signed-in user's own pending invitations: that they exist, when
+   * they expire, and an id to decline them with. Everything else is shown
+   * from the emailed link (viewInvitation).
+   */
+  async listInvitationsForUser(userId: string): Promise<PendingInvitation[]> {
     const rows = await this.invitationRepo.find({
       where: { userId, expiresAt: MoreThan(new Date()) },
-      relations: ['organization', 'user', 'invitedBy'],
+      select: { id: true, expiresAt: true },
       order: { createdAt: 'DESC' },
     });
-    return rows.map(toInvitationDto);
+    return rows.map((row) => ({
+      id: row.id,
+      expiresAt: row.expiresAt!.toISOString(),
+    }));
+  }
+
+  /** The invitation an emailed link is for, shown to the invited user. */
+  async viewInvitation(userId: string, token: string): Promise<OrgInvitation> {
+    const invitation = await this.findByToken(userId, token);
+    return this.loadInvitation(invitation.id);
   }
 
   /**
-   * Joins the organization an invitation is for. Only the invited user can
-   * accept, and only while the invitation is unexpired, they are in no
+   * The unexpired invitation with this emailed token, if it is for this
+   * user. Looked up by the token's hash.
+   */
+  private async findByToken(
+    userId: string,
+    token: string,
+  ): Promise<OrganizationInvitation> {
+    const invitation = await this.invitationRepo.findOne({
+      where: {
+        tokenHash: hashInvitationToken(token),
+        userId,
+        expiresAt: MoreThan(new Date()),
+      },
+    });
+    if (!invitation) throw new NotFoundException(INVITATION_NOT_FOUND);
+    return invitation;
+  }
+
+  /**
+   * Joins the organization an invitation is for, with the token from its
+   * email. The token works once, and only for the invited user. Accepting
+   * is possible only while the invitation is unexpired, they are in no
    * organization, have no active paid plan of their own, and the
    * organization has a free seat (checked under the organization's lock).
    * Their other pending invitations are dropped.
    */
-  async acceptInvitation(userId: string, invitationId: string): Promise<void> {
-    const invitation = await this.invitationRepo.findOne({
-      where: { id: invitationId, userId },
-    });
-    if (!invitation || invitation.expiresAt.getTime() <= Date.now()) {
-      throw new NotFoundException(
-        'Invitation not found. It may have expired or been withdrawn.',
-      );
-    }
+  async acceptInvitation(userId: string, token: string): Promise<void> {
+    const invitation = await this.findByToken(userId, token);
 
     const org = await this.orgRepo.findOne({
       where: { id: invitation.organizationId },
       select: { id: true, ownerId: true, status: true },
     });
-    if (!org) {
-      throw new NotFoundException(
-        'Invitation not found. It may have expired or been withdrawn.',
-      );
-    }
+    if (!org) throw new NotFoundException(INVITATION_NOT_FOUND);
     if (org.status === 'dissolving') {
       throw new ConflictException(
         'This organization is being dissolved and cannot accept new members',
@@ -321,19 +404,18 @@ export class OrganizationsService {
             'You are already a member of an organization. Leave it before accepting another invitation.',
           );
         }
-        // Only while the invitation still exists (not withdrawn meanwhile);
-        // throwing rolls the join back
+        // Only while the invitation still exists with this token (not
+        // withdrawn or sent again meanwhile); throwing rolls the join back
         const stillThere = await manager
           .getRepository(OrganizationInvitation)
           .delete({
             id: invitation.id,
             userId,
+            tokenHash: hashInvitationToken(token),
             expiresAt: MoreThan(new Date()),
           });
         if (!stillThere.affected) {
-          throw new NotFoundException(
-            'Invitation not found. It may have expired or been withdrawn.',
-          );
+          throw new NotFoundException(INVITATION_NOT_FOUND);
         }
         await manager.getRepository(OrganizationInvitation).delete({ userId });
       },
@@ -355,13 +437,19 @@ export class OrganizationsService {
 
   /**
    * Creates the invitation, or refreshes the pending one for the same user
-   * (new role, inviter and expiry). Returns its id.
+   * (new role, inviter, token and expiry). Returns its id.
    */
   private async saveInvitation(
     manager: EntityManager,
     fields: Pick<
       OrganizationInvitation,
-      'organizationId' | 'userId' | 'role' | 'invitedById' | 'expiresAt'
+      | 'organizationId'
+      | 'userId'
+      | 'role'
+      | 'invitedById'
+      | 'tokenHash'
+      | 'expiresAt'
+      | 'legacyExpiresAt'
     >,
   ): Promise<string> {
     const repo = manager.getRepository(OrganizationInvitation);
@@ -583,6 +671,7 @@ function toInvitationDto(row: OrganizationInvitation): OrgInvitation {
       ? { username: row.invitedBy.username, email: row.invitedBy.email }
       : null,
     createdAt: row.createdAt.toISOString(),
-    expiresAt: row.expiresAt.toISOString(),
+    // Set for every invitation that is listed or shown
+    expiresAt: row.expiresAt!.toISOString(),
   };
 }
