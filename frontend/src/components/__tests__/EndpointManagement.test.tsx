@@ -50,7 +50,7 @@ describe('EndpointManagement', () => {
     render(<EndpointManagement />);
 
     const row = async (host: string) =>
-      (await screen.findByText(new RegExp(`^${host}`))).closest('tr');
+      (await screen.findByText(host)).closest('tr');
     expect(await row('a.example.com')).toHaveTextContent('47');
     expect(await row('b.example.com')).toHaveTextContent(/unreachable/i);
     expect(await row('c.example.com')).toHaveTextContent(/not scanned/i);
