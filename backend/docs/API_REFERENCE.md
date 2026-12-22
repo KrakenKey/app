@@ -829,7 +829,7 @@ Withdraw a pending invitation. Requires `owner` or `admin` role. Dashboard sessi
 
 ### DELETE /organizations/:id/members/:userId
 
-Remove a member. Admins can remove non-owners; members can remove themselves.
+Remove a member. Owners and admins can remove non-owners; members and viewers can only remove themselves (leave the organization), and get `403` for anyone else. The owner can't leave without transferring ownership first (`400`).
 
 ### PATCH /organizations/:id
 
