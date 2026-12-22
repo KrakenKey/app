@@ -27,6 +27,7 @@ describe('EndpointsController', () => {
       removeHostedRegion: jest.fn().mockResolvedValue(undefined),
       getResults: jest.fn().mockResolvedValue({ data: [], total: 0 }),
       getLatestResults: jest.fn().mockResolvedValue([]),
+      getAllLatestResults: jest.fn().mockResolvedValue([]),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -114,5 +115,28 @@ describe('EndpointsController', () => {
   it('getLatestResults should call service', async () => {
     await controller.getLatestResults(mockReq, 'ep-1');
     expect(service.getLatestResults).toHaveBeenCalledWith('ep-1', 'user-123');
+  });
+
+  it('getAllLatestResults passes the API key restriction on', async () => {
+    const endpoints = [{ id: 'ep-1', host: 'example.com' }];
+    type Restrict = (e: typeof endpoints) => Promise<typeof endpoints>;
+    const restrictFor = async (user: object) => {
+      await controller.getAllLatestResults({ user } as RequestWithUser);
+      const [userId, restrict] = service.getAllLatestResults.mock.lastCall as [
+        string,
+        Restrict,
+      ];
+      expect(userId).toBe('user-123');
+      return restrict(endpoints);
+    };
+
+    expect(await restrictFor({ userId: 'user-123' })).toEqual(endpoints);
+    // The key's domains no longer exist, so it can reach nothing
+    expect(
+      await restrictFor({
+        userId: 'user-123',
+        apiKey: { allowedDomainIds: ['gone'] },
+      }),
+    ).toEqual([]);
   });
 });

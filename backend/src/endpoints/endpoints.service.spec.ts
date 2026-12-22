@@ -1,7 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { NotFoundException, HttpException } from '@nestjs/common';
-import { EndpointsService } from './endpoints.service';
+import { In } from 'typeorm';
+import { EndpointsService, RESULT_PROBES_SQL } from './endpoints.service';
 import { Endpoint } from './entities/endpoint.entity';
 import { EndpointHostedRegion } from './entities/endpoint-hosted-region.entity';
 import { EndpointProbeAssignment } from './entities/endpoint-probe-assignment.entity';
@@ -15,6 +16,7 @@ describe('EndpointsService', () => {
   let endpointRepo: Record<string, jest.Mock>;
   let hostedRegionRepo: Record<string, jest.Mock>;
   let scanResultRepo: Record<string, jest.Mock>;
+  let userRepo: Record<string, jest.Mock>;
   let billingService: Record<string, jest.Mock>;
 
   const userId = 'user-123';
@@ -67,12 +69,18 @@ describe('EndpointsService', () => {
 
     scanResultRepo = {
       findAndCount: jest.fn().mockResolvedValue([[], 0]),
+      query: jest.fn().mockResolvedValue([]),
       createQueryBuilder: jest.fn().mockReturnValue({
         where: jest.fn().mockReturnThis(),
         andWhere: jest.fn().mockReturnThis(),
         setParameters: jest.fn().mockReturnThis(),
         getMany: jest.fn().mockResolvedValue([]),
       }),
+    };
+
+    userRepo = {
+      findOne: jest.fn().mockResolvedValue(null),
+      find: jest.fn().mockResolvedValue([]),
     };
 
     billingService = {
@@ -119,10 +127,7 @@ describe('EndpointsService', () => {
         },
         {
           provide: getRepositoryToken(User),
-          useValue: {
-            findOne: jest.fn().mockResolvedValue(null),
-            find: jest.fn().mockResolvedValue([]),
-          },
+          useValue: userRepo,
         },
         {
           provide: BillingService,
@@ -622,6 +627,105 @@ describe('EndpointsService', () => {
         true,
         false,
       ]);
+    });
+  });
+
+  describe('getAllLatestResults', () => {
+    const visible = [
+      { id: 'ep-1', host: 'a.example.com' },
+      { id: 'ep-2', host: 'b.example.com' },
+    ];
+    const pairs = [
+      { endpointId: 'ep-1', probeId: 'p1' },
+      { endpointId: 'ep-1', probeId: 'p2' },
+      { endpointId: 'ep-2', probeId: 'p1' },
+    ];
+    let qb: Record<string, jest.Mock>;
+
+    beforeEach(() => {
+      endpointRepo.find.mockResolvedValue(visible);
+      scanResultRepo.query.mockResolvedValue(pairs);
+      qb = {
+        where: jest.fn().mockReturnThis(),
+        setParameters: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          { id: 'r1', endpointId: 'ep-1', keyExchange: 'X25519MLKEM768' },
+          { id: 'r2', endpointId: 'ep-2', keyExchange: 'P-256' },
+        ]),
+      };
+      scanResultRepo.createQueryBuilder.mockReturnValue(qb);
+    });
+
+    it('reads only the endpoints of the user', async () => {
+      await service.getAllLatestResults(userId);
+
+      expect(endpointRepo.find).toHaveBeenCalledWith({
+        where: { userId },
+        select: { id: true, host: true },
+      });
+      expect(scanResultRepo.query).toHaveBeenCalledWith(RESULT_PROBES_SQL, [
+        ['ep-1', 'ep-2'],
+      ]);
+      expect(qb.setParameters).toHaveBeenCalledWith({
+        endpointIds: ['ep-1', 'ep-1', 'ep-2'],
+        probeIds: ['p1', 'p2', 'p1'],
+      });
+    });
+
+    it("pools the organization's endpoints", async () => {
+      userRepo.findOne.mockResolvedValue({ id: userId, organizationId: 'o1' });
+      userRepo.find.mockResolvedValue([{ id: userId }, { id: 'user-2' }]);
+
+      await service.getAllLatestResults(userId);
+
+      expect(endpointRepo.find).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { userId: In([userId, 'user-2']) } }),
+      );
+    });
+
+    it('works out keyExchangePostQuantum from keyExchange', async () => {
+      const results = await service.getAllLatestResults(userId);
+      expect(results.map((r) => r.keyExchangePostQuantum)).toEqual([
+        true,
+        false,
+      ]);
+    });
+
+    it('reads no results for endpoints the caller drops', async () => {
+      await service.getAllLatestResults(userId, (endpoints) =>
+        Promise.resolve(endpoints.filter((e) => e.id === 'ep-2')),
+      );
+      expect(scanResultRepo.query).toHaveBeenCalledWith(RESULT_PROBES_SQL, [
+        ['ep-2'],
+      ]);
+    });
+
+    it('stops early without endpoints or results', async () => {
+      endpointRepo.find.mockResolvedValueOnce([]);
+      expect(await service.getAllLatestResults(userId)).toEqual([]);
+      expect(scanResultRepo.query).not.toHaveBeenCalled();
+
+      scanResultRepo.query.mockResolvedValueOnce([]);
+      expect(await service.getAllLatestResults(userId)).toEqual([]);
+      expect(qb.getMany).not.toHaveBeenCalled();
+    });
+
+    it('runs the same number of queries for any number of endpoints', async () => {
+      const many = Array.from({ length: 300 }, (_, i) => ({
+        id: `ep-${i}`,
+        host: `h${i}.example.com`,
+      }));
+      endpointRepo.find.mockResolvedValue(many);
+      scanResultRepo.query.mockResolvedValue(
+        many.map((e) => ({ endpointId: e.id, probeId: 'p1' })),
+      );
+
+      await service.getAllLatestResults(userId);
+
+      expect(endpointRepo.find).toHaveBeenCalledTimes(1);
+      expect(endpointRepo.findOne).not.toHaveBeenCalled();
+      expect(scanResultRepo.query).toHaveBeenCalledTimes(1);
+      expect(qb.getMany).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { Sidebar, MobileTopBar } from '../components/Sidebar';
-import { HealthProvider } from '../context/HealthContext';
+import { HEALTH_FRESH_MS, HealthProvider } from '../context/HealthContext';
 import { useHealth } from '../hooks/useHealth';
 
-/** Refreshes the health counts when the user moves between pages. */
+/**
+ * Refreshes the health counts when the user moves between pages, unless
+ * they are still fresh.
+ */
 function HealthOnNavigate() {
   const { pathname } = useLocation();
   const { refresh } = useHealth();
   useEffect(() => {
-    refresh(20_000);
+    refresh(HEALTH_FRESH_MS);
   }, [pathname, refresh]);
   return null;
 }

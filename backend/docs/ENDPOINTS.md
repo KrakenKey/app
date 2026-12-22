@@ -153,6 +153,14 @@ GET /endpoints/:id/results/latest
 
 Returns the most recent scan result from each assigned probe.
 
+### Get Latest Results for All Endpoints
+
+```
+GET /endpoints/results/latest
+```
+
+Returns the same results for every endpoint you can see, in one flat list (group by `endpointId`). The dashboard uses it, so a page load makes one request however many endpoints there are.
+
 ### Export Results
 
 ```

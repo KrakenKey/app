@@ -47,6 +47,9 @@ describe('Overview', () => {
     server.use(
       http.get(`${API_URL}/endpoints`, () => HttpResponse.json([])),
       http.get(`${API_URL}/endpoints/probes/mine`, () => HttpResponse.json([])),
+      http.get(`${API_URL}/endpoints/results/latest`, () =>
+        HttpResponse.json([]),
+      ),
       http.get(`${API_URL}/connectors`, () => HttpResponse.json([])),
     );
   });
@@ -322,20 +325,49 @@ describe('Overview', () => {
             { id: 'e2', host: 'b.example.com', port: 443, isActive: true },
           ]),
         ),
-        http.get(`${API_URL}/endpoints/:id/results/latest`, ({ params }) =>
-          params.id === 'e2' ? fail() : HttpResponse.json([]),
-        ),
+        http.get(`${API_URL}/endpoints/results/latest`, fail),
       );
       renderOverview();
       expect(
         await screen.findByText(
-          /^Couldn't load the latest scan for 1 endpoint\./,
+          /^Couldn't load the latest scans for 2 endpoints\./,
         ),
       ).toBeInTheDocument();
       expect(screen.queryByText('All clear')).not.toBeInTheDocument();
       expect(
         screen.getByRole('img', {
-          name: "0 healthy, 0 expiring, 0 failing, 1 inactive, 1 couldn't load",
+          name: "0 healthy, 0 expiring, 0 failing, 0 inactive, 2 couldn't load",
+        }),
+      ).toBeInTheDocument();
+    });
+
+    it('matches the latest results to their endpoints', async () => {
+      const result = (endpointId: string, connectionSuccess: boolean) => ({
+        id: `result-${endpointId}`,
+        endpointId,
+        probeId: 'p1',
+        connectionSuccess,
+        certTrusted: true,
+        certDaysUntilExpiry: 60,
+        scannedAt: new Date().toISOString(),
+      });
+      server.use(
+        ...cleanAccount,
+        http.get(`${API_URL}/endpoints`, () =>
+          HttpResponse.json([
+            { id: 'e1', host: 'a.example.com', port: 443, isActive: true },
+            { id: 'e2', host: 'b.example.com', port: 443, isActive: true },
+            { id: 'e3', host: 'c.example.com', port: 443, isActive: true },
+          ]),
+        ),
+        http.get(`${API_URL}/endpoints/results/latest`, () =>
+          HttpResponse.json([result('e2', false), result('e1', true)]),
+        ),
+      );
+      renderOverview();
+      expect(
+        await screen.findByRole('img', {
+          name: '1 healthy, 0 expiring, 1 failing, 1 inactive',
         }),
       ).toBeInTheDocument();
     });

@@ -888,6 +888,28 @@ Create a monitored endpoint.
 
 List all monitored endpoints.
 
+### GET /endpoints/results/latest
+
+Get the latest result from each probe for all of your endpoints in one request: every endpoint `GET /endpoints` returns, your organization's included, and for an API key limited to specific domains only the hosts under them. Scope `endpoints:read`; counts as one read. Use it instead of calling `GET /endpoints/:id/results/latest` for each endpoint.
+
+**Response (200):** a flat array of scan results, the same objects as `GET /endpoints/:id/results/latest`. Group them by `endpointId`; an endpoint that has not been scanned yet has none.
+
+```json
+[
+  {
+    "id": "0b8f6f0e-5a0c-4d0e-9a55-1f1f3f6f7a10",
+    "endpointId": "7f1c1d1a-2f0b-4c59-8a3b-0d7a6f1f2b11",
+    "probeId": "hosted-us-east-1",
+    "host": "api.example.com",
+    "port": 443,
+    "connectionSuccess": true,
+    "certDaysUntilExpiry": 61,
+    "scannedAt": "2026-12-01T12:00:00.000Z",
+    "...": "..."
+  }
+]
+```
+
 ### GET /endpoints/:id
 
 Get endpoint details.

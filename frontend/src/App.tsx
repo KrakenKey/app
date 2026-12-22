@@ -1,4 +1,10 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import {
+  BrowserRouter,
+  Routes,
+  Route,
+  Navigate,
+  Outlet,
+} from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { AuthProvider } from './context/AuthContext';
 import { ConfirmProvider } from './context/ConfirmContext';
@@ -52,38 +58,36 @@ function AppRoutes() {
       <Route path="/marketplace" element={<Marketplace />} />
       <Route path="/aws-marketplace" element={<AwsMarketplace />} />
       <Route path="/r/:token" element={<SharedReport />} />
+      {/* One layout for both, so moving between them keeps its health data */}
       <Route
-        path="/dashboard"
-        element={
-          <ProtectedRoute>
-            <DomainsProvider>
-              <DashboardLayout />
-            </DomainsProvider>
-          </ProtectedRoute>
-        }
-      >
-        <Route index element={<Overview />} />
-        <Route path="domains" element={<DomainManagement />} />
-        <Route path="certificates" element={<CertificateManagement />} />
-        <Route path="endpoints" element={<EndpointManagement />} />
-        <Route path="reports" element={<Reports />} />
-        <Route path="reports/:id" element={<ReportDetail />} />
-        <Route path="api-keys" element={<ApiKeys />} />
-        <Route path="connectors" element={<Connectors />} />
-        <Route path="connectors/:id" element={<ConnectorDetail />} />
-        <Route path="billing" element={<Billing />} />
-        <Route path="organizations" element={<Organizations />} />
-        <Route path="feedback" element={<Feedback />} />
-      </Route>
-      <Route
-        path="/settings"
         element={
           <ProtectedRoute>
             <DashboardLayout />
           </ProtectedRoute>
         }
       >
-        <Route index element={<Settings />} />
+        <Route
+          path="/dashboard"
+          element={
+            <DomainsProvider>
+              <Outlet />
+            </DomainsProvider>
+          }
+        >
+          <Route index element={<Overview />} />
+          <Route path="domains" element={<DomainManagement />} />
+          <Route path="certificates" element={<CertificateManagement />} />
+          <Route path="endpoints" element={<EndpointManagement />} />
+          <Route path="reports" element={<Reports />} />
+          <Route path="reports/:id" element={<ReportDetail />} />
+          <Route path="api-keys" element={<ApiKeys />} />
+          <Route path="connectors" element={<Connectors />} />
+          <Route path="connectors/:id" element={<ConnectorDetail />} />
+          <Route path="billing" element={<Billing />} />
+          <Route path="organizations" element={<Organizations />} />
+          <Route path="feedback" element={<Feedback />} />
+        </Route>
+        <Route path="/settings" element={<Settings />} />
       </Route>
     </Routes>
   );

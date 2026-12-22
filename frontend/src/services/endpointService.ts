@@ -125,3 +125,21 @@ export async function fetchLatestResults(
   );
   return response.data;
 }
+
+/**
+ * The latest result per probe for every endpoint in the account, in one
+ * request, keyed by endpoint id. An endpoint without results has no entry.
+ */
+export async function fetchAllLatestResults(): Promise<
+  Record<string, ProbeScanResult[]>
+> {
+  const response = await api.get<ProbeScanResult[]>(
+    API_ROUTES.ENDPOINTS.ALL_LATEST_RESULTS,
+  );
+  const byEndpoint: Record<string, ProbeScanResult[]> = {};
+  for (const result of response.data) {
+    if (!result.endpointId) continue;
+    (byEndpoint[result.endpointId] ??= []).push(result);
+  }
+  return byEndpoint;
+}

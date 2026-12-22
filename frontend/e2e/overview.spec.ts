@@ -131,4 +131,62 @@ test.describe('Dashboard overview', () => {
       page.getByRole('button', { name: /confirm now/i }),
     ).not.toBeVisible();
   });
+
+  test('loads health data once while the user moves between pages', async ({
+    page,
+  }) => {
+    await authenticateAs(page, { plan: 'business' });
+    const endpoints = Array.from({ length: 300 }, (_, i) => ({
+      id: `ep-${i}`,
+      host: `h${i}.example.com`,
+      port: 443,
+      isActive: true,
+    }));
+    await page.route(api('/endpoints'), (route) =>
+      route.fulfill({ status: 200, json: endpoints }),
+    );
+    await page.route(api('/endpoints/results/latest'), (route) =>
+      route.fulfill({
+        status: 200,
+        json: endpoints.map((ep, i) => ({
+          id: `result-${i}`,
+          endpointId: ep.id,
+          probeId: 'p1',
+          connectionSuccess: i !== 0,
+          connectionError: i === 0 ? 'connection refused' : null,
+          certTrusted: true,
+          certDaysUntilExpiry: 60,
+          scannedAt: new Date().toISOString(),
+        })),
+      }),
+    );
+    const calls: string[] = [];
+    page.on('request', (request) => {
+      if (request.url().startsWith(api('/')) && request.method() === 'GET') {
+        calls.push(new URL(request.url()).pathname);
+      }
+    });
+
+    await page.goto('/dashboard');
+    await expect(
+      page.getByRole('img', { name: /^299 healthy, .* 1 failing/ }),
+    ).toBeVisible();
+    expect(calls.filter((c) => c.startsWith('/endpoints')).sort()).toEqual([
+      '/endpoints',
+      '/endpoints/probes/mine',
+      '/endpoints/results/latest',
+    ]);
+
+    // Settings has its own route, but shares the layout and its data.
+    calls.length = 0;
+    await page.getByRole('link', { name: 'Settings' }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(
+      /settings/i,
+    );
+    await page.getByRole('link', { name: 'Overview' }).click();
+    await expect(
+      page.getByRole('img', { name: /^299 healthy, .* 1 failing/ }),
+    ).toBeVisible();
+    expect(calls.filter((c) => c.startsWith('/endpoints'))).toEqual([]);
+  });
 });

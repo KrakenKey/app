@@ -19,6 +19,62 @@ import { UpdateEndpointDto } from './dto/update-endpoint.dto';
 import { planLabel, type SubscriptionPlan } from '@krakenkey/shared';
 import { withKeyExchangePostQuantum } from '../probes/key-exchange';
 
+/** What a caller needs to decide which endpoints a request may read. */
+export type EndpointHost = Pick<Endpoint, 'id' | 'host'>;
+
+/**
+ * Every probe that has a stored result for each endpoint ($1 endpoint ids).
+ * Steps from one probe id to the next on the (endpointId, probeId,
+ * createdAt) index, so it costs one index lookup per probe instead of
+ * reading every result kept in retention, as DISTINCT would.
+ */
+export const RESULT_PROBES_SQL = `
+  SELECT e.id AS "endpointId", p."probeId"
+  FROM unnest($1::uuid[]) AS e(id)
+  CROSS JOIN LATERAL (
+    WITH RECURSIVE seen AS (
+      (SELECT s."probeId" FROM probe_scan_result s
+       WHERE s."endpointId" = e.id
+       ORDER BY s."probeId" LIMIT 1)
+      UNION ALL
+      SELECT (SELECT s."probeId" FROM probe_scan_result s
+              WHERE s."endpointId" = e.id AND s."probeId" > seen."probeId"
+              ORDER BY s."probeId" LIMIT 1)
+      FROM seen WHERE seen."probeId" IS NOT NULL
+    )
+    SELECT "probeId" FROM seen WHERE "probeId" IS NOT NULL
+  ) p`;
+
+/**
+ * Id of the latest result by `scannedAt` for each (endpoint, probe) pair.
+ *
+ * Results can arrive out of order, but never before they were scanned
+ * (`scannedAt` is capped at the time of the report). So a scan later than
+ * the last one received must have been received after that scan's time, and
+ * only that range, usually a single row, is read from the (endpointId,
+ * probeId, createdAt) index. The (endpointId, scannedAt) index would read
+ * every newer result of the endpoint to find a probe that stopped reporting.
+ */
+export const LATEST_RESULT_IDS_SQL = `
+  SELECT latest.id
+  FROM unnest(CAST(:endpointIds AS uuid[]), CAST(:probeIds AS varchar[]))
+    AS p("endpointId", "probeId")
+  CROSS JOIN LATERAL (
+    SELECT s."createdAt", LEAST(s."scannedAt", s."createdAt") AS since
+    FROM probe_scan_result s
+    WHERE s."endpointId" = p."endpointId" AND s."probeId" = p."probeId"
+    ORDER BY s."createdAt" DESC
+    LIMIT 1
+  ) received
+  CROSS JOIN LATERAL (
+    SELECT s.id
+    FROM probe_scan_result s
+    WHERE s."endpointId" = p."endpointId" AND s."probeId" = p."probeId"
+      AND s."createdAt" BETWEEN received.since AND received."createdAt"
+    ORDER BY s."scannedAt" DESC
+    LIMIT 1
+  ) latest`;
+
 @Injectable()
 export class EndpointsService {
   private readonly logger = new Logger(EndpointsService.name);
@@ -457,6 +513,43 @@ export class EndpointsService {
       .createQueryBuilder('r')
       .where('r.id IN (' + latestIds.getQuery() + ')')
       .setParameters({ endpointId })
+      .getMany();
+    return results.map(withKeyExchangePostQuantum);
+  }
+
+  /**
+   * The latest result per probe for every endpoint the user can see (their
+   * own, or their organization's), as one flat list. `restrict` narrows the
+   * endpoints further, for API keys limited to specific domains. The number
+   * of queries doesn't depend on the number of endpoints.
+   */
+  async getAllLatestResults(
+    userId: string,
+    restrict: (endpoints: EndpointHost[]) => Promise<EndpointHost[]> = (
+      endpoints,
+    ) => Promise.resolve(endpoints),
+  ): Promise<ProbeScanResult[]> {
+    const memberIds = await this.getOrgMemberIds(userId);
+    const visible: EndpointHost[] = await this.endpointRepo.find({
+      where: { userId: memberIds ? In(memberIds) : userId },
+      select: { id: true, host: true },
+    });
+    const endpoints = await restrict(visible);
+    if (endpoints.length === 0) return [];
+
+    const pairs: { endpointId: string; probeId: string }[] =
+      await this.scanResultRepo.query(RESULT_PROBES_SQL, [
+        endpoints.map((e) => e.id),
+      ]);
+    if (pairs.length === 0) return [];
+
+    const results = await this.scanResultRepo
+      .createQueryBuilder('r')
+      .where(`r.id IN (${LATEST_RESULT_IDS_SQL})`)
+      .setParameters({
+        endpointIds: pairs.map((p) => p.endpointId),
+        probeIds: pairs.map((p) => p.probeId),
+      })
       .getMany();
     return results.map(withKeyExchangePostQuantum);
   }
