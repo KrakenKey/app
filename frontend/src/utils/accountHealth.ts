@@ -682,7 +682,7 @@ export interface FleetCounts {
     inProgress: number;
     failed: number;
     revoked: number;
-    /** Issued and expiring within 30 days, soonest first. */
+    /** Issued or renewing, and expiring within 30 days, soonest first. */
     expiring: { name: string; days: number }[];
   };
   endpoints: {
@@ -712,17 +712,21 @@ export function fleetCounts(
     revoked: 0,
     expiring: [] as { name: string; days: number }[],
   };
+  const countExpiring = (c: (typeof input.certs)[number]) => {
+    if (!c.expiresAt) return;
+    const days = daysUntil(c.expiresAt, now);
+    if (days <= 30) certs.expiring.push({ name: certName(c), days });
+  };
   for (const c of input.certs) {
     switch (c.status) {
       case CertStatus.ISSUED:
         certs.issued++;
-        if (c.expiresAt) {
-          const days = daysUntil(c.expiresAt, now);
-          if (days <= 30) certs.expiring.push({ name: certName(c), days });
-        }
+        countExpiring(c);
         break;
       case CertStatus.RENEWING:
         certs.renewing++;
+        // Still the current certificate until the renewal succeeds.
+        countExpiring(c);
         break;
       case CertStatus.PENDING:
       case CertStatus.ISSUING:

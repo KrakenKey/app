@@ -18,6 +18,7 @@ import {
 import { EndpointHostedRegion } from '../src/endpoints/entities/endpoint-hosted-region.entity';
 import { EndpointProbeAssignment } from '../src/endpoints/entities/endpoint-probe-assignment.entity';
 import { Endpoint } from '../src/endpoints/entities/endpoint.entity';
+import { FunnelService } from '../src/funnel/funnel.service';
 import { MetricsService } from '../src/metrics/metrics.service';
 import { ProbeScanResult } from '../src/probes/entities/probe-scan-result.entity';
 import { Probe } from '../src/probes/entities/probe.entity';
@@ -142,6 +143,7 @@ describe('GET /endpoints/results/latest (e2e)', () => {
         { provide: getRepositoryToken(EndpointHostedRegion), useValue: {} },
         { provide: getRepositoryToken(EndpointProbeAssignment), useValue: {} },
         { provide: BillingService, useValue: {} },
+        { provide: FunnelService, useValue: {} },
         { provide: AuthService, useValue: authService },
         {
           provide: ApiKeySecurityService,

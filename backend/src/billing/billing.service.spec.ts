@@ -39,7 +39,10 @@ describe('BillingService', () => {
   let mockRepository: Record<string, jest.Mock>;
   let mockUserRepo: Record<string, jest.Mock>;
   let mockOrgRepo: Record<string, any>;
-  let mockEmailService: { sendPaymentFailed: jest.Mock };
+  let mockEmailService: {
+    sendPaymentFailed: jest.Mock;
+    sendOpsNotification: jest.Mock;
+  };
 
   const userId = 'user-123';
   const mockSubscription: Partial<Subscription> = {
@@ -64,7 +67,10 @@ describe('BillingService', () => {
       upsert: jest.fn(),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
-    mockEmailService = { sendPaymentFailed: jest.fn() };
+    mockEmailService = {
+      sendPaymentFailed: jest.fn(),
+      sendOpsNotification: jest.fn(),
+    };
 
     mockUserRepo = {
       findOne: jest
@@ -634,6 +640,38 @@ describe('BillingService', () => {
         expect(errorLog).toHaveBeenCalledWith(
           expect.stringMatching(/kept=sub_test123 duplicate=sub_dup/),
         );
+        // KK_OPS_NOTIFY_EMAIL is not set
+        expect(mockEmailService.sendOpsNotification).not.toHaveBeenCalled();
+      });
+
+      it('tells KK_OPS_NOTIFY_EMAIL that the duplicate needs a refund', async () => {
+        stripeSubs.sub_test123 = { id: 'sub_test123', status: 'active' };
+        stripeSubs.sub_dup = { id: 'sub_dup', status: 'active' };
+        mockRepository.findOne.mockResolvedValue({ ...mockSubscription });
+        jest
+          .spyOn((service as any).logger, 'error')
+          .mockImplementation(() => undefined);
+        jest.spyOn((service as any).configService, 'get').mockImplementation(
+          ((key: string, fallback?: string) =>
+            ({
+              KK_OPS_NOTIFY_EMAIL: 'ops@example.com',
+              KK_STRIPE_SECRET_KEY: 'sk_test_123',
+            })[key] ?? fallback) as any,
+        );
+
+        await service.handleWebhookEvent(checkoutEvent('sub_dup'));
+
+        expect(mockEmailService.sendOpsNotification).toHaveBeenCalledTimes(1);
+        const [to, subject, text] =
+          mockEmailService.sendOpsNotification.mock.calls[0];
+        expect(to).toBe('ops@example.com');
+        expect(subject).not.toContain(userId);
+        expect(text).toContain(userId);
+        expect(text).toContain('Kept: sub_test123');
+        expect(text).toContain('Checkout session: cs_test_2');
+        expect(text).toContain(
+          'https://dashboard.stripe.com/test/subscriptions/sub_dup',
+        );
       });
 
       it('cancels a second checkout while the first payment is still clearing', async () => {
@@ -662,6 +700,7 @@ describe('BillingService', () => {
 
         expect(mockRepository.save).not.toHaveBeenCalled();
         expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+        expect(mockEmailService.sendOpsNotification).not.toHaveBeenCalled();
       });
 
       it('replaces the row when Stripe says the old subscription ended', async () => {
