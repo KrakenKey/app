@@ -56,6 +56,7 @@ From 1.0.0 on, releases follow [Semantic Versioning](https://semver.org/) and ar
 - `DELETE /auth/api-keys/:id` revokes the key instead of deleting the row. A revoked key stops working immediately and frees its plan slot, and a revoked key presented for auth is logged. `GET /auth/api-keys?includeRevoked=true` lists keys revoked in the last 30 days (without the flag only active keys are returned, so existing clients are unaffected), and a daily job at 04:30 deletes older ones. The dashboard's Delete button is now Revoke, and revoked keys stay visible, dimmed, with the date. See [API_REFERENCE.md](../backend/docs/API_REFERENCE.md#delete-authapi-keysid).
 
 ### Fixed
+- The dashboard no longer stays blank when it is opened during a deploy. The page could name a bundle that the server answering the next request didn't have yet, and Cloudflare kept that `404` for minutes. A missing bundle is now sent with `Cache-Control: no-store`, and the page reloads itself until the bundle is there.
 - Per-IP rate limits count an IPv6 client by its /64 network instead of its exact address, so changing addresses within it no longer starts a new allowance.
 - A malformed id in the URL, such as `GET /domains/not-a-uuid` or `GET /certs/tls/abc`, returns `400` with `The id in the URL is not valid` instead of `500`.
 - The Overview's "Expiring in 30 days" count includes certificates that are being renewed, like the renewal schedule next to it. The current certificate still expires on its date if the renewal fails.
