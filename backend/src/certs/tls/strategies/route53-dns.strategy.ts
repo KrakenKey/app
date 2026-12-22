@@ -1,16 +1,22 @@
 import { Injectable } from '@nestjs/common';
-import { DnsProvider } from '../interfaces/dns-provider.interface';
+import {
+  ChallengeTxtValue,
+  DnsProvider,
+} from '../interfaces/dns-provider.interface';
 import { ConfigService } from '@nestjs/config/dist/config.service';
 import {
   Route53Client,
   ChangeResourceRecordSetsCommand,
   ListResourceRecordSetsCommand,
   type Change,
+  type ListResourceRecordSetsCommandInput,
   type ResourceRecordSet,
 } from '@aws-sdk/client-route-53';
 
 /** TTL of challenge records: low, for fast ACME verification. */
 const CHALLENGE_TTL = 60;
+/** Record sets per page when reading the whole zone (Route53's maximum). */
+const LIST_PAGE_SIZE = 300;
 /** Attempts at a change when another one changed the same record meanwhile. */
 const MAX_ATTEMPTS = 5;
 
@@ -64,6 +70,69 @@ export class Route53DnsStrategy implements DnsProvider {
         ? values.filter((v) => v !== challengeToken)
         : null,
     );
+  }
+
+  /**
+   * Every value of the TXT sets one label below the auth zone. Route53
+   * keeps no creation time, so `createdAt` is null. Reads the whole zone,
+   * page by page.
+   */
+  async listChallengeValues(): Promise<ChallengeTxtValue[]> {
+    const hostedZoneId = this.configService.get<string>(
+      'KK_AWS_ROUTE53_HOSTED_ZONE_ID',
+    );
+    const suffix = `.${this.authZoneDomain.toLowerCase()}.`;
+    const found: ChallengeTxtValue[] = [];
+
+    let start: Pick<
+      ListResourceRecordSetsCommandInput,
+      'StartRecordName' | 'StartRecordType' | 'StartRecordIdentifier'
+    > = {};
+    for (;;) {
+      const page = await this.client.send(
+        new ListResourceRecordSetsCommand({
+          HostedZoneId: hostedZoneId,
+          MaxItems: LIST_PAGE_SIZE,
+          ...start,
+        }),
+      );
+      for (const set of page.ResourceRecordSets ?? []) {
+        if (set.Type !== 'TXT' || !set.Name) continue;
+        const name = set.Name.toLowerCase();
+        if (!name.endsWith(suffix)) continue;
+        const label = name.slice(0, -suffix.length);
+        if (!label || label.includes('.')) continue;
+        for (const record of set.ResourceRecords ?? []) {
+          found.push({
+            recordName: name.slice(0, -1),
+            value: unquoteTxt(record.Value ?? ''),
+            createdAt: null,
+          });
+        }
+      }
+      if (!page.IsTruncated || !page.NextRecordName) return found;
+      start = {
+        StartRecordName: page.NextRecordName,
+        StartRecordType: page.NextRecordType,
+        StartRecordIdentifier: page.NextRecordIdentifier,
+      };
+    }
+  }
+
+  /**
+   * Removes these values from the TXT set at `recordName` with the same
+   * compare-and-swap batch as removeRecord, so a challenge added to the
+   * set meanwhile is kept.
+   */
+  async removeChallengeValues(
+    recordName: string,
+    values: string[],
+  ): Promise<void> {
+    const remove = new Set(values);
+    await this.update(recordName, (current) => {
+      const kept = current.filter((v) => !remove.has(v));
+      return kept.length === current.length ? null : kept;
+    });
   }
 
   /**

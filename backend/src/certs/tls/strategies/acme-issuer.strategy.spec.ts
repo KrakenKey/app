@@ -117,6 +117,8 @@ describe('AcmeIssuerStrategy', () => {
     mockDnsProvider = {
       createRecord: jest.fn().mockResolvedValue(undefined),
       removeRecord: jest.fn().mockResolvedValue(undefined),
+      listChallengeValues: jest.fn().mockResolvedValue([]),
+      removeChallengeValues: jest.fn().mockResolvedValue(undefined),
     };
 
     const module: TestingModule = await Test.createTestingModule({

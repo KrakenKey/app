@@ -5,6 +5,7 @@ import { TlsController } from './tls.controller';
 import { CsrUtilService } from './util/csr-util.service';
 import { CertUtilService } from './util/cert-util.service';
 import { TlsCrt } from './entities/tls-crt.entity';
+import { AcmeChallengeTxtSeen } from './entities/acme-challenge-txt-seen.entity';
 import { User } from '../../users/entities/user.entity';
 import { BullModule } from '@nestjs/bullmq';
 import { CertIssuerConsumer } from './processors/tls-crt-issuer.processor';
@@ -19,10 +20,12 @@ import { AriService } from './services/ari.service';
 import { AriMonitorService } from './services/ari-monitor.service';
 import { CertMonitorService } from './services/cert-monitor.service';
 import { RenewalQueueService } from './services/renewal-queue.service';
+import { ChallengeRecordSweeperService } from './services/challenge-record-sweeper.service';
+import { ChallengeTxtSeenService } from './services/challenge-txt-seen.service';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([TlsCrt, User]),
+    TypeOrmModule.forFeature([TlsCrt, User, AcmeChallengeTxtSeen]),
     BullModule.registerQueue({
       name: 'tlsCertIssuance',
     }),
@@ -34,6 +37,8 @@ import { RenewalQueueService } from './services/renewal-queue.service';
     TlsService,
     CertMonitorService,
     RenewalQueueService,
+    ChallengeRecordSweeperService,
+    ChallengeTxtSeenService,
     AriService,
     AriMonitorService,
     CsrUtilService,

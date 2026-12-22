@@ -1,82 +1,13 @@
-import {
-  ChangeResourceRecordSetsCommand,
-  ListResourceRecordSetsCommand,
-  type Change,
-  type ResourceRecordSet,
-} from '@aws-sdk/client-route-53';
-import type { ConfigService } from '@nestjs/config/dist/config.service';
+import { ListResourceRecordSetsCommand } from '@aws-sdk/client-route-53';
 import { Route53DnsStrategy } from './route53-dns.strategy';
 import { CloudflareDnsStrategy } from './cloudflare-dns.strategy';
-
-const config = {
-  get: (key: string) =>
-    ({
-      KK_ACME_AUTH_ZONE_DOMAIN: 'acme.example.net',
-      KK_AWS_ROUTE53_HOSTED_ZONE_ID: 'Z1',
-      KK_CLOUDFLARE_ZONE_ID: 'zone-1',
-      KK_CLOUDFLARE_API_TOKEN: 'test',
-    })[key],
-} as unknown as ConfigService;
-
-/**
- * Route53 in memory, with the rules the strategy relies on: a batch is
- * applied atomically, a DELETE must match the current set exactly and a
- * CREATE fails if the set exists. Every call yields, so concurrent
- * callers interleave between their read and their change.
- */
-class FakeRoute53 {
-  sets = new Map<string, ResourceRecordSet>();
-  changeCalls = 0;
-
-  send = jest.fn(async (command: unknown) => {
-    await new Promise((res) => setImmediate(res));
-    if (command instanceof ListResourceRecordSetsCommand) {
-      const name = command.input.StartRecordName!.toLowerCase() + '.';
-      // Like Route53: the first set at or after the start name
-      const after = [...this.sets.values()]
-        .filter((s) => s.Name! >= name)
-        .sort((a, b) => a.Name!.localeCompare(b.Name!));
-      return {
-        ResourceRecordSets: after.slice(0, 1).map((s) => structuredClone(s)),
-      };
-    }
-    if (command instanceof ChangeResourceRecordSetsCommand) {
-      this.changeCalls++;
-      const next = new Map(this.sets);
-      for (const change of command.input.ChangeBatch!.Changes! as Change[]) {
-        const set = change.ResourceRecordSet!;
-        const key = set.Name!.toLowerCase().replace(/\.?$/, '.');
-        if (change.Action === 'DELETE') {
-          const current = next.get(key);
-          if (
-            !current ||
-            JSON.stringify(current.ResourceRecords) !==
-              JSON.stringify(set.ResourceRecords)
-          ) {
-            throw Object.assign(new Error('not found or mismatch'), {
-              name: 'InvalidChangeBatch',
-            });
-          }
-          next.delete(key);
-        } else if (change.Action === 'CREATE') {
-          if (next.has(key)) {
-            throw Object.assign(new Error('already exists'), {
-              name: 'InvalidChangeBatch',
-            });
-          }
-          next.set(key, { ...structuredClone(set), Name: key });
-        }
-      }
-      this.sets = next;
-      return {};
-    }
-    throw new Error('unexpected command');
-  });
-
-  values(name: string): string[] {
-    return (this.sets.get(name)?.ResourceRecords ?? []).map((r) => r.Value!);
-  }
-}
+import {
+  AUTH_ZONE,
+  FakeCloudflare,
+  FakeRoute53,
+  fakeCloudflareStrategy,
+  fakeRoute53Strategy,
+} from './dns-strategies.testing';
 
 describe('Route53DnsStrategy', () => {
   let strategy: Route53DnsStrategy;
@@ -84,9 +15,7 @@ describe('Route53DnsStrategy', () => {
   const name = 'a-b-example-com.acme.example.net.';
 
   beforeEach(() => {
-    strategy = new Route53DnsStrategy(config);
-    fake = new FakeRoute53();
-    (strategy as unknown as { client: FakeRoute53 }).client = fake;
+    ({ strategy, fake } = fakeRoute53Strategy());
   });
 
   it('keeps both values when two challenges share a record name', async () => {
@@ -152,13 +81,13 @@ describe('Route53DnsStrategy', () => {
   });
 
   it('gives up after repeated conflicts', async () => {
-    fake.send.mockImplementation(async (command: unknown) => {
+    jest.spyOn(fake, 'send').mockImplementation((command: unknown) => {
       if (command instanceof ListResourceRecordSetsCommand) {
-        return { ResourceRecordSets: [] };
+        return Promise.resolve({ ResourceRecordSets: [] });
       }
-      throw Object.assign(new Error('conflict'), {
-        name: 'InvalidChangeBatch',
-      });
+      return Promise.reject(
+        Object.assign(new Error('conflict'), { name: 'InvalidChangeBatch' }),
+      );
     });
 
     await expect(
@@ -167,51 +96,110 @@ describe('Route53DnsStrategy', () => {
   }, 10_000);
 
   it('does not retry other errors', async () => {
-    fake.send.mockImplementation(async (command: unknown) => {
-      if (command instanceof ListResourceRecordSetsCommand) {
-        return { ResourceRecordSets: [] };
-      }
-      throw Object.assign(new Error('denied'), { name: 'AccessDenied' });
-    });
+    const send = jest
+      .spyOn(fake, 'send')
+      .mockImplementation((command: unknown) => {
+        if (command instanceof ListResourceRecordSetsCommand) {
+          return Promise.resolve({ ResourceRecordSets: [] });
+        }
+        return Promise.reject(
+          Object.assign(new Error('denied'), { name: 'AccessDenied' }),
+        );
+      });
 
     await expect(
       strategy.createRecord('_acme-challenge.example.com', 'token-1'),
     ).rejects.toThrow('denied');
-    expect(fake.send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Route53DnsStrategy challenge listing', () => {
+  let strategy: Route53DnsStrategy;
+  let fake: FakeRoute53;
+
+  beforeEach(() => {
+    ({ strategy, fake } = fakeRoute53Strategy());
+  });
+
+  it('lists every TXT value one label below the auth zone, across pages', async () => {
+    // More sets than one page (300)
+    for (let i = 0; i < 320; i++) {
+      fake.put(`host-${String(i).padStart(3, '0')}.${AUTH_ZONE}`, [`v${i}`]);
+    }
+    fake.put(`two-values.${AUTH_ZONE}`, ['a', 'b']);
+    // Not where challenges go: the zone apex, deeper names, other types
+    fake.put(AUTH_ZONE, ['apex']);
+    fake.put(`deep.label.${AUTH_ZONE}`, ['deep']);
+    fake.put(`a-record.${AUTH_ZONE}`, ['192.0.2.1'], 'A');
+    fake.put('other-zone.example.org', ['elsewhere']);
+
+    const values = await strategy.listChallengeValues();
+
+    expect(fake.listCalls).toBe(2);
+    expect(values).toHaveLength(322);
+    expect(values).toContainEqual({
+      recordName: `host-007.${AUTH_ZONE}`,
+      value: 'v7',
+      createdAt: null,
+    });
+    expect(
+      values.filter((v) => v.recordName === `two-values.${AUTH_ZONE}`),
+    ).toEqual([
+      { recordName: `two-values.${AUTH_ZONE}`, value: 'a', createdAt: null },
+      { recordName: `two-values.${AUTH_ZONE}`, value: 'b', createdAt: null },
+    ]);
+    const names = new Set(values.map((v) => v.recordName));
+    expect(names.has(AUTH_ZONE)).toBe(false);
+    expect(names.has(`deep.label.${AUTH_ZONE}`)).toBe(false);
+    expect(names.has(`a-record.${AUTH_ZONE}`)).toBe(false);
+  });
+
+  it('removes the given values and keeps the others at the name', async () => {
+    const name = `example-com.${AUTH_ZONE}`;
+    fake.put(name, ['old-1', 'old-2', 'live']);
+
+    await strategy.removeChallengeValues(name, ['old-1', 'old-2']);
+
+    expect(fake.values(`${name}.`)).toEqual(['"live"']);
+  });
+
+  it('deletes the set when no value is left', async () => {
+    const name = `example-com.${AUTH_ZONE}`;
+    fake.put(name, ['old-1']);
+
+    await strategy.removeChallengeValues(name, ['old-1']);
+
+    expect(fake.sets.has(`${name}.`)).toBe(false);
+  });
+
+  it('keeps a value an order adds while the values are being removed', async () => {
+    const name = `example-com.${AUTH_ZONE}`;
+    fake.put(name, ['old-1']);
+    // Lands between the sweep's read and its change batch
+    fake.beforeChange = () =>
+      strategy.createRecord('_acme-challenge.example.com', 'new-1');
+
+    await strategy.removeChallengeValues(name, ['old-1']);
+
+    expect(fake.values(`${name}.`)).toEqual(['"new-1"']);
+  });
+
+  it('changes nothing when none of the values is there', async () => {
+    fake.put(`example-com.${AUTH_ZONE}`, ['live']);
+
+    await strategy.removeChallengeValues(`example-com.${AUTH_ZONE}`, ['gone']);
+
+    expect(fake.changeCalls).toBe(0);
   });
 });
 
 describe('CloudflareDnsStrategy', () => {
   let strategy: CloudflareDnsStrategy;
-  let records: { id: string; name: string; content: string }[];
-  let client: {
-    dns: {
-      records: { list: jest.Mock; create: jest.Mock; delete: jest.Mock };
-    };
-  };
+  let fake: FakeCloudflare;
 
   beforeEach(() => {
-    strategy = new CloudflareDnsStrategy(config);
-    records = [];
-    let nextId = 1;
-    client = {
-      dns: {
-        records: {
-          list: jest.fn(({ name }: { name: string }) => ({
-            result: records.filter((r) => r.name === name),
-          })),
-          create: jest.fn(
-            ({ name, content }: { name: string; content: string }) => {
-              records.push({ id: String(nextId++), name, content });
-            },
-          ),
-          delete: jest.fn((id: string) => {
-            records = records.filter((r) => r.id !== id);
-          }),
-        },
-      },
-    };
-    (strategy as unknown as { client: typeof client }).client = client;
+    ({ strategy, fake } = fakeCloudflareStrategy());
   });
 
   it('deletes only the record with its own value', async () => {
@@ -220,26 +208,71 @@ describe('CloudflareDnsStrategy', () => {
 
     await strategy.removeRecord('_acme-challenge.a.b-example.com', 'token-2');
 
-    expect(records).toEqual([
+    expect(fake.records).toEqual([
       expect.objectContaining({
-        name: 'a-b-example-com.acme.example.net',
+        name: `a-b-example-com.${AUTH_ZONE}`,
         content: 'token-1',
       }),
     ]);
   });
 
   it('matches a value Cloudflare returns in quotes', async () => {
-    records.push(
-      {
-        id: 'q',
-        name: 'example-com.acme.example.net',
-        content: '"token-1"',
-      },
-      { id: 'o', name: 'example-com.acme.example.net', content: '"other"' },
-    );
+    fake.add(`example-com.${AUTH_ZONE}`, '"token-1"');
+    fake.add(`example-com.${AUTH_ZONE}`, '"other"');
 
     await strategy.removeRecord('_acme-challenge.example.com', 'token-1');
 
-    expect(records.map((r) => r.id)).toEqual(['o']);
+    expect(fake.records.map((r) => r.content)).toEqual(['"other"']);
+  });
+
+  it('finds its value beyond the first page of records at the name', async () => {
+    for (let i = 0; i < 150; i++) {
+      fake.add(`example-com.${AUTH_ZONE}`, `leaked-${i}`);
+    }
+    fake.add(`example-com.${AUTH_ZONE}`, 'token-1');
+
+    await strategy.removeRecord('_acme-challenge.example.com', 'token-1');
+
+    expect(fake.records).toHaveLength(150);
+    expect(fake.records.some((r) => r.content === 'token-1')).toBe(false);
+  });
+
+  it('lists TXT records one label below the auth zone with created_on', async () => {
+    fake.add(`example-com.${AUTH_ZONE}`, '"token-1"', 2 * 3600_000);
+    fake.add(`Upper-Case.${AUTH_ZONE}`, 'token-2');
+    fake.add(AUTH_ZONE, 'apex');
+    fake.add(`deep.label.${AUTH_ZONE}`, 'deep');
+    fake.add(`a-record.${AUTH_ZONE}`, '192.0.2.1', 0, 'A');
+    fake.add('example.org', 'elsewhere');
+
+    const values = await strategy.listChallengeValues();
+
+    expect(values).toEqual([
+      {
+        recordName: `example-com.${AUTH_ZONE}`,
+        value: 'token-1',
+        createdAt: new Date(fake.now.getTime() - 2 * 3600_000),
+      },
+      {
+        recordName: `upper-case.${AUTH_ZONE}`,
+        value: 'token-2',
+        createdAt: fake.now,
+      },
+    ]);
+  });
+
+  it('removes the given values at a name and keeps the others', async () => {
+    const name = `example-com.${AUTH_ZONE}`;
+    fake.add(name, 'old-1');
+    fake.add(name, '"old-2"');
+    fake.add(name, 'live');
+    fake.add(`other-com.${AUTH_ZONE}`, 'old-1');
+
+    await strategy.removeChallengeValues(name, ['old-1', 'old-2']);
+
+    expect(fake.records.map((r) => [r.name, r.content])).toEqual([
+      [name, 'live'],
+      [`other-com.${AUTH_ZONE}`, 'old-1'],
+    ]);
   });
 });

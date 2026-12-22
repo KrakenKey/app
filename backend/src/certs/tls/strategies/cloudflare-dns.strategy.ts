@@ -1,7 +1,13 @@
 import { Injectable } from '@nestjs/common';
-import { DnsProvider } from '../interfaces/dns-provider.interface';
+import {
+  ChallengeTxtValue,
+  DnsProvider,
+} from '../interfaces/dns-provider.interface';
 import { Cloudflare } from 'cloudflare';
 import { ConfigService } from '@nestjs/config/dist/config.service';
+
+/** Records per page when reading the whole zone. */
+const LIST_PAGE_SIZE = 1000;
 
 @Injectable()
 export class CloudflareDnsStrategy implements DnsProvider {
@@ -45,22 +51,64 @@ export class CloudflareDnsStrategy implements DnsProvider {
     clientDomain: string,
     challengeToken: string,
   ): Promise<void> {
-    const zoneId = this.configService.get<string>('KK_CLOUDFLARE_ZONE_ID');
     const hostname = clientDomain.replace(/^_acme-challenge\./, '');
-    const recordName =
-      `${hostname.replace(/\./g, '-')}.${this.authZoneDomain}` as Cloudflare.DNS.Records.RecordListParams.Name;
+    const recordName = `${hostname.replace(/\./g, '-')}.${this.authZoneDomain}`;
+    await this.removeChallengeValues(recordName, [challengeToken]);
+  }
 
-    const records = await this.client.dns.records.list({
+  /**
+   * Every TXT record one label below the auth zone, with Cloudflare's
+   * `created_on`. Reads the whole zone, page by page, since the list API
+   * can't filter on a name suffix.
+   */
+  async listChallengeValues(): Promise<ChallengeTxtValue[]> {
+    const zoneId = this.configService.get<string>('KK_CLOUDFLARE_ZONE_ID');
+    const suffix = `.${this.authZoneDomain.toLowerCase()}`;
+    const found: ChallengeTxtValue[] = [];
+
+    for await (const record of this.client.dns.records.list({
       zone_id: zoneId || '',
-      name: recordName,
       type: 'TXT',
-    });
-
-    for (const record of records.result) {
-      if (unquoteTxt(record.content) !== challengeToken) continue;
-      await this.client.dns.records.delete(record.id, {
-        zone_id: zoneId || '',
+      per_page: LIST_PAGE_SIZE,
+    })) {
+      const name = record.name.toLowerCase().replace(/\.$/, '');
+      if (!name.endsWith(suffix)) continue;
+      const label = name.slice(0, -suffix.length);
+      if (!label || label.includes('.')) continue;
+      const createdAt = new Date(record.created_on);
+      found.push({
+        recordName: name,
+        value: unquoteTxt(record.content) ?? '',
+        createdAt: Number.isNaN(createdAt.getTime()) ? null : createdAt,
       });
+    }
+    return found;
+  }
+
+  /**
+   * Deletes the TXT records at `recordName` holding one of `values`. Reads
+   * every page before deleting anything (a name can hold more records than
+   * one page after leaks), so deletes don't shift the pages being read.
+   */
+  async removeChallengeValues(
+    recordName: string,
+    values: string[],
+  ): Promise<void> {
+    const zoneId = this.configService.get<string>('KK_CLOUDFLARE_ZONE_ID');
+    const remove = new Set(values);
+
+    const ids: string[] = [];
+    for await (const record of this.client.dns.records.list({
+      zone_id: zoneId || '',
+      name: recordName as Cloudflare.DNS.Records.RecordListParams.Name,
+      type: 'TXT',
+    })) {
+      const value = unquoteTxt(record.content);
+      if (value !== undefined && remove.has(value)) ids.push(record.id);
+    }
+
+    for (const id of ids) {
+      await this.client.dns.records.delete(id, { zone_id: zoneId || '' });
     }
   }
 

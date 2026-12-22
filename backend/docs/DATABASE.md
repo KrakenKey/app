@@ -279,6 +279,22 @@ CREATE TABLE "aws_marketplace_registration" (
 
 ---
 
+### ACME Challenge TXT Seen
+
+When the hourly challenge sweeper (`ChallengeRecordSweeperService`) first saw each challenge TXT value in the auth zone, for DNS providers that keep no creation time (Route53). A value is removed an hour after it was first seen, unless a certificate in flight uses its record. Rows for values gone from the zone are deleted on the next run. Unused with Cloudflare, whose records carry `created_on`.
+
+```sql
+CREATE TABLE "acme_challenge_txt_seen" (
+  "recordName" VARCHAR NOT NULL,                  -- lowercased, no trailing dot
+  "value" VARCHAR NOT NULL,
+  "firstSeenAt" TIMESTAMP NOT NULL,
+  "lastSeenAt" TIMESTAMP NOT NULL,                -- indexed
+  PRIMARY KEY ("recordName", "value")
+);
+```
+
+---
+
 ### Organization
 
 Teams with role-based access control. Requires the Pro plan or higher.
