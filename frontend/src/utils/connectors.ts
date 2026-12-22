@@ -13,19 +13,10 @@ import type {
 } from '@krakenkey/shared';
 
 type BadgeVariant =
-  | 'success'
-  | 'ok'
-  | 'warning'
-  | 'danger'
-  | 'info'
-  | 'neutral';
+  'success' | 'ok' | 'warning' | 'danger' | 'info' | 'neutral';
 
 export type ConnectorStatus =
-  | 'waiting'
-  | 'expired'
-  | 'active'
-  | 'stale'
-  | 'revoked';
+  'waiting' | 'expired' | 'active' | 'stale' | 'revoked';
 
 const STALE_AFTER_MS = CONNECTOR_STALE_AFTER_HOURS * 60 * 60 * 1000;
 
@@ -69,12 +60,7 @@ export function connectorStatus(
  * failed to deploy to a target still needs someone.
  */
 export type ConnectorHealth =
-  | 'failing'
-  | 'stale'
-  | 'healthy'
-  | 'waiting'
-  | 'expired'
-  | 'revoked';
+  'failing' | 'stale' | 'healthy' | 'waiting' | 'expired' | 'revoked';
 
 export const CONNECTOR_HEALTH_LABEL: Record<ConnectorHealth, string> = {
   failing: 'Targets failing',

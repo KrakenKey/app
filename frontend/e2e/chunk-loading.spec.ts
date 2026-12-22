@@ -25,6 +25,43 @@ test.describe('Loading pages on demand', () => {
     ).toEqual([]);
   });
 
+  test('the page retries when the app itself is not there yet', async ({
+    page,
+  }) => {
+    let requests = 0;
+    await page.route('**/src/main.tsx*', (route) => {
+      requests++;
+      return requests <= 2 ? route.fulfill({ status: 404 }) : route.continue();
+    });
+
+    await page.goto('/');
+    await expect(page.getByRole('button', { name: 'Login' })).toBeVisible({
+      timeout: 15_000,
+    });
+    expect(requests).toBe(3);
+  });
+
+  test('the page stops retrying and says so when the app stays away', async ({
+    page,
+  }) => {
+    await page.addInitScript(() =>
+      sessionStorage.setItem(
+        'kk_entry_reloads',
+        JSON.stringify({ count: 5, at: Date.now() }),
+      ),
+    );
+    let requests = 0;
+    await page.route('**/src/main.tsx*', (route) => {
+      requests++;
+      return route.fulfill({ status: 404 });
+    });
+
+    await page.goto('/');
+    await expect(page.getByText('KrakenKey could not load')).toBeVisible();
+    await page.waitForTimeout(3000);
+    expect(requests).toBe(1);
+  });
+
   test('a page whose chunk is gone after a deploy opens after a reload', async ({
     page,
   }) => {

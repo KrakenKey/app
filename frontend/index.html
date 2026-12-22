@@ -5,6 +5,52 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>KrakenKey</title>
+    <script>
+      // While a deploy replaces the servers, this page can name a bundle that
+      // the server answering the next request doesn't have. Nothing of the app
+      // runs then, so retry from here: 5 reloads over about 30 seconds.
+      // Pages loaded later are handled in src/utils/lazyPage.ts.
+      window.addEventListener(
+        'error',
+        function (event) {
+          var el = event.target;
+          var isBundle =
+            (el.tagName === 'SCRIPT' && el.type === 'module') ||
+            (el.tagName === 'LINK' && el.rel === 'stylesheet');
+          var url = isBundle && (el.src || el.href);
+          if (!url || url.indexOf(location.origin + '/') !== 0) return;
+          var root = document.getElementById('root');
+          if (window.kkReloading || (root && root.childElementCount)) return;
+          window.kkReloading = true;
+
+          var key = 'kk_entry_reloads';
+          var tries = 5;
+          try {
+            var last = JSON.parse(sessionStorage.getItem(key)) || {};
+            if (Date.now() - last.at < 60000) tries = last.count;
+            else tries = 0;
+            sessionStorage.setItem(
+              key,
+              JSON.stringify({ count: tries + 1, at: Date.now() }),
+            );
+          } catch (e) {
+            // Without storage there is no way to tell a first try from a loop
+          }
+          if (tries < 5) {
+            setTimeout(
+              function () {
+                location.reload();
+              },
+              2000 * (tries + 1),
+            );
+          } else {
+            document.body.textContent =
+              'KrakenKey could not load. Reload the page in a minute.';
+          }
+        },
+        true,
+      );
+    </script>
 
     <!-- Fonts: same as marketing site -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />

@@ -8,6 +8,8 @@
  * POC validation tests available via: yarn test:poc
  */
 
+// @peculiar/x509 needs it, and it has to load first.
+import 'reflect-metadata';
 import * as x509 from '@peculiar/x509';
 import type {
   KeyType,

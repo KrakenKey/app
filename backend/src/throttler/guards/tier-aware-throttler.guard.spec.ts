@@ -129,6 +129,19 @@ describe('TierAwareThrottlerGuard', () => {
       expect(tracker).toBe('user:user-456');
     });
 
+    it('tracks IPv6 clients by their /64 network', async () => {
+      const track = (ip: string) =>
+        (guard as any).getTracker({ headers: {}, ip }) as Promise<string>;
+
+      expect(await track('2001:db8:1:2::1')).toBe(
+        await track('2001:db8:1:2:ffff::9'),
+      );
+      expect(await track('2001:db8:1:2::1')).not.toBe(
+        await track('2001:db8:1:3::1'),
+      );
+      expect(await track('::ffff:1.2.3.4')).toBe('1.2.3.4');
+    });
+
     it('should fall back to IP when no auth header', async () => {
       const req = { headers: {}, ip: '1.2.3.4' };
 
