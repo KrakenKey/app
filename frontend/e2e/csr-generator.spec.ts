@@ -15,7 +15,7 @@ test.describe('CSR Generator', () => {
       if (route.request().method() === 'POST') {
         return route.fulfill({
           status: 201,
-          json: { id: 'cert_new', status: 'pending' },
+          json: { id: 3, status: 'pending' },
         });
       }
       return route.fallback();
@@ -122,7 +122,12 @@ test.describe('CSR Generator', () => {
     await expect(continueBtn).toBeEnabled({ timeout: 2000 });
     await continueBtn.click();
 
-    // CSR preview should be visible with "CSR Generated" heading
-    await expect(page.getByText('CSR Generated Successfully')).toBeVisible();
+    // The CSR lands in the request form, ready to submit
+    await expect(
+      page.getByRole('textbox', { name: 'Certificate signing request' }),
+    ).toHaveValue(/^-----BEGIN CERTIFICATE REQUEST-----/);
+    await expect(
+      page.getByRole('button', { name: 'Submit CSR' }),
+    ).toBeEnabled();
   });
 });
