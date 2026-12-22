@@ -1,4 +1,5 @@
 import {
+  BadGatewayException,
   BadRequestException,
   ForbiddenException,
   Injectable,
@@ -325,7 +326,20 @@ export class AuthService implements OnModuleInit {
 
     if (!response.ok) {
       const errorText = await response.text();
-      throw new Error(`Failed to exchange code for token: ${errorText}`);
+      // invalid_grant (RFC 6749, section 5.2): the code expired, was already
+      // used or isn't one of ours. Signing in again fixes it. Anything else,
+      // such as a wrong client secret or Authentik being down, is our problem.
+      if (response.status === 400 && errorText.includes('invalid_grant')) {
+        throw new UnauthorizedException(
+          'This sign-in has expired or was already completed. Please sign in again.',
+        );
+      }
+      Logger.error(
+        `AuthService: token exchange failed (${response.status}): ${errorText}`,
+      );
+      throw new BadGatewayException(
+        'The sign-in service did not accept the request. Please try again later.',
+      );
     }
 
     const data = (await response.json()) as AuthCallbackResponse;

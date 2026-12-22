@@ -147,7 +147,7 @@ describe('Auth (e2e)', () => {
           );
         }));
 
-    it('returns 500 when code exchange fails', async () => {
+    it('returns 500 without the error text on an unexpected failure', async () => {
       mockAuthService.handleCallback.mockRejectedValueOnce(
         new Error('Failed to exchange code'),
       );
@@ -156,7 +156,10 @@ describe('Auth (e2e)', () => {
         .get('/auth/callback')
         .set('Cookie', 'oauth_state=some-state')
         .query({ code: 'bad-code', state: 'some-state' })
-        .expect(500);
+        .expect(500)
+        .expect((res) => {
+          expect(res.body.message).toBe('Internal server error');
+        });
     });
   });
 

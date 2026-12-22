@@ -145,8 +145,10 @@ describe('HttpExceptionFilter', () => {
     expect(body).not.toHaveProperty('limit');
   });
 
-  it('handles non-HttpException errors with 500 status', () => {
-    const exception = new Error('Something broke');
+  it('answers 500 without the message of an unexpected error', () => {
+    const exception = new TypeError(
+      'connect ECONNREFUSED 172.25.0.4:5432 (user kk_app)',
+    );
 
     filter.catch(exception, mockHost);
 
@@ -154,8 +156,8 @@ describe('HttpExceptionFilter', () => {
     expect(mockResponse.json).toHaveBeenCalledWith(
       expect.objectContaining({
         statusCode: 500,
-        message: 'Something broke',
-        error: 'Error',
+        message: 'Internal server error',
+        error: 'Internal Server Error',
       }),
     );
   });

@@ -122,11 +122,11 @@ export class HttpExceptionFilter implements ExceptionFilter {
           codeFields = pickKeyAlgorithmFields(responseObj);
         }
       }
-    } else if (exception instanceof Error) {
-      message = exception.message;
-      // A client error keeps the reason phrase of its status, like the rest.
-      if (clientError === null) error = exception.name;
+    } else if (clientError !== null) {
+      message = (exception as Error).message;
     }
+    // Anything else is unexpected. Its message can hold SQL, hostnames or an
+    // upstream service's answer, so it is only logged.
 
     // Log the error (useful for debugging)
     if (status >= 500) {
