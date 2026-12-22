@@ -1,3 +1,4 @@
+import { FunnelService } from '../../funnel/funnel.service';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -25,10 +26,16 @@ export class AccountDeletionService {
     @InjectRepository(Feedback)
     private readonly feedbackRepo: Repository<Feedback>,
     private readonly acmeIssuer: AcmeIssuerStrategy,
+    private readonly funnel: FunnelService,
   ) {}
 
   async deleteAccount(userId: string) {
-    const user = await this.usersRepo.findOneBy({ id: userId });
+    // isInternal is not selected by default; the funnel event needs it, and
+    // the row is gone by the time the event is recorded.
+    const user = await this.usersRepo.findOne({
+      where: { id: userId },
+      select: { id: true, isInternal: true },
+    });
     if (!user) {
       throw new NotFoundException(`User #${userId} not found`);
     }
@@ -66,6 +73,10 @@ export class AccountDeletionService {
 
     // 6. Delete user
     await this.usersRepo.delete(userId);
+
+    // Only once the account is really gone, and not awaited: a slow mail
+    // server must not hold up the deletion.
+    void this.funnel.record('account.deleted', userId, {}, { user });
 
     this.logger.log(
       `Account deleted: user=${userId}, certsRevoked=${certsRevoked}, issuedCerts=${issuedCerts.length}`,

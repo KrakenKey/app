@@ -5,7 +5,13 @@ import { PublicScanService } from './public-scan.service';
 
 describe('PublicScanService', () => {
   const post = jest.fn();
-  const service = new PublicScanService({ post } as never);
+  const publicScansTotal = { inc: jest.fn() };
+  const service = new PublicScanService(
+    { post } as never,
+    {
+      publicScansTotal,
+    } as never,
+  );
 
   afterEach(() => {
     jest.restoreAllMocks();
@@ -16,6 +22,22 @@ describe('PublicScanService', () => {
     await expect(service.scan({ hostname: '1.1.1.1' })).rejects.toThrow(
       'Raw IP addresses are not allowed',
     );
+    expect(publicScansTotal.inc).toHaveBeenLastCalledWith({
+      result: 'refused',
+    });
+  });
+
+  it('counts scanner failures as errors', async () => {
+    jest.spyOn(dns, 'resolve4').mockResolvedValue(['93.184.216.34']);
+    jest.spyOn(dns, 'resolve6').mockResolvedValue([]);
+    post.mockImplementation(() => {
+      throw new Error('scanner down');
+    });
+
+    await expect(service.scan({ hostname: 'example.com' })).rejects.toThrow(
+      'Scanner is temporarily unavailable',
+    );
+    expect(publicScansTotal.inc).toHaveBeenLastCalledWith({ result: 'error' });
   });
 
   it('refuses hosts that resolve to private addresses', async () => {
@@ -67,5 +89,6 @@ describe('PublicScanService', () => {
       port: 443,
       sni: 'example.com',
     });
+    expect(publicScansTotal.inc).toHaveBeenLastCalledWith({ result: 'ok' });
   });
 });

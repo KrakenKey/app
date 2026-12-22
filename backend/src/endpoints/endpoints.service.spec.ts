@@ -1,3 +1,4 @@
+import { FunnelService } from '../funnel/funnel.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { NotFoundException, HttpException } from '@nestjs/common';
@@ -12,6 +13,7 @@ import { BillingService } from '../billing/billing.service';
 
 describe('EndpointsService', () => {
   let service: EndpointsService;
+  let funnel: FunnelService;
   let endpointRepo: Record<string, jest.Mock>;
   let hostedRegionRepo: Record<string, jest.Mock>;
   let scanResultRepo: Record<string, jest.Mock>;
@@ -84,6 +86,14 @@ describe('EndpointsService', () => {
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
+        {
+          provide: FunnelService,
+          useValue: {
+            record: jest.fn().mockResolvedValue(undefined),
+            markFirst: jest.fn().mockResolvedValue(false),
+            isInternalEmail: jest.fn(() => false),
+          },
+        },
         EndpointsService,
         {
           provide: getRepositoryToken(Endpoint),
@@ -132,6 +142,7 @@ describe('EndpointsService', () => {
     }).compile();
 
     service = module.get<EndpointsService>(EndpointsService);
+    funnel = module.get(FunnelService);
   });
 
   describe('create', () => {
@@ -150,6 +161,9 @@ describe('EndpointsService', () => {
       expect(result.host).toBe('example.com');
       expect(endpointRepo.create).toHaveBeenCalled();
       expect(endpointRepo.save).toHaveBeenCalled();
+      expect(funnel.record).toHaveBeenCalledWith('endpoint.created', userId, {
+        hosted: false,
+      });
     });
 
     it('should return existing endpoint on duplicate', async () => {

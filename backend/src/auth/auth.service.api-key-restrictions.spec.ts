@@ -41,6 +41,7 @@ describe('AuthService API key scopes and restrictions', () => {
       billing as any,
       {} as any,
       { shouldNotifyExpiredKeyUse: jest.fn() } as any,
+      { record: jest.fn(), isInternalEmail: () => false } as any,
     );
   });
 
@@ -167,6 +168,7 @@ describe('AuthService short-lived keys', () => {
       {} as any,
       {} as any,
       {} as any,
+      { record: jest.fn(), isInternalEmail: () => false } as any,
     );
     const before = Date.now();
     const res = await service.createEphemeralApiKey(
@@ -207,6 +209,7 @@ describe('AuthService short-lived keys', () => {
       {} as any,
       {} as any,
       {} as any,
+      { record: jest.fn(), isInternalEmail: () => false } as any,
     );
     await service.createEphemeralApiKey(
       'u1',
@@ -241,6 +244,7 @@ describe('AuthService short-lived keys', () => {
       {} as any,
       {} as any,
       {} as any,
+      { record: jest.fn(), isInternalEmail: () => false } as any,
     );
     await expect(service.revokeConnectorKeys('c1')).resolves.toBe(2);
     expect(keyRepo.update).toHaveBeenCalledWith(
@@ -270,6 +274,7 @@ describe('AuthService short-lived keys', () => {
       } as any,
       {} as any,
       {} as any,
+      { record: jest.fn(), isInternalEmail: () => false } as any,
     );
     const profile = await service.getFullProfile('u1');
     expect(profile.resourceCounts.apiKeys).toBe(1);
@@ -294,6 +299,7 @@ describe('AuthService short-lived keys', () => {
       {} as any,
       {} as any,
       {} as any,
+      { record: jest.fn(), isInternalEmail: () => false } as any,
     );
     const h = service.hmacSecret('kkce_abc');
     expect(h).toBe(
@@ -322,6 +328,7 @@ describe('AuthService short-lived keys', () => {
       {} as any,
       {} as any,
       security as any,
+      { record: jest.fn(), isInternalEmail: () => false } as any,
     );
     await expect(
       service.validateApiKey('kk_x', { ip: '1.2.3.4' }),
@@ -354,6 +361,7 @@ describe('AuthService short-lived keys', () => {
         {} as any,
         {} as any,
         { shouldNotifyExpiredKeyUse: jest.fn() } as any,
+        { record: jest.fn(), isInternalEmail: () => false } as any,
       );
       // Thrown, not null: ApiKeyStrategy only records a lockout failure
       // when validateApiKey returns null
@@ -382,6 +390,7 @@ describe('AuthService short-lived keys', () => {
       {} as any,
       {} as any,
       {} as any,
+      { record: jest.fn(), isInternalEmail: () => false } as any,
     );
     await expect(service.validateApiKey('kk_x')).resolves.toBeNull();
   });

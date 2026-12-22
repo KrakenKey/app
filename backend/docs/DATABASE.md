@@ -37,6 +37,13 @@ CREATE TABLE "user" (
   "createdAt" TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   "autoRenewalConfirmedAt" TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   "autoRenewalReminderSentAt" TIMESTAMP,
+  "firstDomainAddedAt" TIMESTAMP,                 -- Milestones, each set once
+  "firstDomainVerifiedAt" TIMESTAMP,              -- (hidden from API)
+  "firstCertIssuedAt" TIMESTAMP,
+  "firstCertRenewedAt" TIMESTAMP,                 -- (hidden from API)
+  "firstPaidAt" TIMESTAMP,                        -- Own plan, or of an organization the user owns (hidden from API)
+  "isInternal" BOOLEAN NOT NULL DEFAULT FALSE,    -- Matches KK_INTERNAL_USER_EMAILS; left out of funnel counts (hidden from API)
+  "onboardingEmailSentAt" TIMESTAMP,
   "role" VARCHAR,                                 -- org role: owner/admin/member/viewer
   "organizationId" UUID REFERENCES organization(id) ON DELETE CASCADE
 );
@@ -60,6 +67,7 @@ CREATE TABLE "domain" (
   "hostname" VARCHAR NOT NULL,                    -- FQDN (max 253 chars)
   "verificationCode" VARCHAR NOT NULL,            -- DNS TXT value (hidden from API)
   "isVerified" BOOLEAN DEFAULT FALSE,
+  "verifiedAt" TIMESTAMP,                         -- Last passed verification; createdAt for domains verified before the column existed
   "verificationCheckFailures" INTEGER NOT NULL DEFAULT 0, -- consecutive re-checks with no DNS answer (hidden from API)
   "userId" TEXT NOT NULL REFERENCES "user"(id),
   "createdAt" TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -502,6 +510,27 @@ CREATE TABLE "connector_deployment" (
 );
 CREATE INDEX "IDX_connector_deployment_certificateId" ON "connector_deployment" ("certificateId");
 ```
+
+---
+
+### FunnelEvent
+
+Append-only log of account milestones and actions, for the operator. Written by `FunnelService` (`src/funnel/`); not exposed by the API.
+
+```sql
+CREATE TABLE "funnel_events" (
+  "id" BIGSERIAL PRIMARY KEY,
+  "userId" TEXT REFERENCES "user"("id") ON DELETE SET NULL, -- NULL once the account is deleted
+  "event" VARCHAR(48) NOT NULL,                   -- e.g. account.signed_up, domain.verified, cert.issued
+  "occurredAt" TIMESTAMPTZ NOT NULL DEFAULT now(),
+  "props" JSONB NOT NULL DEFAULT '{}'             -- Allowlisted per event (FUNNEL_EVENT_PROPS); no hostnames, emails or IPs
+);
+
+CREATE INDEX "IDX_funnel_events_event_occurredAt" ON "funnel_events"("event", "occurredAt");
+CREATE INDEX "IDX_funnel_events_userId" ON "funnel_events"("userId");
+```
+
+Rows older than 400 days are deleted daily at 04:45 UTC. Internal accounts (`isInternal`) get no rows.
 
 ---
 

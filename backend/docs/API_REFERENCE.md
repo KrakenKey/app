@@ -362,6 +362,7 @@ List all domains for the current user (or organization).
     "id": "uuid",
     "hostname": "example.com",
     "isVerified": true,
+    "verifiedAt": "2026-03-27T10:05:00.000Z",
     "verificationCode": "krakenkey-site-verification=abc123...",
     "createdAt": "2026-03-27T10:00:00.000Z",
     "updatedAt": "2026-03-27T10:00:00.000Z"
@@ -392,7 +393,7 @@ Get a specific domain.
 
 Trigger DNS TXT verification for a domain. Checks for the verification code in DNS TXT records.
 
-**Response** (200): Updated domain object with `isVerified: true` on success.
+**Response** (200): Updated domain object with `isVerified: true` and `verifiedAt` set on success.
 
 **Error** (400): Verification failed. The `message` says which case applies:
 

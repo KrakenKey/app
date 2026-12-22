@@ -1,3 +1,4 @@
+import { MetricsService } from '../metrics/metrics.service';
 import {
   Injectable,
   BadRequestException,
@@ -17,11 +18,24 @@ export interface ScanHostOptions {
 
 @Injectable()
 export class PublicScanService {
-  constructor(private readonly httpService: HttpService) {}
+  constructor(
+    private readonly httpService: HttpService,
+    private readonly metrics: MetricsService,
+  ) {}
 
-  scan(dto: PublicScanRequestDto): Promise<PublicScanResponse> {
+  /** The public (no sign-in) scan route; reports use scanHost directly. */
+  async scan(dto: PublicScanRequestDto): Promise<PublicScanResponse> {
     const { hostname, port = 443 } = dto;
-    return this.scanHost(hostname, port);
+    try {
+      const result = await this.scanHost(hostname, port);
+      this.metrics.publicScansTotal.inc({ result: 'ok' });
+      return result;
+    } catch (err) {
+      this.metrics.publicScansTotal.inc({
+        result: err instanceof BadRequestException ? 'refused' : 'error',
+      });
+      throw err;
+    }
   }
 
   /**
