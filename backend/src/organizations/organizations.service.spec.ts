@@ -739,6 +739,23 @@ describe('OrganizationsService', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
+    it.each(['member', 'viewer'])(
+      'should refuse a %s removing someone else',
+      async (role) => {
+        mockUserRepo.findOne.mockReset();
+        mockUserRepo.findOne.mockResolvedValueOnce({
+          id: 'actor',
+          organizationId: orgId,
+          role,
+        });
+
+        await expect(
+          service.removeMember(orgId, 'actor', 'target'),
+        ).rejects.toThrow(ForbiddenException);
+        expect(mockUserRepo.update).not.toHaveBeenCalled();
+      },
+    );
+
     it('should allow self-removal without admin check', async () => {
       // Reset mock to track calls fresh
       mockUserRepo.findOne.mockReset();

@@ -196,6 +196,8 @@ export class OrganizationsController {
   /**
    * Remove a member from the organization.
    * Caller must be an owner or admin, or the member removing themselves.
+   * Every role is let in so that anyone can leave; the service refuses a
+   * member or viewer removing someone else, and the owner leaving.
    */
   @Delete(':id/members/:userId')
   @SessionOnly()
@@ -204,8 +206,12 @@ export class OrganizationsController {
   @ApiParam({ name: 'userId', description: 'User ID to remove' })
   @ApiResponse({ status: 204, description: 'Member removed' })
   @ApiResponse({ status: 400, description: 'Cannot remove the owner' })
+  @ApiResponse({
+    status: 403,
+    description: 'Only owners and admins can remove someone else',
+  })
   @ApiResponse({ status: 404, description: 'Member not found in org' })
-  @Roles('owner', 'admin', 'member')
+  @Roles('owner', 'admin', 'member', 'viewer')
   @HttpCode(HttpStatus.NO_CONTENT)
   @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_WRITE)
   removeMember(

@@ -89,11 +89,13 @@ All errors follow a consistent JSON format:
 |------|---------|
 | 200 | Success (GET, PATCH, DELETE) |
 | 201 | Created (POST) |
-| 400 | Validation failure or invalid input |
+| 400 | Validation failure or invalid input, including malformed JSON or a body that doesn't match its `Content-Encoding` |
 | 401 | Missing or invalid authentication |
 | 403 | Insufficient permissions (wrong role) |
 | 404 | Resource not found |
 | 409 | Conflict (duplicate resource) |
+| 413 | Request body too large (100 kB, or 2 MB for connector reports and config summaries) |
+| 415 | Unsupported `Content-Encoding` or charset |
 | 422 | Validation errors (detailed) |
 | 429 | Rate limit exceeded |
 | 500 | Internal server error |
@@ -830,7 +832,7 @@ Withdraw a pending invitation. Requires `owner` or `admin` role. Dashboard sessi
 
 ### DELETE /organizations/:id/members/:userId
 
-Remove a member. Admins can remove non-owners; members can remove themselves.
+Remove a member. Owners and admins can remove non-owners; members and viewers can only remove themselves (leave the organization), and get `403` for anyone else. The owner can't leave without transferring ownership first (`400`).
 
 ### PATCH /organizations/:id
 
