@@ -462,8 +462,15 @@ export function computeAttention(input: HealthInput): AttentionItem[] {
     }
   }
 
+  // An offline probe matters only while an active endpoint relies on it. A
+  // retired one can't be deleted, so it would be listed forever.
+  const probesInUse = new Set(
+    input.endpoints
+      .filter((ep) => ep.isActive)
+      .flatMap((ep) => ep.probeAssignments?.map((a) => a.probeId) ?? []),
+  );
   for (const probe of input.probes) {
-    if (probe.status !== 'stale') continue;
+    if (probe.status !== 'stale' || !probesInUse.has(probe.id)) continue;
     items.push({
       id: `probe-${probe.id}`,
       severity: 'warning',

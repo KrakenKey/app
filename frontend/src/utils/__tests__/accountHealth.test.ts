@@ -294,7 +294,12 @@ describe('ordering and actions', () => {
   it('offers a scan for unreachable endpoints and names stale probes', () => {
     const items = computeAttention({
       ...empty,
-      endpoints: [endpoint({ port: 8443 })],
+      endpoints: [
+        endpoint({
+          port: 8443,
+          probeAssignments: [{ id: 'a1', endpointId: 'ep1', probeId: 'p1' }],
+        }),
+      ],
       latestResults: {
         ep1: [scan({ connectionSuccess: false, connectionError: 'timeout' })],
       },
@@ -319,6 +324,29 @@ describe('ordering and actions', () => {
       area: 'endpoints',
       summary: 'Offline, last reported 1 day ago',
     });
+  });
+
+  it('leaves out stale probes that no active endpoint uses', () => {
+    const probe = (id: string) => ({
+      id,
+      name: id,
+      mode: 'connected' as const,
+      status: 'stale' as const,
+      lastSeenAt: inDays(-90),
+    });
+    const items = computeAttention({
+      ...empty,
+      endpoints: [
+        endpoint({
+          isActive: false,
+          probeAssignments: [
+            { id: 'a1', endpointId: 'ep1', probeId: 'on-disabled' },
+          ],
+        }),
+      ],
+      probes: [probe('on-disabled'), probe('unassigned')],
+    });
+    expect(items).toEqual([]);
   });
 });
 
