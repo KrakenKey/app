@@ -11,6 +11,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import 'reflect-metadata';
 import * as x509 from '@peculiar/x509';
 import {
   isBrowserCompatible,

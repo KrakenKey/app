@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@krakenkey/shared": "file:../shared",
-    "@peculiar/x509": "^1.12.3",
+    "@peculiar/x509": "^2.2.0",
     "@stripe/stripe-js": "^8.9.0",
     "@tailwindcss/vite": "^4.3.5",
     "axios": "^1.22.0",
@@ -26,6 +26,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.8",
+    "reflect-metadata": "^0.2.2",
     "tailwindcss": "^4.2.1"
   },
   "devDependencies": {
