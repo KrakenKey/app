@@ -1,0 +1,170 @@
+# Dependabot version updates. Options:
+# https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
+#
+# Minor and patch updates come as one pull request per ecosystem, majors on
+# their own. A pull request that changes an image needs the deploy:dev label
+# before it can merge, like any other, and merging it deploys to prd.
+#
+# Dependabot only looks at a package's newest allowed version. While a major
+# is available and not ignored here, that package gets no minor or patch
+# updates, so close a major you don't want and add it to `ignore`.
+# `ignore` with `update-types` never holds back a security update.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories:
+      - /backend
+      - /frontend
+      - /shared
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+    cooldown:
+      default-days: 3
+      semver-major-days: 14
+    # One slot for the grouped pull request, the rest for majors. Majors left
+    # open use up the slots, and then the grouped one stops coming too.
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      npm-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      # Each of these families only works with matching majors.
+      react-major:
+        patterns: [react, react-dom, "@types/react", "@types/react-dom"]
+        update-types: [major]
+      tailwind-major:
+        patterns: [tailwindcss, "@tailwindcss/*"]
+        update-types: [major]
+      jest-major:
+        patterns: [jest, ts-jest, "@types/jest"]
+        update-types: [major]
+    ignore:
+      # Follows the Node.js major the images run, not the newest types.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # typescript-eslint 8 and ts-jest 29 don't accept TypeScript 7, and
+      # ts-loader 10 needs it.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+      - dependency-name: ts-loader
+        update-types: ["version-update:semver-major"]
+      # NestJS and what plugs into it move together in one planned change:
+      # @nest-lab/throttler-storage-redis stops at NestJS 11, @nestjs/bullmq
+      # and @nestjs/typeorm limit the bullmq and typeorm majors, and bullmq
+      # and typeorm have scoped entries in `resolutions` to revisit.
+      - dependency-name: "@nestjs/*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@nest-lab/*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: typeorm
+        update-types: ["version-update:semver-major"]
+      - dependency-name: bullmq
+        update-types: ["version-update:semver-major"]
+      - dependency-name: ioredis
+        update-types: ["version-update:semver-major"]
+      # eslint 10 means moving backend and frontend to it together.
+      - dependency-name: eslint
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@eslint/js"
+        update-types: ["version-update:semver-major"]
+      # One vite for the whole tree: `resolutions` in frontend/package.json
+      # pins it because yarn 1 can't link two (#99). The plugins, vitest and
+      # jest-dom each want specific vite or vitest majors.
+      - dependency-name: vite
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@vitejs/*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: vitest
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@vitest/*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@testing-library/jest-dom"
+        update-types: ["version-update:semver-major"]
+
+  # Base images. nginx:alpine has no version in its tag, so Dependabot leaves
+  # it alone; every build pulls the current one.
+  - package-ecosystem: docker
+    directories:
+      - /backend
+      - /frontend
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+    # Docker, Compose, Actions and pre-commit have no per-semver cooldown.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      docker-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # Node.js is also pinned in every setup-node step, which Dependabot
+      # can't see: set the same version there in the pull request that bumps
+      # the images. A new major is a planned change with @types/node.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+
+  # The dev container only; nothing here is deployed.
+  - package-ecosystem: docker-compose
+    directory: /.devcontainer
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      devcontainer:
+        patterns: ["*"]
+    ignore:
+      # Same major as production; the data volume doesn't survive a new one.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: ci
+    groups:
+      actions-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      # Actions are pinned to a major tag, so nearly every update is a major.
+      # One pull request, not one per action: each that touches an image
+      # workflow rebuilds and redeploys.
+      actions-major:
+        patterns: ["*"]
+        update-types: [major]
+
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 1
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      pre-commit:
+        patterns: ["*"]
