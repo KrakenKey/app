@@ -336,11 +336,14 @@ CREATE TABLE "organization_invitation" (
   "role" VARCHAR(16) NOT NULL,                                             -- admin/member/viewer
   "invitedById" TEXT REFERENCES "user"("id") ON DELETE SET NULL,
   "createdAt" TIMESTAMP NOT NULL DEFAULT now(),
-  "expiresAt" TIMESTAMP NOT NULL,
+  "tokenHash" VARCHAR(64),                                                 -- SHA-256 of the token in the emailed link (hidden from API)
+  "tokenExpiresAt" TIMESTAMP,                                              -- when the link stops working
+  "expiresAt" TIMESTAMP NOT NULL,                                          -- read by releases without emailed links only; always in the past
   CONSTRAINT "UQ_organization_invitation_org_user" UNIQUE ("organizationId", "userId")
 );
 
 CREATE INDEX "IDX_organization_invitation_userId" ON "organization_invitation" ("userId");
+CREATE UNIQUE INDEX "UQ_organization_invitation_tokenHash" ON "organization_invitation" ("tokenHash");
 ```
 - Has one `Subscription`
 

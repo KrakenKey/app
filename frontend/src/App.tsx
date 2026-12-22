@@ -15,6 +15,9 @@ import { PageBoundary } from './components/PageBoundary';
 import { lazyPage } from './utils/lazyPage';
 import Home from './pages/Home';
 import Callback from './pages/Callback';
+// Not a chunk of its own: with an expired session the API client leaves for
+// the home page at once, and this page has to remember its link before that.
+import Invitation from './pages/Invitation';
 
 // The sign-in pages above are in the entry bundle; every other page is a
 // chunk of its own, loaded when it is first opened.
@@ -68,6 +71,7 @@ function AppRoutes() {
       <Route path="/device" element={<Device />} />
       <Route path="/marketplace" element={<Marketplace />} />
       <Route path="/aws-marketplace" element={<AwsMarketplace />} />
+      <Route path="/invitation" element={<Invitation />} />
       <Route path="/r/:token" element={<SharedReport />} />
       {/* One layout for both, so moving between them keeps its health data */}
       <Route

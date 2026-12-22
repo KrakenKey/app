@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { test, expect, authenticateAs, api } from './fixtures/auth';
 import {
   mockOrg,
@@ -367,27 +368,43 @@ test.describe('Organizations — invitations', () => {
     expiresAt: '2099-12-08T00:00:00.000Z',
   };
 
-  test('a user joins only after accepting and confirming', async ({ page }) => {
+  const TOKEN = 'dGVzdC1pbnZpdGF0aW9uLXRva2Vu';
+
+  /** Mocks the API for the invited user; returns what it received. */
+  async function mockInvitee(page: Page) {
     const user = await authenticateAs(page, {
       plan: 'free',
       organizationId: null,
       role: null,
     });
-    let accepted = false;
+    const seen: { urls: string[]; accepted: unknown } = {
+      urls: [],
+      accepted: null,
+    };
+    page.on('request', (req) => {
+      seen.urls.push(req.url(), req.headers()['referer'] ?? '');
+    });
     await page.route(api('/organizations/invitations'), (route) =>
-      route.fulfill({ status: 200, json: accepted ? [] : [invitation] }),
+      route.fulfill({
+        status: 200,
+        json: seen.accepted
+          ? []
+          : [{ id: invitation.id, expiresAt: invitation.expiresAt }],
+      }),
     );
-    await page.route(
-      api(`/organizations/invitations/${invitation.id}/accept`),
-      (route) => {
-        accepted = true;
-        return route.fulfill({ status: 204 });
-      },
+    await page.route(api('/organizations/invitations/view'), (route) =>
+      route.request().postDataJSON().token === TOKEN
+        ? route.fulfill({ status: 200, json: invitation })
+        : route.fulfill({ status: 404, json: { message: 'Not found' } }),
     );
+    await page.route(api('/organizations/invitations/accept'), (route) => {
+      seen.accepted = route.request().postDataJSON();
+      return route.fulfill({ status: 204 });
+    });
     await page.route('**/auth/profile', (route) =>
       route.fulfill({
         status: 200,
-        json: accepted
+        json: seen.accepted
           ? { ...user, organizationId: mockOrg.id, role: 'member' }
           : user,
       }),
@@ -395,20 +412,94 @@ test.describe('Organizations — invitations', () => {
     await page.route(api('/organizations/' + mockOrg.id), (route) =>
       route.fulfill({ status: 200, json: mockOrg }),
     );
+    return seen;
+  }
+
+  test('a user joins from the emailed link, after seeing what it shares', async ({
+    page,
+  }) => {
+    const seen = await mockInvitee(page);
+
+    await page.goto(`/invitation#token=${TOKEN}`);
+    await expect(
+      page.getByRole('heading', { name: `Join ${mockOrg.name}?` }),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/your domains and certificates move to its owner/),
+    ).toBeVisible();
+    expect(seen.accepted).toBeNull();
+
+    await page.getByRole('button', { name: 'Join organization' }).click();
+    await expect(
+      page.getByRole('heading', { name: `You joined ${mockOrg.name}` }),
+    ).toBeVisible();
+    expect(seen.accepted).toEqual({ token: TOKEN });
+
+    await page.getByRole('link', { name: 'Go to the organization' }).click();
+    await expect(
+      page.getByRole('heading', { name: mockOrg.name }),
+    ).toBeVisible();
+    // The token is in no request URL and no Referer
+    expect(seen.urls.join('\n')).not.toContain(TOKEN);
+  });
+
+  test('an expired session signs in and comes back to the invitation', async ({
+    page,
+  }) => {
+    await mockInvitee(page);
+    let signedIn = false;
+    await page.route(api('/auth/profile'), (route) =>
+      signedIn
+        ? route.fallback()
+        : route.fulfill({ status: 401, json: { message: 'Unauthorized' } }),
+    );
+    await page.route(/\/auth\/callback\?/, (route) => {
+      if (route.request().resourceType() === 'document') {
+        return route.fallback();
+      }
+      signedIn = true;
+      return route.fulfill({
+        status: 200,
+        json: { access_token: 'fake-access-token', id_token: null },
+      });
+    });
+
+    await page.goto(`/invitation#token=${TOKEN}`);
+    // The API client sends an expired session to the home page
+    await page.waitForURL(/localhost:\d+\/$/);
+    // Authentik sends the browser back here after the sign-in
+    await page.goto('/auth/callback?code=test_auth_code');
+
+    await expect(
+      page.getByRole('heading', { name: `Join ${mockOrg.name}?` }),
+    ).toBeVisible();
+    expect(new URL(page.url()).hash).toBe(`#token=${TOKEN}`);
+  });
+
+  test('the dashboard says to check the email, and lets the user decline', async ({
+    page,
+  }) => {
+    await mockInvitee(page);
+    let declined = false;
+    await page.route(
+      api(`/organizations/invitations/${invitation.id}/decline`),
+      (route) => {
+        declined = true;
+        return route.fulfill({ status: 204 });
+      },
+    );
 
     await page.goto('/dashboard/organizations');
-    await page
-      .getByRole('button', { name: `Accept invitation to ${mockOrg.name}` })
-      .click();
-
-    const dialog = page.getByRole('dialog');
     await expect(
-      dialog.getByText(/your domains and certificates move to its owner/),
+      page.getByText('Check your email for an invitation'),
     ).toBeVisible();
-    expect(accepted).toBe(false);
-    await dialog.getByRole('button', { name: 'Join organization' }).click();
+    await expect(page.getByText(mockOrg.name)).toBeHidden();
+    await page.getByRole('button', { name: /^Decline the invitation/ }).click();
 
-    await expect.poll(() => accepted).toBe(true);
+    await expect.poll(() => declined).toBe(true);
+    await expect(
+      page.getByText('Check your email for an invitation'),
+    ).toBeHidden();
   });
 
   test('an owner sees and withdraws a pending invitation', async ({ page }) => {

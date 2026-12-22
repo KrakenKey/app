@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { getRepositoryToken } from '@nestjs/typeorm';
+import type { Repository } from 'typeorm';
 import * as nodemailer from 'nodemailer';
 import { EmailService } from './email.service';
 import type {
@@ -117,6 +118,78 @@ describe('EmailService', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  describe('sendOrgInvitation', () => {
+    const token = 'SECRET-invitation-token_123';
+    const ctx = {
+      username: 'sam',
+      email: 'sam@example.com',
+      organizationName: 'Acme',
+      inviterName: 'maya',
+      role: 'member',
+      expiresAt: new Date('2027-01-01'),
+      token,
+    };
+    let logged: string[];
+
+    beforeEach(() => {
+      logged = [];
+      for (const level of ['log', 'warn', 'error', 'debug'] as const) {
+        jest
+          .spyOn(Logger.prototype, level)
+          .mockImplementation((...args: unknown[]) => {
+            logged.push(args.map(String).join(' '));
+          });
+      }
+    });
+
+    it('puts the token in the link, after the #', async () => {
+      await expect(service.sendOrgInvitation(ctx)).resolves.toBe(true);
+      const mail = mockSendMail.mock.calls[0][0];
+      const link = `https://app.krakenkey.io/invitation#token=${token}`;
+      expect(mail.to).toBe('sam@example.com');
+      expect(mail.html).toContain(`href="${link}"`);
+      expect(mail.text).toContain(link);
+      expect(mail.subject).not.toContain(token);
+    });
+
+    it('reports a failure without logging the token, even when the server quotes it', async () => {
+      mockSendMail.mockRejectedValue(
+        Object.assign(
+          new Error(
+            `550 blocked https://app.krakenkey.io/invitation#token=${token}`,
+          ),
+          { code: 'EENVELOPE', responseCode: 550 },
+        ),
+      );
+      await expect(service.sendOrgInvitation(ctx)).resolves.toBe(false);
+      expect(logged.join('\n')).toContain('code=EENVELOPE smtp=550');
+      expect(logged.join('\n')).not.toContain(token);
+    });
+
+    it('gives up on a mail server that does not answer', async () => {
+      jest.useFakeTimers();
+      try {
+        mockSendMail.mockReturnValue(new Promise(() => undefined));
+        const sent = service.sendOrgInvitation(ctx);
+        await jest.advanceTimersByTimeAsync(20_000);
+        await expect(sent).resolves.toBe(false);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('reports that nothing was sent without SMTP', async () => {
+      mockConfigService.get.mockReturnValue(undefined);
+      const off = new EmailService(
+        mockConfigService as unknown as ConfigService,
+        mockUserRepo as unknown as Repository<User>,
+      );
+      expect(off.isConfigured).toBe(false);
+      await expect(off.sendOrgInvitation(ctx)).resolves.toBe(false);
+      expect(mockSendMail).not.toHaveBeenCalled();
+    });
   });
 
   describe('constructor', () => {

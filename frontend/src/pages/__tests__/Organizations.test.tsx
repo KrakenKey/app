@@ -17,7 +17,6 @@ const { orgService, authUser } = vi.hoisted(() => ({
     transferOwnership: vi.fn(),
     deleteOrganization: vi.fn(),
     fetchMyInvitations: vi.fn(),
-    acceptInvitation: vi.fn(),
     declineInvitation: vi.fn(),
     fetchOrgInvitations: vi.fn(),
     revokeInvitation: vi.fn(),
@@ -142,8 +141,26 @@ describe('Organizations', () => {
     );
     // The user is invited, not added: the toast says they have to accept
     expect(toast.success).toHaveBeenCalledWith(
-      'Invitation sent to sam@example.com. They join once they accept it.',
+      'Invitation sent to sam@example.com. They join once they accept it from the link in the email.',
     );
+  });
+
+  it('keeps the dialog open when the invitation email could not be sent', async () => {
+    const user = userEvent.setup();
+    const message = "The invitation email couldn't be sent";
+    orgService.inviteMember.mockRejectedValue({
+      response: { status: 503, data: { message } },
+    });
+    renderPage();
+    await screen.findByText('Maya Okafor');
+    await user.click(screen.getByRole('button', { name: 'Invite member' }));
+    const dialog = within(screen.getByRole('dialog'));
+    await user.type(dialog.getByRole('textbox'), 'sam@example.com');
+    await user.click(dialog.getByRole('button', { name: 'Invite' }));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(message));
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
   it('lists pending invitations for an owner and withdraws one', async () => {
@@ -180,35 +197,18 @@ describe('Organizations', () => {
       authUser.role = null as unknown as string;
       authUser.plan = 'free';
       authUser.id = 'usr_sam';
-      orgService.fetchMyInvitations.mockResolvedValue([invitation]);
+      orgService.fetchMyInvitations.mockResolvedValue([
+        { id: 'inv_1', expiresAt: '2026-12-08T00:00:00.000Z' },
+      ]);
     });
 
-    it('sees an invitation and joins only after confirming', async () => {
-      const user = userEvent.setup();
-      orgService.acceptInvitation.mockResolvedValue(undefined);
+    it('is sent to the email, and is not told who the invitation is from', async () => {
       renderPage();
 
-      await screen.findByText('Harborline IT');
+      await screen.findByText('Check your email for an invitation');
       expect(
-        screen.getByText(/Invited by maya \(maya@example.com\)/),
-      ).toBeInTheDocument();
-      await user.click(
-        screen.getByRole('button', {
-          name: 'Accept invitation to Harborline IT',
-        }),
-      );
-
-      // Nothing is accepted before the user confirms the consequences
-      const dialog = within(await screen.findByRole('dialog'));
-      expect(
-        dialog.getByText(/your domains and certificates move to its owner/),
-      ).toBeInTheDocument();
-      expect(orgService.acceptInvitation).not.toHaveBeenCalled();
-      await user.click(
-        dialog.getByRole('button', { name: 'Join organization' }),
-      );
-
-      expect(orgService.acceptInvitation).toHaveBeenCalledWith('inv_1');
+        screen.queryByRole('button', { name: /accept|join/i }),
+      ).not.toBeInTheDocument();
     });
 
     it('declines an invitation', async () => {
@@ -217,16 +217,15 @@ describe('Organizations', () => {
       renderPage();
 
       await user.click(
-        await screen.findByRole('button', {
-          name: 'Decline invitation to Harborline IT',
-        }),
+        await screen.findByRole('button', { name: /^Decline the invitation/ }),
       );
 
       expect(orgService.declineInvitation).toHaveBeenCalledWith('inv_1');
       await waitFor(() =>
-        expect(screen.queryByText('Harborline IT')).not.toBeInTheDocument(),
+        expect(
+          screen.queryByText('Check your email for an invitation'),
+        ).not.toBeInTheDocument(),
       );
-      expect(orgService.acceptInvitation).not.toHaveBeenCalled();
     });
   });
 

@@ -20,6 +20,7 @@ import type {
   Organization,
   OrgInvitation,
   OrgMember,
+  PendingInvitation,
 } from '../services/organizationService';
 import {
   ORG_ELIGIBLE_PLANS,
@@ -100,7 +101,7 @@ export default function Organizations() {
 
   // Invitations: the user's own (when in no organization), and the
   // organization's pending ones (for owners and admins)
-  const [myInvitations, setMyInvitations] = useState<OrgInvitation[]>([]);
+  const [myInvitations, setMyInvitations] = useState<PendingInvitation[]>([]);
   const [orgInvitations, setOrgInvitations] = useState<OrgInvitation[]>([]);
   const respondingIds = useActionSet<string>();
   const revokingIds = useActionSet<string>();
@@ -202,7 +203,7 @@ export default function Organizations() {
       toast.success(
         result?.status === 'role_updated'
           ? 'Already a member: role updated'
-          : `Invitation sent to ${email}. They join once they accept it.`,
+          : `Invitation sent to ${email}. They join once they accept it from the link in the email.`,
       );
       setInviteEmail('');
       setInviteRole('member');
@@ -218,39 +219,7 @@ export default function Organizations() {
     }
   }
 
-  async function handleAccept(invitation: OrgInvitation) {
-    const ok = await confirm({
-      title: `Join ${invitation.organizationName}?`,
-      body: (
-        <>
-          The members of{' '}
-          <strong className="text-text">{invitation.organizationName}</strong>{' '}
-          will be able to see your domains, certificates and endpoints and
-          request certificates for your verified domains. If the organization is
-          deleted, your domains and certificates move to its owner.
-        </>
-      ),
-      confirmLabel: 'Join organization',
-    });
-    if (!ok) return;
-    try {
-      respondingIds.add(invitation.id);
-      await orgService.acceptInvitation(invitation.id);
-      toast.success(`You joined ${invitation.organizationName}`);
-      setMyInvitations([]);
-      await refreshUser();
-    } catch (err: unknown) {
-      const msg =
-        (err as { response?: { data?: { message?: string } } })?.response?.data
-          ?.message ?? 'Failed to accept invitation';
-      toast.error(msg);
-      await loadOrg();
-    } finally {
-      respondingIds.remove(invitation.id);
-    }
-  }
-
-  async function handleDecline(invitation: OrgInvitation) {
+  async function handleDecline(invitation: PendingInvitation) {
     try {
       respondingIds.add(invitation.id);
       await orgService.declineInvitation(invitation.id);
@@ -429,7 +398,7 @@ export default function Organizations() {
         <MyInvitations
           invitations={myInvitations}
           busy={(id) => respondingIds.has(id)}
-          onAccept={handleAccept}
+          email={user?.email}
           onDecline={handleDecline}
         />
         <Card className="max-w-lg">
@@ -464,7 +433,7 @@ export default function Organizations() {
         <MyInvitations
           invitations={myInvitations}
           busy={(id) => respondingIds.has(id)}
-          onAccept={handleAccept}
+          email={user?.email}
           onDecline={handleDecline}
         />
         <Card className="max-w-lg">
@@ -633,7 +602,7 @@ export default function Organizations() {
         <Card flush>
           <CardHeader
             title="Pending invitations"
-            description="They join once they accept. Invitations expire after 7 days."
+            description="They join once they accept from the link in the email. It works for 7 days. To send a new link, invite them again."
           />
           <div className="divide-y divide-border-subtle">
             {orgInvitations.map((inv) => (
@@ -966,17 +935,20 @@ function formatDay(iso: string): string {
   });
 }
 
-/** Invitations to join an organization, for a user who is in none. */
+/**
+ * Tells a user who is in no organization that an invitation is waiting. Who
+ * sent it is shown from the link in the email.
+ */
 function MyInvitations({
   invitations,
+  email,
   busy,
-  onAccept,
   onDecline,
 }: {
-  invitations: OrgInvitation[];
+  invitations: PendingInvitation[];
+  email?: string;
   busy: (id: string) => boolean;
-  onAccept: (invitation: OrgInvitation) => void;
-  onDecline: (invitation: OrgInvitation) => void;
+  onDecline: (invitation: PendingInvitation) => void;
 }) {
   if (!invitations.length) return null;
   return (
@@ -985,10 +957,10 @@ function MyInvitations({
         title={
           <span className="flex items-center gap-2">
             <Mail className="w-4 h-4 text-text-muted" />
-            Invitations
+            Check your email for an invitation
           </span>
         }
-        description="Nothing changes unless you accept. Only join organizations you know and trust."
+        description={`You're invited to join an organization. To see which one and accept, open the link we emailed to ${email ?? 'you'}. If you can't find it, ask for a new one.`}
       />
       <div className="divide-y divide-border-subtle">
         {invitations.map((inv) => (
@@ -996,38 +968,18 @@ function MyInvitations({
             key={inv.id}
             className="flex flex-wrap items-center justify-between gap-4 px-5 py-4"
           >
-            <div className="min-w-0">
-              <p className="text-sm text-text">
-                <strong>{inv.organizationName}</strong> as{' '}
-                {ROLE_BADGE[inv.role].label.toLowerCase()}
-              </p>
-              <p className="text-xs text-text-muted">
-                {inv.invitedBy
-                  ? `Invited by ${inv.invitedBy.username} (${inv.invitedBy.email})`
-                  : 'Invited'}{' '}
-                · expires {formatDay(inv.expiresAt)}
-              </p>
-            </div>
-            <div className="flex shrink-0 gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={busy(inv.id)}
-                onClick={() => onDecline(inv)}
-                aria-label={`Decline invitation to ${inv.organizationName}`}
-              >
-                Decline
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={busy(inv.id)}
-                onClick={() => onAccept(inv)}
-                aria-label={`Accept invitation to ${inv.organizationName}`}
-              >
-                Accept
-              </Button>
-            </div>
+            <p className="text-sm text-text">
+              Invitation, expires {formatDay(inv.expiresAt)}
+            </p>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy(inv.id)}
+              onClick={() => onDecline(inv)}
+              aria-label={`Decline the invitation that expires ${formatDay(inv.expiresAt)}`}
+            >
+              Decline
+            </Button>
           </div>
         ))}
       </div>

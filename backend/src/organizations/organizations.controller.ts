@@ -22,6 +22,7 @@ import {
 import { OrganizationsService } from './organizations.service';
 import { CreateOrgDto } from './dto/create-org.dto';
 import { InviteMemberDto } from './dto/invite-member.dto';
+import { InvitationTokenDto } from './dto/invitation-token.dto';
 import { UpdateOrgDto } from './dto/update-org.dto';
 import { UpdateMemberRoleDto } from './dto/update-member-role.dto';
 import { TransferOwnershipDto } from './dto/transfer-ownership.dto';
@@ -56,12 +57,16 @@ export class OrganizationsController {
   }
 
   /**
-   * The signed-in user's pending invitations. Declared before ':id' so that
-   * 'invitations' is not read as an organization id.
+   * The signed-in user's pending invitations: only that they exist. Who
+   * sent one, and for which organization, is in the email. Declared before
+   * ':id' so that 'invitations' is not read as an organization id.
    */
   @Get('invitations')
   @RequireScope('account:read')
-  @ApiOperation({ summary: 'List your pending organization invitations' })
+  @ApiOperation({
+    summary:
+      'List your pending organization invitations (id and expiry; the details are in the invitation email)',
+  })
   @ApiResponse({ status: 200, description: 'Pending invitations' })
   @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_READ)
   myInvitations(@Request() req: RequestWithUser) {
@@ -69,15 +74,35 @@ export class OrganizationsController {
   }
 
   /**
-   * Accept an invitation and join the organization. Only the invited user,
-   * from a dashboard session: joining shares the user's domains with the
-   * organization, so an API key cannot do it.
+   * The invitation an emailed link is for. The token travels in the body,
+   * so it doesn't end up in request logs.
    */
-  @Post('invitations/:invitationId/accept')
+  @Post('invitations/view')
+  @SessionOnly()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Show the invitation an emailed link is for' })
+  @ApiResponse({ status: 200, description: 'The invitation' })
+  @ApiResponse({ status: 404, description: 'Invitation not found or expired' })
+  @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_WRITE)
+  viewInvitation(
+    @Body() dto: InvitationTokenDto,
+    @Request() req: RequestWithUser,
+  ) {
+    return this.orgsService.viewInvitation(req.user.userId, dto.token);
+  }
+
+  /**
+   * Accept an invitation and join the organization, with the token from
+   * the invitation email. Only the invited user, from a dashboard session:
+   * joining shares the user's domains with the organization, so an API key
+   * cannot do it.
+   */
+  @Post('invitations/accept')
   @SessionOnly()
   @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Accept an organization invitation' })
-  @ApiParam({ name: 'invitationId', description: 'Invitation UUID' })
+  @ApiOperation({
+    summary: 'Accept an organization invitation from its emailed link',
+  })
   @ApiResponse({ status: 204, description: 'Joined the organization' })
   @ApiResponse({ status: 404, description: 'Invitation not found or expired' })
   @ApiResponse({
@@ -87,10 +112,10 @@ export class OrganizationsController {
   })
   @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_WRITE)
   async acceptInvitation(
-    @Param('invitationId', ParseUUIDPipe) invitationId: string,
+    @Body() dto: InvitationTokenDto,
     @Request() req: RequestWithUser,
   ): Promise<void> {
-    await this.orgsService.acceptInvitation(req.user.userId, invitationId);
+    await this.orgsService.acceptInvitation(req.user.userId, dto.token);
   }
 
   /** Decline an invitation. Only the invited user. */
@@ -142,7 +167,15 @@ export class OrganizationsController {
       "Invitation created ({ status: 'invited' }) or existing member's role changed ({ status: 'role_updated' })",
   })
   @ApiResponse({ status: 404, description: 'Organization or user not found' })
-  @ApiResponse({ status: 409, description: 'User already in another org' })
+  @ApiResponse({
+    status: 409,
+    description:
+      'User already in another org, or several accounts match the email address',
+  })
+  @ApiResponse({
+    status: 503,
+    description: 'The invitation email could not be sent; nobody was invited',
+  })
   @Roles('owner', 'admin')
   @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_WRITE)
   inviteMember(

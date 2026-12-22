@@ -83,32 +83,38 @@ POST /organizations/:id/members
 }
 ```
 
-Inviting does not add the user. It creates a pending invitation, valid for 7 days, and emails the user. They join only when they accept it in the dashboard. Joining lets the organization's members see the user's domains, certificates and endpoints and request certificates for their verified domains, so it always needs the user's consent.
+Inviting does not add the user. It creates a pending invitation, valid for 7 days, and emails the user a link. They join only when they open the link, sign in and accept. Joining lets the organization's members see the user's domains, certificates and endpoints and request certificates for their verified domains, so it always needs the user's consent.
 
-- The invited user must already have an account (have logged in at least once)
+- The invited user must already have an account (have logged in at least once). The email address is matched without regard to letter case; when more than one account matches, the invitation is refused (`409`)
 - The user must not belong to another organization
 - The user must not have an active paid subscription
 - The organization must have a free member seat (checked again on accept)
 - Default role is `member` if not specified
 - Available roles for invitation: `admin`, `member`, `viewer`
-- Inviting the same user again replaces the pending invitation (new role and expiry)
+- Inviting the same user again replaces the pending invitation (new role, expiry and link); the previous link stops working
 - Inviting someone who is already a member only changes their role
+- Email must be set up (`KK_SMTP_HOST`). When the invitation email can't be sent, the invitation is removed and the response is `503`
 
 **Response:** `{ "status": "invited", "invitation": { ... } }`, or `{ "status": "role_updated" }` for an existing member.
 
 ### Invitations
 
 ```
-GET    /organizations/invitations                              # your pending invitations
-POST   /organizations/invitations/:invitationId/accept         # join (dashboard session only)
+GET    /organizations/invitations                              # your pending invitations (id and expiry)
+POST   /organizations/invitations/view                         # show the one a link is for (dashboard session only)
+POST   /organizations/invitations/accept                       # join (dashboard session only)
 POST   /organizations/invitations/:invitationId/decline        # decline (dashboard session only)
 GET    /organizations/:id/invitations                          # owners and admins
 DELETE /organizations/:id/invitations/:invitationId            # withdraw (owners and admins, dashboard session only)
 ```
 
-An invitation can only be accepted or declined by the user it was sent to (others get `404`). Accepting checks again that the invitation hasn't expired, the organization isn't being dissolved, the user is in no organization and has no active paid plan of their own (`409`), and that the organization has a free seat (`402`). On success (`204`) the user joins with the invited role, and their other pending invitations are dropped.
+The email links to `/invitation#token=...` in the dashboard. The token is 32 random bytes, works once and only for the invited user, and the database holds only its SHA-256 hash. It sits after the `#`, which browsers send to no server, and the page posts it in the request body to `view` and `accept`. If the user has to sign in first, the page brings them back afterwards.
 
-Invitation object:
+Without the link, the invited user sees only that an invitation is waiting and when it expires, with a reminder to check their email. They can decline it from there.
+
+An invitation can only be seen, accepted or declined by the user it was sent to (others get `404`). Accepting checks again that the invitation hasn't expired, the organization isn't being dissolved, the user is in no organization and has no active paid plan of their own (`409`), and that the organization has a free seat (`402`). On success (`204`) the user joins with the invited role, and their other pending invitations are dropped.
+
+Invitation object (for owners and admins, and from `view`):
 
 ```json
 {

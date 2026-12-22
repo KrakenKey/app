@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { STATUS_CODES } from 'http';
 import { Request, Response } from 'express';
+import { QueryFailedError } from 'typeorm';
 import {
   CONNECTOR_KEY_ALGORITHM_NOT_ALLOWED,
   type ApiErrorResponse,
@@ -77,6 +78,35 @@ function clientErrorStatus(exception: unknown): number | null {
     : null;
 }
 
+// Postgres: invalid_text_representation ("nope" for a uuid column) and
+// numeric_value_out_of_range (99999999999 for an integer one).
+const PG_BAD_VALUE_CODES = ['22P02', '22003'];
+
+/**
+ * Whether the database refused an id from the URL, such as
+ * GET /domains/not-a-uuid. That is the caller's mistake, so it gets a 400,
+ * the same as on routes with a ParseUUIDPipe.
+ *
+ * Only when Postgres names a value that is in the URL: the same error for any
+ * other value is a bug of ours and stays a 500. Certificate ids are turned
+ * into numbers first, so a malformed one arrives as "NaN".
+ */
+function isMalformedIdInUrl(exception: unknown, request: Request): boolean {
+  if (!(exception instanceof QueryFailedError)) return false;
+  const { code, message } = exception.driverError as {
+    code?: string;
+    message?: string;
+  };
+  if (!code || !message || !PG_BAD_VALUE_CODES.includes(code)) return false;
+  return Object.values(request.params ?? {})
+    .flat()
+    .some(
+      (param) =>
+        message.includes(`"${param}"`) ||
+        (Number.isNaN(Number(param)) && message.includes('"NaN"')),
+    );
+}
+
 /**
  * Global exception filter that catches all HTTP exceptions
  * and formats them consistently for the frontend
@@ -91,7 +121,10 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const request = ctx.getRequest<Request>();
 
     // Determine status code
-    const clientError = clientErrorStatus(exception);
+    const malformedId = isMalformedIdInUrl(exception, request);
+    const clientError = malformedId
+      ? HttpStatus.BAD_REQUEST
+      : clientErrorStatus(exception);
     const status =
       exception instanceof HttpException
         ? exception.getStatus()
@@ -122,6 +155,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
           codeFields = pickKeyAlgorithmFields(responseObj);
         }
       }
+    } else if (malformedId) {
+      message = 'The id in the URL is not valid';
     } else if (clientError !== null) {
       message = (exception as Error).message;
     }

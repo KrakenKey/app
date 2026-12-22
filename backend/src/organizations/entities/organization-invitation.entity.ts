@@ -16,7 +16,8 @@ import { User } from '../../users/entities/user.entity';
  * A pending invitation to an organization. The invited user joins only by
  * accepting it; until then the organization has no access to anything of
  * theirs. Bound to the user the invitation was addressed to (resolved from
- * the email address when it was sent), not to the address itself.
+ * the email address when it was sent), and accepted with the token in the
+ * link that was emailed to them.
  */
 @Entity()
 @Unique('UQ_organization_invitation_org_user', ['organizationId', 'userId'])
@@ -40,8 +41,21 @@ export class OrganizationInvitation {
   @CreateDateColumn()
   createdAt: Date;
 
-  @Column({ type: 'timestamp' })
-  expiresAt: Date;
+  /** SHA-256 (hex) of the emailed token, which is stored nowhere. */
+  @Column({ type: 'varchar', length: 64, nullable: true, select: false })
+  @Index('UQ_organization_invitation_tokenHash', { unique: true })
+  tokenHash: string | null;
+
+  /** Null for an invitation without a token, which can't be accepted. */
+  @Column({ type: 'timestamp', name: 'tokenExpiresAt', nullable: true })
+  expiresAt: Date | null;
+
+  /**
+   * The expiry the release before emailed links reads. Always in the past,
+   * so that release never treats these invitations as open.
+   */
+  @Column({ type: 'timestamp', name: 'expiresAt', select: false })
+  legacyExpiresAt: Date;
 
   @ManyToOne(() => Organization, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'organizationId' })

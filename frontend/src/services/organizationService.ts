@@ -4,9 +4,34 @@ import type {
   InviteMemberResponse,
   OrgInvitation,
   OrgRole,
+  PendingInvitation,
 } from '@krakenkey/shared';
 
-export type { OrgInvitation };
+export type { OrgInvitation, PendingInvitation };
+
+/** Holds the emailed token while the user signs in (see Callback). */
+export const PENDING_INVITATION_TOKEN_KEY = 'kk_pending_invitation_token';
+
+/** The token in the fragment of an emailed link (`#token=...`). */
+export function readInvitationToken(hash: string): string | null {
+  return /^#token=([A-Za-z0-9_-]+)$/.exec(hash)?.[1] ?? null;
+}
+
+export function rememberPendingInvitation(token: string): void {
+  try {
+    sessionStorage.setItem(PENDING_INVITATION_TOKEN_KEY, token);
+  } catch {
+    // Without storage the user opens the emailed link again after signing in.
+  }
+}
+
+export function forgetPendingInvitation(): void {
+  try {
+    sessionStorage.removeItem(PENDING_INVITATION_TOKEN_KEY);
+  } catch {
+    // Nothing was stored.
+  }
+}
 
 export interface OrgMember {
   id: string;
@@ -51,16 +76,26 @@ export async function inviteMember(
   return response.data;
 }
 
-/** The signed-in user's pending invitations. */
-export async function fetchMyInvitations(): Promise<OrgInvitation[]> {
-  const response = await api.get<OrgInvitation[]>(
+/** The signed-in user's pending invitations: id and expiry only. */
+export async function fetchMyInvitations(): Promise<PendingInvitation[]> {
+  const response = await api.get<PendingInvitation[]>(
     API_ROUTES.ORGANIZATIONS.MY_INVITATIONS,
   );
   return response.data;
 }
 
-export async function acceptInvitation(invitationId: string): Promise<void> {
-  await api.post(API_ROUTES.ORGANIZATIONS.ACCEPT_INVITATION(invitationId));
+/** The invitation an emailed link is for. */
+export async function viewInvitation(token: string): Promise<OrgInvitation> {
+  const response = await api.post<OrgInvitation>(
+    API_ROUTES.ORGANIZATIONS.VIEW_INVITATION,
+    { token },
+  );
+  return response.data;
+}
+
+/** Joins the organization, with the token from the emailed link. */
+export async function acceptInvitation(token: string): Promise<void> {
+  await api.post(API_ROUTES.ORGANIZATIONS.ACCEPT_INVITATION, { token });
 }
 
 export async function declineInvitation(invitationId: string): Promise<void> {

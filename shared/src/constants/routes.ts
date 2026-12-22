@@ -90,8 +90,10 @@ export const API_ROUTES = {
       `/organizations/${id}/invitations/${invitationId}`,
     /** The signed-in user's own pending invitations. */
     MY_INVITATIONS: '/organizations/invitations',
-    ACCEPT_INVITATION: (invitationId: string) =>
-      `/organizations/invitations/${invitationId}/accept`,
+    /** Takes the token from the invitation email in the body. */
+    VIEW_INVITATION: '/organizations/invitations/view',
+    /** Takes the token from the invitation email in the body. */
+    ACCEPT_INVITATION: '/organizations/invitations/accept',
     DECLINE_INVITATION: (invitationId: string) =>
       `/organizations/invitations/${invitationId}/decline`,
   },

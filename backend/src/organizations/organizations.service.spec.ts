@@ -1,11 +1,13 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
+import { createHash } from 'crypto';
 import {
   ConflictException,
   ForbiddenException,
   NotFoundException,
   BadRequestException,
   HttpException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { OrganizationsService } from './organizations.service';
 import { Organization } from './entities/organization.entity';
@@ -17,6 +19,9 @@ import { BillingService } from '../billing/billing.service';
 import { PlanLimitsService } from '../billing/limits/plan-limits.service';
 import { planLimitExceeded } from '../billing/limits/plan-limit-error';
 
+const sha256 = (value: string) =>
+  createHash('sha256').update(value).digest('hex');
+
 describe('OrganizationsService', () => {
   let service: OrganizationsService;
   let mockOrgRepo: Record<string, any>;
@@ -24,7 +29,7 @@ describe('OrganizationsService', () => {
   let mockBillingService: Record<string, jest.Mock>;
   let mockPlanLimits: { addMemberWithinLimit: jest.Mock };
   let mockInvRepo: Record<string, jest.Mock>;
-  let mockEmail: { sendOrgInvitation: jest.Mock };
+  let mockEmail: { isConfigured: boolean; sendOrgInvitation: jest.Mock };
   let mockFunnel: { carryFirstPaid: jest.Mock };
 
   const ownerId = 'user-owner';
@@ -47,6 +52,7 @@ describe('OrganizationsService', () => {
     };
 
     mockUserRepo = {
+      find: jest.fn(),
       findOne: jest.fn(),
       update: jest.fn(),
     };
@@ -65,7 +71,10 @@ describe('OrganizationsService', () => {
       find: jest.fn(),
       delete: jest.fn().mockResolvedValue({ affected: 1 }),
     };
-    mockEmail = { sendOrgInvitation: jest.fn().mockResolvedValue(undefined) };
+    mockEmail = {
+      isConfigured: true,
+      sendOrgInvitation: jest.fn().mockResolvedValue(true),
+    };
 
     mockFunnel = { carryFirstPaid: jest.fn().mockResolvedValue(undefined) };
 
@@ -249,13 +258,15 @@ describe('OrganizationsService', () => {
     });
 
     it('creates a pending invitation and does not add the user', async () => {
-      mockUserRepo.findOne.mockResolvedValueOnce({
-        id: 'target',
-        email: 'target@example.com',
-        username: 'target',
-        organizationId: null,
-        role: null,
-      });
+      mockUserRepo.find.mockResolvedValueOnce([
+        {
+          id: 'target',
+          email: 'target@example.com',
+          username: 'target',
+          organizationId: null,
+          role: null,
+        },
+      ]);
       mockBillingService.getSubscription.mockResolvedValue(null);
 
       const result = await service.inviteMember(
@@ -294,26 +305,116 @@ describe('OrganizationsService', () => {
       );
     });
 
-    it('still succeeds when the invitation email fails', async () => {
-      mockUserRepo.findOne.mockResolvedValueOnce({
+    describe('the emailed link', () => {
+      const target = {
         id: 'target',
         email: 'target@example.com',
+        username: 'target',
         organizationId: null,
-      });
-      mockBillingService.getSubscription.mockResolvedValue(null);
-      mockEmail.sendOrgInvitation.mockRejectedValue(new Error('smtp down'));
+      };
+      const tokenOf = (call: number): string =>
+        mockEmail.sendOrgInvitation.mock.calls[call][0].token;
+      const invite = () =>
+        service.inviteMember(orgId, ownerId, 'target@example.com');
 
+      beforeEach(() => {
+        mockUserRepo.findOne.mockReset().mockResolvedValue({
+          id: ownerId,
+          organizationId: orgId,
+          role: 'owner',
+        });
+        mockUserRepo.find.mockResolvedValue([target]);
+        mockBillingService.getSubscription.mockResolvedValue(null);
+      });
+
+      it('emails a 32-byte token, stores only its hash, and never returns it', async () => {
+        const result = await invite();
+
+        const token = tokenOf(0);
+        expect(Buffer.from(token, 'base64url')).toHaveLength(32);
+        const [stored] = mockInvRepo.upsert.mock.calls[0];
+        expect(stored.tokenHash).toBe(sha256(token));
+        expect(JSON.stringify(stored)).not.toContain(token);
+        expect(JSON.stringify(result)).not.toContain(token);
+        expect(JSON.stringify(result)).not.toContain(stored.tokenHash);
+      });
+
+      it('writes an expiry in the past for the previous release', async () => {
+        await invite();
+        const [stored] = mockInvRepo.upsert.mock.calls[0];
+        expect(stored.legacyExpiresAt.getTime()).toBe(0);
+        expect(stored.expiresAt.getTime()).toBeGreaterThan(Date.now());
+      });
+
+      it('replaces the token when inviting again', async () => {
+        await invite();
+        await invite();
+        expect(tokenOf(1)).not.toBe(tokenOf(0));
+        expect(mockInvRepo.upsert.mock.calls[1][0].tokenHash).toBe(
+          sha256(tokenOf(1)),
+        );
+      });
+
+      it('tells the inviter and removes the invitation when the email fails', async () => {
+        mockEmail.sendOrgInvitation.mockResolvedValue(false);
+
+        await expect(invite()).rejects.toThrow(ServiceUnavailableException);
+        // by hash, so an invitation sent again meanwhile stays
+        expect(mockInvRepo.delete).toHaveBeenCalledWith({
+          id: 'inv-1',
+          tokenHash: sha256(tokenOf(0)),
+        });
+      });
+
+      it('still tells the inviter when removing the invitation fails too', async () => {
+        mockEmail.sendOrgInvitation.mockResolvedValue(false);
+        mockInvRepo.delete.mockRejectedValue(new Error('db down'));
+        await expect(invite()).rejects.toThrow(ServiceUnavailableException);
+      });
+
+      it('invites nobody when email is not set up', async () => {
+        mockEmail.isConfigured = false;
+        await expect(invite()).rejects.toThrow(ServiceUnavailableException);
+        expect(mockInvRepo.upsert).not.toHaveBeenCalled();
+      });
+    });
+
+    it('matches the email address without regard to letter case', async () => {
+      mockUserRepo.find.mockResolvedValueOnce([]);
+      await service
+        .inviteMember(orgId, ownerId, 'Target@Example.com')
+        .catch(() => undefined);
+
+      const { where, take } = mockUserRepo.find.mock.calls[0][0];
+      expect(where.email.getSql('"email"')).toBe(
+        'LOWER("email") = LOWER(:inviteeEmail)',
+      );
+      expect(where.email.objectLiteralParameters).toEqual({
+        inviteeEmail: 'Target@Example.com',
+      });
+      expect(take).toBe(2);
+    });
+
+    it('refuses when several accounts match', async () => {
+      mockUserRepo.find.mockResolvedValueOnce([
+        { id: 'a', email: 'target@example.com', organizationId: null },
+        { id: 'b', email: 'Target@example.com', organizationId: null },
+      ]);
       await expect(
         service.inviteMember(orgId, ownerId, 'target@example.com'),
-      ).resolves.toMatchObject({ status: 'invited' });
+      ).rejects.toThrow(ConflictException);
+      expect(mockInvRepo.upsert).not.toHaveBeenCalled();
+      expect(mockUserRepo.update).not.toHaveBeenCalled();
     });
 
     it('checks for a free seat before inviting', async () => {
-      mockUserRepo.findOne.mockResolvedValueOnce({
-        id: 'target',
-        organizationId: null,
-        role: null,
-      });
+      mockUserRepo.find.mockResolvedValueOnce([
+        {
+          id: 'target',
+          organizationId: null,
+          role: null,
+        },
+      ]);
       mockBillingService.getSubscription.mockResolvedValue(null);
       mockPlanLimits.addMemberWithinLimit.mockRejectedValue(
         planLimitExceeded('orgMembers', 'pro', 3),
@@ -343,11 +444,13 @@ describe('OrganizationsService', () => {
     });
 
     it('lets a member already in the organization change role without a seat check', async () => {
-      mockUserRepo.findOne.mockResolvedValueOnce({
-        id: 'target',
-        organizationId: orgId,
-        role: 'member',
-      });
+      mockUserRepo.find.mockResolvedValueOnce([
+        {
+          id: 'target',
+          organizationId: orgId,
+          role: 'member',
+        },
+      ]);
 
       const result = await service.inviteMember(
         orgId,
@@ -364,11 +467,13 @@ describe('OrganizationsService', () => {
     });
 
     it("refuses to change the owner's role through an invite", async () => {
-      mockUserRepo.findOne.mockResolvedValueOnce({
-        id: ownerId,
-        organizationId: orgId,
-        role: 'owner',
-      });
+      mockUserRepo.find.mockResolvedValueOnce([
+        {
+          id: ownerId,
+          organizationId: orgId,
+          role: 'owner',
+        },
+      ]);
 
       await expect(
         service.inviteMember(orgId, ownerId, 'owner@example.com', 'member'),
@@ -377,7 +482,7 @@ describe('OrganizationsService', () => {
     });
 
     it('should throw if target user not found', async () => {
-      mockUserRepo.findOne.mockResolvedValueOnce(null);
+      mockUserRepo.find.mockResolvedValueOnce([]);
 
       await expect(
         service.inviteMember(orgId, ownerId, 'nobody@example.com', 'member'),
@@ -385,11 +490,13 @@ describe('OrganizationsService', () => {
     });
 
     it('should throw if target is in another org', async () => {
-      mockUserRepo.findOne.mockResolvedValueOnce({
-        id: 'target',
-        organizationId: 'other-org',
-        role: 'member',
-      });
+      mockUserRepo.find.mockResolvedValueOnce([
+        {
+          id: 'target',
+          organizationId: 'other-org',
+          role: 'member',
+        },
+      ]);
 
       await expect(
         service.inviteMember(orgId, ownerId, 'taken@example.com', 'member'),
@@ -397,11 +504,13 @@ describe('OrganizationsService', () => {
     });
 
     it('should throw if target has active paid subscription', async () => {
-      mockUserRepo.findOne.mockResolvedValueOnce({
-        id: 'target',
-        organizationId: null,
-        role: null,
-      });
+      mockUserRepo.find.mockResolvedValueOnce([
+        {
+          id: 'target',
+          organizationId: null,
+          role: null,
+        },
+      ]);
       mockBillingService.getSubscription.mockResolvedValue({
         plan: 'pro',
         status: 'active',
@@ -414,11 +523,13 @@ describe('OrganizationsService', () => {
     });
 
     it('should throw if target is past_due within the grace period', async () => {
-      mockUserRepo.findOne.mockResolvedValueOnce({
-        id: 'target',
-        organizationId: null,
-        role: null,
-      });
+      mockUserRepo.find.mockResolvedValueOnce([
+        {
+          id: 'target',
+          organizationId: null,
+          role: null,
+        },
+      ]);
       mockBillingService.getSubscription.mockResolvedValue({
         plan: 'pro',
         status: 'past_due',
@@ -434,6 +545,7 @@ describe('OrganizationsService', () => {
 
   describe('acceptInvitation', () => {
     const invitee = 'user-invitee';
+    const token = 'emailed-token';
     const pending = () => ({
       id: 'inv-1',
       organizationId: orgId,
@@ -459,10 +571,14 @@ describe('OrganizationsService', () => {
     it('joins the organization with the invited role, under the seat limit of the owner', async () => {
       mockInvRepo.findOne.mockResolvedValue(pending());
 
-      await service.acceptInvitation(invitee, 'inv-1');
+      await service.acceptInvitation(invitee, token);
 
       expect(mockInvRepo.findOne).toHaveBeenCalledWith({
-        where: { id: 'inv-1', userId: invitee },
+        where: {
+          tokenHash: sha256(token),
+          userId: invitee,
+          expiresAt: expect.anything(),
+        },
       });
       expect(mockPlanLimits.addMemberWithinLimit).toHaveBeenCalledWith(
         orgId,
@@ -477,30 +593,34 @@ describe('OrganizationsService', () => {
       expect(mockInvRepo.delete).toHaveBeenCalledWith({
         id: 'inv-1',
         userId: invitee,
+        tokenHash: sha256(token),
         expiresAt: expect.anything(),
       });
       expect(mockInvRepo.delete).toHaveBeenCalledWith({ userId: invitee });
     });
 
-    it("404s for someone else's invitation", async () => {
+    it('404s for an unknown or expired token, or another user', async () => {
       mockInvRepo.findOne.mockResolvedValue(null);
 
-      await expect(
-        service.acceptInvitation('intruder', 'inv-1'),
-      ).rejects.toThrow(NotFoundException);
+      await expect(service.acceptInvitation('intruder', token)).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(mockInvRepo.findOne.mock.calls[0][0].where).toMatchObject({
+        userId: 'intruder',
+        expiresAt: { type: 'moreThan' },
+      });
       expect(mockPlanLimits.addMemberWithinLimit).not.toHaveBeenCalled();
+      expect(mockUserRepo.update).not.toHaveBeenCalled();
     });
 
-    it('404s for an expired invitation', async () => {
-      mockInvRepo.findOne.mockResolvedValue({
-        ...pending(),
-        expiresAt: new Date(Date.now() - 1000),
-      });
-
+    it('does not take an invitation id for a token', async () => {
+      mockInvRepo.findOne.mockResolvedValue(null);
       await expect(service.acceptInvitation(invitee, 'inv-1')).rejects.toThrow(
         NotFoundException,
       );
-      expect(mockUserRepo.update).not.toHaveBeenCalled();
+      const { where } = mockInvRepo.findOne.mock.calls[0][0];
+      expect(where).not.toHaveProperty('id');
+      expect(where.tokenHash).toBe(sha256('inv-1'));
     });
 
     it('refuses while the organization is being dissolved', async () => {
@@ -511,7 +631,7 @@ describe('OrganizationsService', () => {
         status: 'dissolving',
       });
 
-      await expect(service.acceptInvitation(invitee, 'inv-1')).rejects.toThrow(
+      await expect(service.acceptInvitation(invitee, token)).rejects.toThrow(
         ConflictException,
       );
       expect(mockUserRepo.update).not.toHaveBeenCalled();
@@ -523,7 +643,7 @@ describe('OrganizationsService', () => {
         .mockResolvedValueOnce({ id: orgId, ownerId, status: 'active' })
         .mockResolvedValueOnce({ id: orgId, status: 'dissolving' });
 
-      await expect(service.acceptInvitation(invitee, 'inv-1')).rejects.toThrow(
+      await expect(service.acceptInvitation(invitee, token)).rejects.toThrow(
         ConflictException,
       );
       expect(mockUserRepo.update).not.toHaveBeenCalled();
@@ -536,7 +656,7 @@ describe('OrganizationsService', () => {
         organizationId: 'other-org',
       });
 
-      await expect(service.acceptInvitation(invitee, 'inv-1')).rejects.toThrow(
+      await expect(service.acceptInvitation(invitee, token)).rejects.toThrow(
         ConflictException,
       );
       expect(mockPlanLimits.addMemberWithinLimit).not.toHaveBeenCalled();
@@ -550,7 +670,7 @@ describe('OrganizationsService', () => {
         cancelAtPeriodEnd: false,
       });
 
-      await expect(service.acceptInvitation(invitee, 'inv-1')).rejects.toThrow(
+      await expect(service.acceptInvitation(invitee, token)).rejects.toThrow(
         ConflictException,
       );
       expect(mockPlanLimits.addMemberWithinLimit).not.toHaveBeenCalled();
@@ -561,7 +681,7 @@ describe('OrganizationsService', () => {
       mockInvRepo.delete.mockResolvedValueOnce({ affected: 0 });
 
       // the join ran first in the transaction and is rolled back by the throw
-      await expect(service.acceptInvitation(invitee, 'inv-1')).rejects.toThrow(
+      await expect(service.acceptInvitation(invitee, token)).rejects.toThrow(
         NotFoundException,
       );
     });
@@ -570,7 +690,7 @@ describe('OrganizationsService', () => {
       mockInvRepo.findOne.mockResolvedValue(pending());
       mockUserRepo.update.mockResolvedValue({ affected: 0 });
 
-      await expect(service.acceptInvitation(invitee, 'inv-1')).rejects.toThrow(
+      await expect(service.acceptInvitation(invitee, token)).rejects.toThrow(
         ConflictException,
       );
       expect(mockInvRepo.delete).not.toHaveBeenCalled();
@@ -583,10 +703,64 @@ describe('OrganizationsService', () => {
       );
 
       const err = await service
-        .acceptInvitation(invitee, 'inv-1')
+        .acceptInvitation(invitee, token)
         .catch((e: HttpException) => e);
       expect((err as HttpException).getStatus()).toBe(402);
       expect(mockUserRepo.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("the invited user's view", () => {
+    const row = {
+      id: 'inv-1',
+      organizationId: orgId,
+      role: 'admin',
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 1000),
+      organization: { name: 'Acme' },
+      user: { email: 't@example.com', username: 't' },
+      invitedBy: { username: 'owner', email: 'owner@example.com' },
+    };
+
+    it('lists only the id and expiry without the emailed token', async () => {
+      mockInvRepo.find.mockResolvedValue([row]);
+
+      await expect(
+        service.listInvitationsForUser('user-invitee'),
+      ).resolves.toEqual([
+        { id: 'inv-1', expiresAt: row.expiresAt.toISOString() },
+      ]);
+      const query = mockInvRepo.find.mock.calls[0][0];
+      expect(query.where).toEqual({
+        userId: 'user-invitee',
+        expiresAt: expect.anything(),
+      });
+      expect(query.relations).toBeUndefined();
+    });
+
+    it('shows the invitation for its token', async () => {
+      mockInvRepo.findOne.mockResolvedValue({ id: 'inv-1' });
+      mockInvRepo.findOneOrFail.mockResolvedValue(row);
+
+      await expect(
+        service.viewInvitation('user-invitee', 'emailed-token'),
+      ).resolves.toMatchObject({
+        id: 'inv-1',
+        organizationName: 'Acme',
+        role: 'admin',
+      });
+      expect(mockInvRepo.findOne.mock.calls[0][0].where).toMatchObject({
+        tokenHash: sha256('emailed-token'),
+        userId: 'user-invitee',
+      });
+    });
+
+    it('shows nothing for a token that is not theirs', async () => {
+      mockInvRepo.findOne.mockResolvedValue(null);
+      await expect(
+        service.viewInvitation('intruder', 'emailed-token'),
+      ).rejects.toThrow(NotFoundException);
+      expect(mockInvRepo.findOneOrFail).not.toHaveBeenCalled();
     });
   });
 

@@ -798,7 +798,7 @@ Get organization details with member list.
 
 ### POST /organizations/:id/members
 
-Invite a user. Requires `owner` or `admin` role. Creates a pending invitation (7 days) and emails the user; they join only by accepting it. For a user who is already a member, only the role changes.
+Invite a user. Requires `owner` or `admin` role. Creates a pending invitation (7 days) and emails the user a link; they join only by accepting it there. `email` is matched to an account without regard to letter case. Inviting again sends a new link, and the previous one stops working. For a user who is already a member, only the role changes and no email is sent.
 
 **Request:**
 ```json
@@ -808,19 +808,33 @@ Invite a user. Requires `owner` or `admin` role. Creates a pending invitation (7
 }
 ```
 
-**Response (201):** `{ "status": "invited", "invitation": { ... } }` or `{ "status": "role_updated" }`.
+**Response (201):** `{ "status": "invited", "invitation": { ... } }` or `{ "status": "role_updated" }`. The emailed link is never in the response.
+
+**Errors:** `404` when no account has this address. `409` when more than one account matches it, or the user is in another organization or has an active paid plan. `402` when the organization has no free seat. `503` when the invitation email couldn't be sent or email isn't set up: nobody is invited, so try again later. When this was a second invitation, the first one is gone too.
 
 ### GET /organizations/invitations
 
-The signed-in user's pending invitations. Scope `account:read`.
+The signed-in user's pending invitations: `[{ "id": "...", "expiresAt": "..." }]`. The organization, role and inviter are shown from the emailed link. Scope `account:read`.
 
-### POST /organizations/invitations/:invitationId/accept
+### POST /organizations/invitations/view
 
-Accept an invitation and join the organization. Dashboard session only. Only the invited user (`404` otherwise, or when expired or withdrawn). `409` when already in an organization, with an active paid plan of your own, or when the organization is being dissolved; `402` when the organization has no free seat. `204` on success.
+The invitation an emailed link is for. Dashboard session only. The link is `https://<dashboard>/invitation#token=...`; send its token in the body.
+
+**Request:** `{ "token": "..." }`
+
+**Response (200):** the invitation, as in `GET /organizations/:id/invitations`. `404` when the token is unknown, expired, replaced or withdrawn, or for another user.
+
+### POST /organizations/invitations/accept
+
+Accept an invitation and join the organization, with the token from the emailed link. Dashboard session only. The token works once, only for the invited user.
+
+**Request:** `{ "token": "..." }`
+
+`404` as for `view`. `409` when already in an organization, with an active paid plan of your own, or when the organization is being dissolved; `402` when the organization has no free seat. `204` on success.
 
 ### POST /organizations/invitations/:invitationId/decline
 
-Decline an invitation. Dashboard session only. `204`.
+Decline one of your invitations by its id. Needs no token. Dashboard session only. `204`.
 
 ### GET /organizations/:id/invitations
 

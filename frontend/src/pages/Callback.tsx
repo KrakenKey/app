@@ -5,6 +5,7 @@ import { Loader2 } from 'lucide-react';
 import { PENDING_DEVICE_CODE_KEY } from '../services/deviceAuthService';
 import { PENDING_MARKETPLACE_TOKEN_KEY } from '../services/marketplaceService';
 import { PENDING_AWS_MARKETPLACE_REGISTRATION_KEY } from '../services/awsMarketplaceService';
+import { PENDING_INVITATION_TOKEN_KEY } from '../services/organizationService';
 
 /** Reads and forgets a value stashed in sessionStorage before sign-in. */
 function takePending(key: string): string | null {
@@ -43,6 +44,7 @@ const Callback: React.FC = () => {
           const awsRegistration = takePending(
             PENDING_AWS_MARKETPLACE_REGISTRATION_KEY,
           );
+          const invitationToken = takePending(PENDING_INVITATION_TOKEN_KEY);
           if (deviceCode) {
             navigate(`/device?code=${encodeURIComponent(deviceCode)}`);
             return;
@@ -59,6 +61,11 @@ const Callback: React.FC = () => {
             navigate(
               `/aws-marketplace?registration=${encodeURIComponent(awsRegistration)}`,
             );
+            return;
+          }
+          if (invitationToken) {
+            // Back to the emailed organization invitation.
+            navigate(`/invitation#token=${invitationToken}`);
             return;
           }
           console.log('Callback successful, navigating to dashboard');
