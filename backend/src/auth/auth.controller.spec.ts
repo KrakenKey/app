@@ -78,9 +78,11 @@ describe('AuthController', () => {
       mockAuthService.getRegisterRedirect.mockReturnValue(redirect);
       const res = mockRes();
 
-      controller.register(res as any);
+      controller.register(res as any, { ref: 'reddit/my-post' });
 
-      expect(mockAuthService.getRegisterRedirect).toHaveBeenCalled();
+      expect(mockAuthService.getRegisterRedirect).toHaveBeenCalledWith(
+        'reddit/my-post',
+      );
       expect(res.cookie).toHaveBeenCalledWith(
         'oauth_state',
         'random-state-abc',
@@ -106,7 +108,10 @@ describe('AuthController', () => {
 
       controller.login(res as any, {});
 
-      expect(mockAuthService.getLoginRedirect).toHaveBeenCalledWith(undefined);
+      expect(mockAuthService.getLoginRedirect).toHaveBeenCalledWith(
+        undefined,
+        undefined,
+      );
       expect(res.cookie).toHaveBeenCalledWith(
         'oauth_state',
         'random-state-xyz',
@@ -130,10 +135,11 @@ describe('AuthController', () => {
       mockAuthService.getLoginRedirect.mockReturnValue(redirect);
       const res = mockRes();
 
-      controller.login(res as any, { source: 'microsoft' });
+      controller.login(res as any, { source: 'microsoft', ref: 'cli' });
 
       expect(mockAuthService.getLoginRedirect).toHaveBeenCalledWith(
         'microsoft',
+        'cli',
       );
       expect(res.cookie).toHaveBeenCalledWith(
         'oauth_state',

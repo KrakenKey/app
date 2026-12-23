@@ -76,6 +76,20 @@ export class User {
   @Column({ type: 'boolean', default: false, select: false })
   isInternal: boolean;
 
+  /**
+   * Where the account came from (normalizeSignupSource), set when it is
+   * created. Null when unknown: a direct visit, or an account older than this
+   * column.
+   */
+  @Column({
+    type: 'varchar',
+    length: 64,
+    nullable: true,
+    default: null,
+    select: false,
+  })
+  signupSource: string | null;
+
   @Column({ type: 'timestamp', nullable: true, default: null })
   onboardingEmailSentAt: Date | null;
 

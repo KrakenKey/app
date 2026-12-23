@@ -34,6 +34,7 @@ import {
 } from './login-sources';
 import { ApiKeySecurityService } from './services/api-key-security.service';
 import { ipAllowed, parseIpEntry } from './api-key-restrictions';
+import { normalizeSignupSource } from '@krakenkey/shared';
 import type {
   ApiKey,
   ApiKeyScope,
@@ -60,6 +61,31 @@ function revokedKeyCutoff(): Date {
   return new Date(
     Date.now() - REVOKED_KEY_RETENTION_DAYS * 24 * 60 * 60 * 1000,
   );
+}
+
+/**
+ * Adds where the visitor came from to the OAuth state, as `<nonce>.<source>`.
+ *
+ * The state comes back with the callback, so the source reaches the account
+ * without storing anything in the visitor's browser. The state cookie holds
+ * the nonce alone, and only the nonce is checked: the source is a hint.
+ */
+function withSignupSource(nonce: string, ref: string | undefined): string {
+  const source = normalizeSignupSource(ref);
+  return source ? `${nonce}.${source}` : nonce;
+}
+
+function splitState(state: unknown): {
+  nonce: string;
+  signupSource: string | null;
+} {
+  if (typeof state !== 'string') return { nonce: '', signupSource: null };
+  const dot = state.indexOf('.');
+  if (dot < 0) return { nonce: state, signupSource: null };
+  return {
+    nonce: state.slice(0, dot),
+    signupSource: normalizeSignupSource(state.slice(dot + 1)),
+  };
 }
 
 @Injectable()
@@ -159,8 +185,9 @@ export class AuthService implements OnModuleInit {
    *
    * Sends user to Authentik enrollment, then OAuth authorization, then back to app.
    * The 'next' parameter chains enrollment -> OAuth -> callback automatically.
+   * `ref` says where the visitor came from (see withSignupSource).
    */
-  getRegisterRedirect() {
+  getRegisterRedirect(ref?: string) {
     const domain = this.config.get<string>('KK_AUTHENTIK_DOMAIN');
     const enrollmentSlug = this.config.get<string>(
       'KK_AUTHENTIK_ENROLLMENT_SLUG',
@@ -180,7 +207,7 @@ export class AuthService implements OnModuleInit {
     oauthAuthUrl.searchParams.set('redirect_uri', redirectUri);
     oauthAuthUrl.searchParams.set('response_type', 'code');
     oauthAuthUrl.searchParams.set('scope', 'openid email profile');
-    oauthAuthUrl.searchParams.set('state', state);
+    oauthAuthUrl.searchParams.set('state', withSignupSource(state, ref));
 
     // Use relative path for 'next' to avoid open redirect issues
     const nextTarget = encodeURIComponent(
@@ -199,7 +226,7 @@ export class AuthService implements OnModuleInit {
    * (sign-in and sign-up are the same there). The flow then continues to the
    * same OAuth authorization request.
    */
-  getLoginRedirect(source?: LoginSource) {
+  getLoginRedirect(source?: LoginSource, ref?: string) {
     const domain = this.config.get<string>('KK_AUTHENTIK_DOMAIN');
     const clientId = this.config.get<string>(
       'KK_AUTHENTIK_CLIENT_ID',
@@ -215,7 +242,7 @@ export class AuthService implements OnModuleInit {
     url.searchParams.set('redirect_uri', redirectUri);
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('scope', 'openid email profile');
-    url.searchParams.set('state', state);
+    url.searchParams.set('state', withSignupSource(state, ref));
 
     if (source) {
       // Relative 'next', as for registration: Authentik only follows
@@ -299,7 +326,8 @@ export class AuthService implements OnModuleInit {
     state: string,
     cookieState: string | undefined,
   ): Promise<AuthCallbackResponse> {
-    if (!cookieState || !state || cookieState !== state) {
+    const { nonce, signupSource } = splitState(state);
+    if (!cookieState || !nonce || cookieState !== nonce) {
       throw new UnauthorizedException(
         'OAuth state mismatch. Please try logging in again.',
       );
@@ -362,12 +390,15 @@ export class AuthService implements OnModuleInit {
         groups?: string[];
       };
 
-      await this.ensureUserExists({
-        sub: payload.sub,
-        preferred_username: payload.preferred_username,
-        email: payload.email,
-        groups: payload.groups || [],
-      });
+      await this.ensureUserExists(
+        {
+          sub: payload.sub,
+          preferred_username: payload.preferred_username,
+          email: payload.email,
+          groups: payload.groups || [],
+        },
+        signupSource,
+      );
     }
     return data;
   }
@@ -882,12 +913,16 @@ export class AuthService implements OnModuleInit {
     return { confirmedAt: confirmedAt.toISOString() };
   }
 
-  private async ensureUserExists(authUser: {
-    sub: string;
-    preferred_username: string;
-    email: string;
-    groups?: string[];
-  }) {
+  /** `signupSource` is only kept when this creates the account. */
+  private async ensureUserExists(
+    authUser: {
+      sub: string;
+      preferred_username: string;
+      email: string;
+      groups?: string[];
+    },
+    signupSource: string | null,
+  ) {
     let user = await this.userRepo.findOne({ where: { id: authUser.sub } });
     if (!user) {
       user = this.userRepo.create({
@@ -897,6 +932,7 @@ export class AuthService implements OnModuleInit {
         groups: authUser.groups || [],
         autoRenewalConfirmedAt: new Date(),
         isInternal: this.funnel.isInternalEmail(authUser.email),
+        signupSource,
       });
       await this.userRepo.save(user);
       void this.funnel.record('account.signed_up', user.id, {}, { user });

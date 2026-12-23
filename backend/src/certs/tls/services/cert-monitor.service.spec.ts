@@ -42,6 +42,7 @@ describe('CertMonitorService', () => {
     firstCertRenewedAt: null,
     firstPaidAt: null,
     isInternal: false,
+    signupSource: null,
     role: null,
     organizationId: null,
     organization: null as any,

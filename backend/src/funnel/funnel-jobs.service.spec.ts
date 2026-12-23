@@ -205,6 +205,7 @@ describe('weeklyDigestText', () => {
         user({
           id: 'u2',
           username: 'bob',
+          signupSource: 'cli',
           email: 'bob@example.com',
           firstDomainVerifiedAt: new Date('2027-01-03T00:00:00Z'),
         }),
@@ -221,5 +222,7 @@ describe('weeklyDigestText', () => {
     expect(text).toContain('\nbob <bob@example.com>');
     expect(text).toContain('\ncarol <carol@example.com>');
     expect(text).toContain('verified 2027-01-03');
+    expect(text).toContain('signed up 2027-01-02 | source cli |');
+    expect(text).toContain('signed up 2027-01-10 | source unknown |');
   });
 });

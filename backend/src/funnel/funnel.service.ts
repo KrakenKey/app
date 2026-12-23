@@ -37,6 +37,7 @@ export const FUNNEL_USER_SELECT = {
   firstCertRenewedAt: true,
   firstPaidAt: true,
   isInternal: true,
+  signupSource: true,
 } as const satisfies FindOptionsSelect<User>;
 
 interface OpsNotifyRule {
@@ -242,6 +243,7 @@ export function opsNotificationText(
           `user:             ${user.username} <${user.email}>`,
           `user id:          ${user.id}`,
           `signed up:        ${yesNo(user.createdAt)}`,
+          `source:           ${user.signupSource ?? 'unknown'}`,
           `domain added:     ${yesNo(user.firstDomainAddedAt)}`,
           `domain verified:  ${yesNo(user.firstDomainVerifiedAt)}`,
           `cert issued:      ${yesNo(user.firstCertIssuedAt)}`,
