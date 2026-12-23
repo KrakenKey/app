@@ -7,12 +7,18 @@ on:
       - 'backend/**'
       - 'frontend/**'
       - 'shared/**'
+      - '.github/workflows/test.yaml'
+      - '.github/scripts/install-playwright.sh'
+      - '.github/scripts/retry.sh'
   pull_request:
     branches: [main]
     paths:
       - 'backend/**'
       - 'frontend/**'
       - 'shared/**'
+      - '.github/workflows/test.yaml'
+      - '.github/scripts/install-playwright.sh'
+      - '.github/scripts/retry.sh'
 
 permissions:
   contents: read
@@ -142,9 +148,8 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/retry.sh" yarn install --frozen-lockfile --non-interactive
       - name: Install Playwright browsers
         working-directory: frontend
-        # The download hangs now and then
         run: |
-          "$GITHUB_WORKSPACE/.github/scripts/retry.sh" timeout 180 npx playwright install --with-deps chromium
+          "$GITHUB_WORKSPACE/.github/scripts/install-playwright.sh" chromium
       - name: Run Playwright tests
         working-directory: frontend
         run: yarn test:e2e
@@ -187,9 +192,8 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/retry.sh" yarn install --frozen-lockfile --non-interactive
       - name: Install Playwright browsers
         working-directory: frontend
-        # The download hangs now and then
         run: |
-          "$GITHUB_WORKSPACE/.github/scripts/retry.sh" timeout 180 npx playwright install --with-deps ${{ matrix.browser }}
+          "$GITHUB_WORKSPACE/.github/scripts/install-playwright.sh" ${{ matrix.browser }}
       - name: Run Playwright tests
         working-directory: frontend
         run: npx playwright test ${{ matrix.projects }}
