@@ -35,6 +35,13 @@ const cert = (over: Partial<TlsCert>): TlsCert => ({
   ...over,
 });
 
+const assignment = (probeId: string) => ({
+  id: `a-${probeId}`,
+  endpointId: 'ep1',
+  probeId,
+  createdAt: inDays(-10),
+});
+
 const endpoint = (over: Partial<Endpoint>): Endpoint => ({
   id: 'ep1',
   userId: 'u',
@@ -297,7 +304,7 @@ describe('ordering and actions', () => {
       endpoints: [
         endpoint({
           port: 8443,
-          probeAssignments: [{ id: 'a1', endpointId: 'ep1', probeId: 'p1' }],
+          probeAssignments: [assignment('p1')],
         }),
       ],
       latestResults: {
@@ -339,9 +346,7 @@ describe('ordering and actions', () => {
       endpoints: [
         endpoint({
           isActive: false,
-          probeAssignments: [
-            { id: 'a1', endpointId: 'ep1', probeId: 'on-disabled' },
-          ],
+          probeAssignments: [assignment('on-disabled')],
         }),
       ],
       probes: [probe('on-disabled'), probe('unassigned')],
