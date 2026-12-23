@@ -85,7 +85,7 @@ describe('DomainManagement', () => {
       within(dialog).getByRole('button', { name: 'Add domain' }),
     );
 
-    expect(await screen.findByText('newdomain.com')).toBeInTheDocument();
+    expect(await screen.findByTitle('newdomain.com')).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(
       screen.getByText('_acme-challenge.newdomain.com'),
@@ -138,6 +138,9 @@ describe('DomainManagement', () => {
     );
 
     expect(screen.getByText('krakenkey-verify=xyz789')).toBeInTheDocument();
+    // The full name: "@" would be the wrong record for a subdomain.
+    await user.click(screen.getByRole('button', { name: 'Copy TXT name' }));
+    expect(mockCopy).toHaveBeenCalledWith('unverified.com');
     await user.click(screen.getByRole('button', { name: 'Copy TXT value' }));
     expect(mockCopy).toHaveBeenCalledWith('krakenkey-verify=xyz789');
     await user.click(screen.getByRole('button', { name: 'Copy CNAME target' }));

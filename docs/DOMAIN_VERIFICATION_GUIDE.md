@@ -30,7 +30,7 @@ Domain verification proves you own a domain before KrakenKey issues TLS certific
 ### Step 4: Add DNS TXT Record
 1. Go to your DNS provider (Cloudflare, Route53, etc.)
 2. Add a new TXT record:
-   - **Name/Host**: `@` or leave blank (for apex domain)
+   - **Name/Host**: the domain you added, relative to your DNS zone: `@` (or blank) for `example.com`, `app` for `app.example.com`
    - **Value**: Paste the verification code
    - **TTL**: Auto or 300
 3. Save the record
@@ -194,7 +194,7 @@ echo "Domain ID: $DOMAIN_ID"
 echo "Verification Code: $VERIFICATION_CODE"
 echo ""
 echo "Add this TXT record to your DNS:"
-echo "Name: @"
+echo "Name: $DOMAIN"
 echo "Value: $VERIFICATION_CODE"
 echo ""
 echo "Press Enter when you've added the TXT record..."
@@ -229,7 +229,7 @@ chmod +x verify-domain.sh
 1. **Wait longer**: DNS propagation can take 5-30 minutes
 2. **Check DNS**: Run `dig TXT yourdomain.com +short` to verify the TXT record is visible
 3. **Check record format**: Ensure you copied the entire verification code exactly
-4. **Check record name**: Use `@` or leave blank for apex domain
+4. **Check record name**: Use `@` or leave blank for `example.com`, but `app` for `app.example.com`
 5. **Check DNS provider**: Some providers require specific formatting
 
 ### DNS Lookup Failed
@@ -270,7 +270,7 @@ chmod +x verify-domain.sh
 ```
 DNS > Records > Add record
 Type: TXT
-Name: @ (or leave blank)
+Name: @ for example.com, app for app.example.com
 Content: krakenkey-site-verification=...
 TTL: Auto
 Proxy status: DNS only
@@ -279,7 +279,7 @@ Proxy status: DNS only
 ### AWS Route 53
 ```
 Hosted zones > Select domain > Create record
-Record name: (leave blank)
+Record name: (blank) for example.com, app for app.example.com
 Record type: TXT
 Value: "krakenkey-site-verification=..."
 TTL: 300
@@ -289,7 +289,7 @@ Routing policy: Simple
 ### Google Domains / Cloud DNS
 ```
 DNS > Manage custom records > Create new record
-Host name: @
+Host name: @ for example.com, app for app.example.com
 Type: TXT
 TTL: 300
 Data: krakenkey-site-verification=...
@@ -299,7 +299,7 @@ Data: krakenkey-site-verification=...
 ```
 Advanced DNS > Add New Record
 Type: TXT Record
-Host: @
+Host: @ for example.com, app for app.example.com
 Value: krakenkey-site-verification=...
 TTL: Automatic
 ```
