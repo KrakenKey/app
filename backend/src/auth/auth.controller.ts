@@ -26,7 +26,11 @@ import { AuthService } from './auth.service';
 import type { RequestWithUser } from './interfaces/request-with-user.interface';
 import { JwtOrApiKeyGuard } from './guards/jwt-or-api-key.guard';
 import { CreateApiKeyDto } from './dto/create-api-key.dto';
-import { ConnectQueryDto, LoginQueryDto } from './dto/login-query.dto';
+import {
+  ConnectQueryDto,
+  LoginQueryDto,
+  RegisterQueryDto,
+} from './dto/login-query.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import {
   CreateDeviceCodeDto,
@@ -58,8 +62,8 @@ export class AuthController {
     status: 302,
     description: 'Redirects to Authentik registration flow',
   })
-  register(@Res() res: Response) {
-    const { url, state } = this.authService.getRegisterRedirect();
+  register(@Res() res: Response, @Query() query: RegisterQueryDto) {
+    const { url, state } = this.authService.getRegisterRedirect(query.ref);
     res.cookie(OAUTH_STATE_COOKIE, state, {
       httpOnly: true,
       sameSite: 'lax',
@@ -79,7 +83,10 @@ export class AuthController {
   })
   @ApiResponse({ status: 400, description: 'Unknown source' })
   login(@Res() res: Response, @Query() query: LoginQueryDto) {
-    const { url, state } = this.authService.getLoginRedirect(query.source);
+    const { url, state } = this.authService.getLoginRedirect(
+      query.source,
+      query.ref,
+    );
     res.cookie(OAUTH_STATE_COOKIE, state, {
       httpOnly: true,
       sameSite: 'lax',

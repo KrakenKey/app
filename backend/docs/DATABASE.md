@@ -43,6 +43,7 @@ CREATE TABLE "user" (
   "firstCertRenewedAt" TIMESTAMP,                 -- (hidden from API)
   "firstPaidAt" TIMESTAMP,                        -- Own plan, or of an organization the user owns (hidden from API)
   "isInternal" BOOLEAN NOT NULL DEFAULT FALSE,    -- Matches KK_INTERNAL_USER_EMAILS; left out of funnel counts (hidden from API)
+  "signupSource" VARCHAR(64),                     -- Where the account came from, e.g. reddit/my-post; NULL if unknown (hidden from API)
   "onboardingEmailSentAt" TIMESTAMP,
   "role" VARCHAR,                                 -- org role: owner/admin/member/viewer
   "organizationId" UUID REFERENCES organization(id) ON DELETE CASCADE
