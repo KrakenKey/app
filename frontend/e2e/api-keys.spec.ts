@@ -60,7 +60,7 @@ test.describe('API key management', () => {
     await expect(reveal).toContainText('will not be shown again');
   });
 
-  test('can copy the newly created key', async ({ page }) => {
+  test('can copy the newly created key', async ({ page, browserName }) => {
     await page.route(KEYS, (route) => {
       if (route.request().method() === 'POST') {
         return route.fulfill({
@@ -77,6 +77,12 @@ test.describe('API key management', () => {
       return route.fulfill({ status: 200, json: mockApiKeys });
     });
 
+    // Headless Chromium refuses to copy without this; the others don't know it
+    if (browserName === 'chromium') {
+      await page
+        .context()
+        .grantPermissions(['clipboard-read', 'clipboard-write']);
+    }
     await page.goto('/dashboard/api-keys');
     await page.getByRole('button', { name: 'Create API key' }).click();
     const dialog = page.getByRole('dialog', { name: 'Create API key' });
