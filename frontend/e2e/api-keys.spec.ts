@@ -60,7 +60,7 @@ test.describe('API key management', () => {
     await expect(reveal).toContainText('will not be shown again');
   });
 
-  test('can copy the newly created key', async ({ page }) => {
+  test('can copy the newly created key', async ({ page, browserName }) => {
     await page.route(KEYS, (route) => {
       if (route.request().method() === 'POST') {
         return route.fulfill({
@@ -77,9 +77,12 @@ test.describe('API key management', () => {
       return route.fulfill({ status: 200, json: mockApiKeys });
     });
 
-    await page
-      .context()
-      .grantPermissions(['clipboard-read', 'clipboard-write']);
+    // Headless Chromium refuses to copy without this; the others don't know it
+    if (browserName === 'chromium') {
+      await page
+        .context()
+        .grantPermissions(['clipboard-read', 'clipboard-write']);
+    }
     await page.goto('/dashboard/api-keys');
     await page.getByRole('button', { name: 'Create API key' }).click();
     const dialog = page.getByRole('dialog', { name: 'Create API key' });
@@ -88,12 +91,17 @@ test.describe('API key management', () => {
 
     await expect(page.getByText('kk_live_copy_me')).toBeVisible();
     await page.getByRole('button', { name: 'Copy key' }).click();
-    await expect
-      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toBe('kk_live_copy_me');
+    await expect(page.getByText('Copied to clipboard!')).toBeVisible();
 
     await page.getByRole('button', { name: 'Dismiss' }).click();
     await expect(page.getByText('kk_live_copy_me')).toHaveCount(0);
+
+    // Paste it, because only Chromium lets a test read the clipboard
+    await page.getByRole('button', { name: 'Create API key' }).click();
+    const name = dialog.getByLabel('Name', { exact: true });
+    await name.focus();
+    await page.keyboard.press('ControlOrMeta+V');
+    await expect(name).toHaveValue('kk_live_copy_me');
   });
 
   test('shows last use and revoked keys', async ({ page }) => {
