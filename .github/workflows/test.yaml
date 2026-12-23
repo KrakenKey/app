@@ -142,7 +142,9 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/retry.sh" yarn install --frozen-lockfile --non-interactive
       - name: Install Playwright browsers
         working-directory: frontend
-        run: npx playwright install --with-deps chromium
+        # The download hangs now and then
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/retry.sh" timeout 180 npx playwright install --with-deps chromium
       - name: Run Playwright tests
         working-directory: frontend
         run: yarn test:e2e
@@ -185,7 +187,9 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/retry.sh" yarn install --frozen-lockfile --non-interactive
       - name: Install Playwright browsers
         working-directory: frontend
-        run: npx playwright install --with-deps ${{ matrix.browser }}
+        # The download hangs now and then
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/retry.sh" timeout 180 npx playwright install --with-deps ${{ matrix.browser }}
       - name: Run Playwright tests
         working-directory: frontend
         run: npx playwright test ${{ matrix.projects }}
