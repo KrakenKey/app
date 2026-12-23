@@ -37,6 +37,7 @@ import {
   entitlementSqlParams,
   graceEndsAt,
 } from './entitlement';
+import { createStripeClient } from './stripe-client';
 import { StripePriceMap, type PlanPrice } from './stripe-prices';
 import {
   AWAITING_AWS_MESSAGE,
@@ -72,13 +73,20 @@ interface UpgradeChange {
  * Stripe proration settings for an upgrade: always invoice the prorated
  * amount now, and start a new period when the interval changes.
  */
-function upgradeProration(change: UpgradeChange): {
-  proration_behavior: 'always_invoice';
-  billing_cycle_anchor?: 'now';
-} {
-  return change.intervalChanges
-    ? { proration_behavior: 'always_invoice', billing_cycle_anchor: 'now' }
-    : { proration_behavior: 'always_invoice' };
+function upgradeProration(
+  change: UpgradeChange,
+): Pick<
+  Stripe.SubscriptionUpdateParams,
+  'proration_behavior' | 'billing_cycle_anchor'
+> {
+  if (!change.intervalChanges) return { proration_behavior: 'always_invoice' };
+  return {
+    proration_behavior: 'always_invoice',
+    // A string in the API version we use (STRIPE_API_VERSION). The types
+    // describe 2026-09-30 and later, where it is an object: { type: 'now' }.
+    billing_cycle_anchor:
+      'now' as unknown as Stripe.SubscriptionUpdateParams.BillingCycleAnchor,
+  };
 }
 
 /**
@@ -223,7 +231,9 @@ export class BillingService {
         'KK_STRIPE_SECRET_KEY is not set — billing operations will fail until it is configured',
       );
     }
-    this.stripe = new Stripe(stripeKey || 'sk_placeholder_billing_disabled');
+    this.stripe = createStripeClient(
+      stripeKey || 'sk_placeholder_billing_disabled',
+    );
 
     this.webhookSecret = this.configService.get<string>(
       'KK_STRIPE_WEBHOOK_SECRET',
