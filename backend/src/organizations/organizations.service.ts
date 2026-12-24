@@ -129,10 +129,28 @@ export class OrganizationsService {
     });
   }
 
+  /**
+   * The organization with its members. Members only see what a member list
+   * needs of each other, not the rest of the account record.
+   */
   async findById(orgId: string): Promise<Organization> {
     const org = await this.orgRepo.findOne({
       where: { id: orgId },
-      relations: ['members'],
+      relations: { members: true },
+      select: {
+        id: true,
+        name: true,
+        ownerId: true,
+        status: true,
+        createdAt: true,
+        members: {
+          id: true,
+          username: true,
+          email: true,
+          displayName: true,
+          role: true,
+        },
+      },
     });
     if (!org) throw new NotFoundException(`Organization ${orgId} not found`);
     return org;

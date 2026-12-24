@@ -796,7 +796,20 @@ Create a new organization. Requires Team+ plan. The creating user becomes the ow
 
 ### GET /organizations/:id
 
-Get organization details with member list.
+The organization and its members, for any member. `PATCH /organizations/:id` returns the same.
+
+```json
+{
+  "id": "0b9f...",
+  "name": "Acme",
+  "ownerId": "user-id",
+  "status": "active",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "members": [
+    { "id": "user-id", "username": "ann", "email": "ann@example.com", "displayName": "Ann", "role": "owner" }
+  ]
+}
+```
 
 ### POST /organizations/:id/members
 

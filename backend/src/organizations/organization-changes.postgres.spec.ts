@@ -211,6 +211,45 @@ describeWithPostgres('organization changes on Postgres', () => {
       ...columns,
     } as TlsCrt);
 
+  it('shows members only the fields of a member list', async () => {
+    const org = await addOrg('owner', 'ann');
+
+    const read = await orgs.findForMember(org.id, 'ann');
+    const renamed = await orgs.update(org.id, 'owner', 'New name');
+
+    for (const [result, name] of [
+      [read, 'Org of owner'],
+      [renamed, 'New name'],
+    ] as const) {
+      // As the client gets it
+      const body = JSON.parse(JSON.stringify(result)) as Organization;
+      body.members.sort((x, y) => x.id.localeCompare(y.id));
+      expect(body).toEqual({
+        id: org.id,
+        name,
+        ownerId: 'owner',
+        status: 'active',
+        createdAt: expect.any(String),
+        members: [
+          {
+            id: 'ann',
+            username: 'ann',
+            email: 'ann@example.com',
+            displayName: null,
+            role: 'member',
+          },
+          {
+            id: 'owner',
+            username: 'owner',
+            email: 'owner@example.com',
+            displayName: null,
+            role: 'owner',
+          },
+        ],
+      });
+    }
+  });
+
   describe('a member leaving', () => {
     it('keeps their domains, which have to be verified again with a new code', async () => {
       const org = await addOrg('owner', 'ann');
