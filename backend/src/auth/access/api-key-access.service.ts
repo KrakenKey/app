@@ -104,6 +104,20 @@ export class ApiKeyAccessService {
     return (await this.allowedHostnames(user)) ?? undefined;
   }
 
+  /**
+   * For routes that change domains or endpoints: refuses keys limited only
+   * to certificates. A key that is limited to domains as well can change
+   * those domains and the endpoints under them.
+   */
+  assertCanChange(user: KeyUser, what: 'domains' | 'endpoints'): void {
+    const key = user.apiKey;
+    if (key?.allowedCertIds && !key.allowedDomainIds) {
+      throw new ForbiddenException(
+        `This API key is limited to specific certificates and cannot change ${what}.`,
+      );
+    }
+  }
+
   // --- Domains --------------------------------------------------------------
 
   canUseDomain(user: KeyUser, domain: { id: string }): boolean {

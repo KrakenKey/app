@@ -63,7 +63,7 @@ The dashboard and CLI offer presets: **read-only** (`certs:read`, `domains:read`
 - only those domains are listed, the rest return `404`, and `POST /domains` is refused
 - endpoints are visible, and can be created, only for hosts under those domains
 
-**Certificates.** `allowedCertIds` limits the key to those certificates; others return `404`. Such a key cannot request new certificates. Renewal keeps the certificate id, so the limit survives renewals.
+**Certificates.** `allowedCertIds` limits the key to those certificates; others return `404`. Such a key cannot request new certificates. Without a domain limit it can read domains and endpoints but gets `403` on the routes that change them (`domains:write`, `endpoints:write`). Renewal keeps the certificate id, so the limit survives renewals.
 
 When a key has both, a certificate must satisfy both. Keys limited to domains or certificates cannot use the probe routes, since a probe sees every endpoint assigned to it.
 

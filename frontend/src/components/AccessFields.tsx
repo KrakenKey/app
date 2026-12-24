@@ -205,7 +205,7 @@ export function RestrictionFields({
           <CertChecklist
             form={form}
             disabled={disabled}
-            help="A key limited to certificates can't request new certificates. Renewing keeps the same certificate, so the limit still applies."
+            help="A key limited to certificates can't request new certificates and, unless it is limited to domains too, can't change domains or endpoints. Renewing keeps the same certificate, so the limit still applies."
           />
 
           {probeWithResourceLimits && (

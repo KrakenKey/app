@@ -48,6 +48,7 @@ export class DomainsController {
     @Request() req: RequestWithUser,
     @Body() createDomainDto: CreateDomainDto,
   ) {
+    this.keyAccess.assertCanChange(req.user, 'domains');
     this.keyAccess.assertCanAddDomain(req.user);
     return this.domainsService.create(req.user.userId, createDomainDto);
   }
@@ -88,6 +89,7 @@ export class DomainsController {
   @Roles('owner', 'admin', 'member')
   @RateLimitCategoryDecorator(RateLimitCategory.EXPENSIVE)
   verify(@Request() req: RequestWithUser, @Param('id') id: string) {
+    this.keyAccess.assertCanChange(req.user, 'domains');
     this.keyAccess.assertDomain(req.user, id);
     return this.domainsService.verify(req.user.userId, id);
   }
@@ -102,6 +104,7 @@ export class DomainsController {
   @Roles('owner', 'admin', 'member')
   @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_WRITE)
   remove(@Request() req: RequestWithUser, @Param('id') id: string) {
+    this.keyAccess.assertCanChange(req.user, 'domains');
     this.keyAccess.assertDomain(req.user, id);
     return this.domainsService.delete(req.user.userId, id);
   }
