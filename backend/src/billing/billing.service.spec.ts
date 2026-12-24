@@ -147,6 +147,22 @@ describe('BillingService', () => {
     jest.clearAllMocks();
   });
 
+  /**
+   * Delivers a webhook event. Stripe's current subscription is `current`; by
+   * default it matches what the event says.
+   */
+  const deliver = (event: any, current?: unknown) => {
+    const object = event.data.object;
+    const matching = String(event.type).startsWith('invoice.')
+      ? {
+          id: 'sub_test123',
+          status: event.type === 'invoice.paid' ? 'active' : 'past_due',
+        }
+      : object;
+    mockStripe.subscriptions.retrieve.mockResolvedValue(current ?? matching);
+    return service.handleWebhookEvent(event);
+  };
+
   it('should be defined', () => {
     expect(service).toBeDefined();
   });
@@ -774,7 +790,7 @@ describe('BillingService', () => {
     it('handles customer.subscription.updated', async () => {
       mockRepository.findOne.mockResolvedValue({ ...mockSubscription });
 
-      await service.handleWebhookEvent({
+      await deliver({
         type: 'customer.subscription.updated',
         data: {
           object: {
@@ -815,7 +831,7 @@ describe('BillingService', () => {
     it('syncs plan from price ID on subscription.updated', async () => {
       mockRepository.findOne.mockResolvedValue({ ...mockSubscription });
 
-      await service.handleWebhookEvent({
+      await deliver({
         type: 'customer.subscription.updated',
         data: {
           object: {
@@ -908,7 +924,7 @@ describe('BillingService', () => {
 
     it('maps the Pro price to pro', async () => {
       mockRepository.findOne.mockResolvedValue({ ...mockSubscription });
-      await service.handleWebhookEvent(updated('price_pro_month'));
+      await deliver(updated('price_pro_month'));
       expect(mockRepository.save).toHaveBeenCalledWith(
         expect.objectContaining({ plan: 'pro' }),
       );
@@ -948,7 +964,7 @@ describe('BillingService', () => {
       const dissolve = jest
         .spyOn(service, 'queueDissolution')
         .mockResolvedValue(undefined);
-      await service.handleWebhookEvent(updated('price_unknown'));
+      await deliver(updated('price_unknown'));
       expect(mockRepository.save).toHaveBeenCalledWith(
         expect.objectContaining({ plan: 'business' }),
       );
@@ -960,7 +976,7 @@ describe('BillingService', () => {
       const warn = jest
         .spyOn((service as any).logger, 'warn')
         .mockImplementation(() => undefined);
-      await service.handleWebhookEvent(updated('price_team_456'));
+      await deliver(updated('price_team_456'));
       expect(warn).toHaveBeenCalledWith(
         expect.stringMatching(
           /unrecognized price price_team_456; kept plan pro/,
@@ -1003,9 +1019,7 @@ describe('BillingService', () => {
       mockRepository.findOne.mockResolvedValue(sub);
 
       const before = Date.now();
-      await service.handleWebhookEvent(
-        event('invoice.payment_failed', invoice()),
-      );
+      await deliver(event('invoice.payment_failed', invoice()));
 
       expect(mockRepository.findOne).toHaveBeenCalledWith({
         where: { stripeSubscriptionId: 'sub_test123' },
@@ -1039,9 +1053,7 @@ describe('BillingService', () => {
         pastDueSince: first,
       });
 
-      await service.handleWebhookEvent(
-        event('invoice.payment_failed', invoice()),
-      );
+      await deliver(event('invoice.payment_failed', invoice()));
 
       expect(mockRepository.update).not.toHaveBeenCalled();
       expect(mockRepository.save).toHaveBeenCalledWith(
@@ -1059,9 +1071,7 @@ describe('BillingService', () => {
         .mockResolvedValueOnce({ ...mockSubscription, pastDueSince: stamped });
       mockRepository.update.mockResolvedValueOnce({ affected: 0 });
 
-      await service.handleWebhookEvent(
-        event('invoice.payment_failed', invoice()),
-      );
+      await deliver(event('invoice.payment_failed', invoice()));
 
       expect(mockRepository.save).toHaveBeenCalledWith(
         expect.objectContaining({ pastDueSince: stamped }),
@@ -1075,7 +1085,7 @@ describe('BillingService', () => {
         pastDueSince: null,
       });
 
-      await service.handleWebhookEvent(
+      await deliver(
         event('customer.subscription.updated', {
           id: 'sub_test123',
           status: 'past_due',
@@ -1112,9 +1122,7 @@ describe('BillingService', () => {
         username: 'boss',
       });
 
-      await service.handleWebhookEvent(
-        event('invoice.payment_failed', invoice()),
-      );
+      await deliver(event('invoice.payment_failed', invoice()));
 
       expect(mockUserRepo.findOne).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: 'owner-1' } }),
@@ -1135,7 +1143,7 @@ describe('BillingService', () => {
         pastDueSince: null,
       });
 
-      await service.handleWebhookEvent(
+      await deliver(
         event('invoice.payment_failed', {
           customer: 'cus_test123',
           subscription: 'sub_test123',
@@ -1148,7 +1156,7 @@ describe('BillingService', () => {
     });
 
     it('ignores failed one-off invoices', async () => {
-      await service.handleWebhookEvent(
+      await deliver(
         event('invoice.payment_failed', { customer: 'cus_test123' }),
       );
 
@@ -1164,9 +1172,7 @@ describe('BillingService', () => {
         pastDueSince: null,
       });
 
-      await service.handleWebhookEvent(
-        event('invoice.payment_failed', invoice()),
-      );
+      await deliver(event('invoice.payment_failed', invoice()));
 
       expect(mockRepository.save).not.toHaveBeenCalled();
       expect(mockEmailService.sendPaymentFailed).not.toHaveBeenCalled();
@@ -1182,7 +1188,7 @@ describe('BillingService', () => {
       );
 
       await expect(
-        service.handleWebhookEvent(event('invoice.payment_failed', invoice())),
+        deliver(event('invoice.payment_failed', invoice())),
       ).resolves.toBeUndefined();
     });
 
@@ -1193,7 +1199,7 @@ describe('BillingService', () => {
         pastDueSince: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
       });
 
-      await service.handleWebhookEvent(event('invoice.paid', invoice()));
+      await deliver(event('invoice.paid', invoice()));
 
       expect(mockRepository.save).toHaveBeenCalledWith(
         expect.objectContaining({ status: 'active', pastDueSince: null }),
@@ -1203,7 +1209,7 @@ describe('BillingService', () => {
     it('leaves an active subscription alone on invoice.paid', async () => {
       mockRepository.findOne.mockResolvedValue({ ...mockSubscription });
 
-      await service.handleWebhookEvent(event('invoice.paid', invoice()));
+      await deliver(event('invoice.paid', invoice()));
 
       expect(mockRepository.save).not.toHaveBeenCalled();
     });
@@ -1215,7 +1221,7 @@ describe('BillingService', () => {
         pastDueSince: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
       });
 
-      await service.handleWebhookEvent(
+      await deliver(
         event('customer.subscription.updated', {
           id: 'sub_test123',
           status: 'active',
@@ -1237,7 +1243,7 @@ describe('BillingService', () => {
         pastDueSince: first,
       });
 
-      await service.handleWebhookEvent(
+      await deliver(
         event('customer.subscription.updated', {
           id: 'sub_test123',
           status: 'unpaid',
@@ -1260,7 +1266,7 @@ describe('BillingService', () => {
         pastDueSince: new Date(),
       });
 
-      await service.handleWebhookEvent(
+      await deliver(
         event('customer.subscription.deleted', { id: 'sub_test123' }),
       );
 
@@ -1271,6 +1277,102 @@ describe('BillingService', () => {
           pastDueSince: null,
         }),
       );
+    });
+
+    describe('events that arrive late', () => {
+      const pastDue = {
+        id: 'sub_test123',
+        status: 'past_due',
+        cancel_at_period_end: false,
+        cancel_at: null,
+      };
+      const active = { ...pastDue, status: 'active' };
+
+      it.each([
+        ['customer.subscription.updated', pastDue],
+        ['invoice.payment_failed', invoice()],
+      ])(
+        '%s from before the payment does not undo it',
+        async (type, object) => {
+          mockRepository.findOne.mockResolvedValue({
+            ...mockSubscription,
+            pastDueSince: null,
+          });
+
+          await deliver(event(type, object), active);
+
+          for (const [saved] of mockRepository.save.mock.calls) {
+            expect(saved).toMatchObject({
+              status: 'active',
+              pastDueSince: null,
+            });
+          }
+          expect(mockRepository.update).not.toHaveBeenCalled();
+          expect(mockEmailService.sendPaymentFailed).not.toHaveBeenCalled();
+        },
+      );
+
+      it('invoice.paid does not end the grace period while Stripe is still owed', async () => {
+        mockRepository.findOne.mockResolvedValue({
+          ...mockSubscription,
+          status: 'past_due',
+          pastDueSince: new Date(),
+        });
+
+        await deliver(event('invoice.paid', invoice()), pastDue);
+
+        expect(mockRepository.save).not.toHaveBeenCalled();
+      });
+
+      it('handles events for one subscription one after the other', async () => {
+        const row = { ...mockSubscription, pastDueSince: null };
+        mockRepository.findOne.mockImplementation(() =>
+          Promise.resolve({ ...row }),
+        );
+        mockRepository.save.mockImplementation((saved) =>
+          Promise.resolve(Object.assign(row, saved)),
+        );
+        // The first handler reads Stripe before the payment, but slowly.
+        mockStripe.subscriptions.retrieve
+          .mockReset()
+          .mockImplementationOnce(
+            () =>
+              new Promise((resolve) => setTimeout(() => resolve(pastDue), 20)),
+          )
+          .mockResolvedValue(active);
+
+        await Promise.all([
+          service.handleWebhookEvent(
+            event('customer.subscription.updated', pastDue),
+          ),
+          service.handleWebhookEvent(event('invoice.paid', invoice())),
+        ]);
+
+        expect(row).toMatchObject({ status: 'active', pastDueSince: null });
+      });
+
+      it('fails when Stripe cannot be reached, so Stripe sends the event again', async () => {
+        mockStripe.subscriptions.retrieve
+          .mockReset()
+          .mockRejectedValueOnce(new Error('connection reset'))
+          .mockResolvedValue(active);
+        mockRepository.findOne.mockResolvedValue({
+          ...mockSubscription,
+          status: 'past_due',
+          pastDueSince: new Date(),
+        });
+        const paid = event('invoice.paid', invoice());
+
+        await expect(service.handleWebhookEvent(paid)).rejects.toThrow(
+          'connection reset',
+        );
+        expect(mockRepository.save).not.toHaveBeenCalled();
+
+        await service.handleWebhookEvent(paid);
+        expect(mockRepository.save).toHaveBeenCalledWith(
+          expect.objectContaining({ status: 'active' }),
+        );
+      });
     });
   });
 
@@ -1847,7 +1949,7 @@ describe('BillingService', () => {
     it('follows a switch to yearly made in the portal', async () => {
       mockRepository.findOne.mockResolvedValue({ ...mockSubscription });
 
-      await service.handleWebhookEvent({
+      await deliver({
         type: 'customer.subscription.updated',
         data: {
           object: {
