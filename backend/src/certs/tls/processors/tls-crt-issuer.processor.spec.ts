@@ -201,6 +201,25 @@ describe('CertIssuerConsumer', () => {
       );
     });
 
+    it('revokes a certificate that arrives after its account was deleted', async () => {
+      mockAcme.revoke = jest.fn().mockResolvedValue(undefined);
+      mockTlsService.finishProcessing.mockResolvedValue(false);
+      const job = { name: 'tlsCertRenewal', data: { certId: 1 } } as any;
+
+      // Taken over by another job: the row is still there
+      await processor.process(job);
+      expect(mockAcme.revoke).not.toHaveBeenCalled();
+
+      mockTlsService.findOneInternal
+        .mockResolvedValueOnce(mockCsrRecord)
+        .mockResolvedValueOnce(null);
+      await expect(processor.process(job)).resolves.toEqual({ success: false });
+      expect(mockAcme.revoke).toHaveBeenCalledWith(
+        expect.stringContaining('BEGIN CERTIFICATE'),
+        5,
+      );
+    });
+
     it('sets lastRenewedAt for renewal jobs', async () => {
       const job = {
         name: 'tlsCertRenewal',

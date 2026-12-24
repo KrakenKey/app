@@ -1618,7 +1618,7 @@ Update a user. Accessible to the user themselves or admins. Only an admin can ch
 
 ### DELETE /users/:id
 
-Delete a user account. Cascades: revokes all certificates, deletes domains, anonymizes feedback, deletes API keys. The sign-in account (email address, password, authenticators) is deleted shortly after.
+Delete a user account. Cascades: revokes every certificate that is still valid (also one that is being renewed), deletes domains, anonymizes feedback, deletes API keys. The sign-in account (email address, password, authenticators) is deleted shortly after.
 
 Accessible to the user themselves or admins.
 

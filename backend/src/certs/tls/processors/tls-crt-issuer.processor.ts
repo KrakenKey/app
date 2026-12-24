@@ -19,6 +19,8 @@ import { ariCertId } from '../util/ari';
 import { certDisplayName } from '../util/cert-names';
 
 const MAX_FAILURE_REASON_LENGTH = 2000;
+/** RFC 5280 cessationOfOperation: the certificate is no longer used. */
+const REASON_CESSATION_OF_OPERATION = 5;
 
 /**
  * How many jobs one API process runs at once.
@@ -263,6 +265,7 @@ export class CertIssuerConsumer extends WorkerHost {
         this.logger.warn(
           `Not recording ${job.name} result for cert #${certId}: the certificate was taken over meanwhile`,
         );
+        await this.revokeIfDeleted(certId, crtPem);
         return { success: false };
       }
       await this.startWaitingRenewals(csrRecord);
@@ -435,6 +438,22 @@ export class CertIssuerConsumer extends WorkerHost {
     await this.tlsService.startQueuedRenewalsSafely(
       cert.user?.id ?? cert.userId,
     );
+  }
+
+  /**
+   * The account was deleted while this job ran, which revokes its
+   * certificates. This one arrived too late for that.
+   */
+  private async revokeIfDeleted(certId: number, crtPem: string) {
+    try {
+      if (await this.tlsService.findOneInternal(certId)) return;
+      await this.acmeStrategy.revoke(crtPem, REASON_CESSATION_OF_OPERATION);
+      this.logger.log(`Revoked the certificate issued for deleted #${certId}`);
+    } catch (err) {
+      this.logger.warn(
+        `Could not revoke the certificate issued for deleted #${certId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   private isPermanentFailure(message: string): boolean {
