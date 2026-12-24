@@ -100,9 +100,11 @@ describe('ProbesService', () => {
         where: jest.fn().mockReturnThis(),
         andWhere: jest.fn().mockReturnThis(),
         getRawMany: jest.fn().mockResolvedValue([]),
-        getMany: jest.fn().mockResolvedValue([]),
         // Connected matching goes through the probe assignment join
-        getOne: jest.fn(() => endpointRepo.findOne()),
+        getMany: jest.fn(async () => {
+          const endpoint = await endpointRepo.findOne();
+          return endpoint ? [endpoint] : [];
+        }),
       }),
     };
 
