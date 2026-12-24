@@ -320,7 +320,8 @@ const AlertChannels: React.FC = () => {
         description={
           <>
             Send alerts to Slack, Microsoft Teams or your own HTTPS endpoint, in
-            addition to email. {plan.used} of {plan.limitText} channels used.
+            addition to email.
+            {data && ` ${plan.used} of ${plan.limitText} channels used.`}
           </>
         }
         actions={

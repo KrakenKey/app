@@ -150,8 +150,8 @@ export default function Connectors() {
             }
           />
         ) : (
-          <Table>
-            <TableHeader>
+          <Table stacked>
+            <TableHeader className="max-sm:sr-only">
               <TableHead>Name</TableHead>
               <TableHead>Client</TableHead>
               <TableHead>Status</TableHead>
@@ -159,13 +159,15 @@ export default function Connectors() {
               <TableHead>Last seen</TableHead>
               <TableHead>Deployed</TableHead>
             </TableHeader>
-            <tbody>
+            <tbody role="rowgroup">
               {connectors.map((connector) => (
                 <TableRow
+                  stacked
                   key={connector.id}
-                  className={connector.revokedAt ? 'opacity-60' : undefined}
+                  // The card around the table already has padding.
+                  className={`max-sm:px-0! ${connector.revokedAt ? 'opacity-60' : ''}`}
                 >
-                  <TableCell className="font-medium text-zinc-200">
+                  <TableCell className="font-medium text-zinc-200 max-sm:wrap-anywhere">
                     <Link
                       to={`/dashboard/connectors/${connector.id}`}
                       className="hover:text-cyan-400 transition-colors"
@@ -173,15 +175,15 @@ export default function Connectors() {
                       {connector.name}
                     </Link>
                   </TableCell>
-                  <TableCell>
+                  <TableCell label="Client">
                     {connector.clientLabel ?? (
                       <span className="text-zinc-500">&mdash;</span>
                     )}
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="max-sm:col-start-2 max-sm:row-start-1">
                     <ConnectorStatusBadge connector={connector} />
                   </TableCell>
-                  <TableCell>
+                  <TableCell label="Version">
                     {connector.version ? (
                       <span className="font-mono text-xs">
                         {connector.version}
@@ -190,7 +192,7 @@ export default function Connectors() {
                       <span className="text-zinc-500">&mdash;</span>
                     )}
                   </TableCell>
-                  <TableCell>
+                  <TableCell label="Last seen">
                     {connector.lastSeenAt ? (
                       <span
                         title={new Date(connector.lastSeenAt).toLocaleString()}
@@ -201,7 +203,7 @@ export default function Connectors() {
                       <span className="text-zinc-500">Never</span>
                     )}
                   </TableCell>
-                  <TableCell>
+                  <TableCell label="Deployed">
                     <DeployedCell connector={connector} />
                   </TableCell>
                 </TableRow>
