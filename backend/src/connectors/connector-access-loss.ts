@@ -51,7 +51,8 @@ export async function findConnectorAccessLoss(
         id: In(certIds.slice(i, i + ID_CHUNK)),
         userId: In(memberIds),
         managedBy: 'connector',
-        status: Not(In([CertStatus.FAILED, CertStatus.REVOKED])),
+        // Failed ones too: their connector requests them again
+        status: Not(CertStatus.REVOKED),
       },
       select: { id: true, userId: true, parsedCsr: true, requestedNames: true },
     });

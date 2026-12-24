@@ -3,6 +3,7 @@ import type { DataSource, EntityTarget, ObjectLiteral } from 'typeorm';
 import { AuthService } from '../../auth/auth.service';
 import { ServiceApiKey } from '../../auth/entities/service-api-key.entity';
 import { UserApiKey } from '../../auth/entities/user-api-key.entity';
+import { CertificateUsage } from '../../certs/tls/entities/certificate-usage.entity';
 import { TlsCrt } from '../../certs/tls/entities/tls-crt.entity';
 import { TlsService } from '../../certs/tls/tls.service';
 import {
@@ -84,7 +85,16 @@ describeWithPostgres('plan limits on Postgres', () => {
       { add: () => Promise.resolve() } as never,
       {
         validateAndParse: (pem: string) =>
-          Promise.resolve({ raw: pem, parsed: {}, domains: ['a.example'] }),
+          Promise.resolve({
+            raw: pem,
+            parsed: {
+              subject: [
+                { name: 'commonName', shortName: 'CN', value: 'a.example' },
+              ],
+              extensions: [],
+            },
+            domains: ['a.example'],
+          }),
         isAuthorized: () => undefined,
       } as never,
       {} as never,
@@ -165,6 +175,52 @@ describeWithPostgres('plan limits on Postgres', () => {
     // Starter: two requests in progress
     expect(added).toBe(2);
     expect(await repo(TlsCrt).count()).toBe(2);
+  });
+
+  describe('a connector requesting failed certificates again', () => {
+    const addFailed = async (i: number) =>
+      (
+        await repo(TlsCrt).save({
+          userId: i % 2 ? 'ann' : 'bob',
+          status: 'failed',
+          managedBy: 'connector',
+          requestedNames: ['a.example'],
+        } as TlsCrt)
+      ).id;
+    const restart = (id: number) =>
+      certs.renew(id, 'ann', { csrPem: `csr ${id}` });
+
+    it('holds the limit of requests in progress', async () => {
+      const ids: number[] = [];
+      for (let i = 0; i < 3; i++) ids.push(await addFailed(i));
+
+      const results = await Promise.allSettled([
+        ...ids.map(restart),
+        certs.create('bob', { csrPem: 'new' }),
+      ]);
+
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(2);
+      expect(await repo(TlsCrt).countBy({ status: 'pending' })).toBe(2);
+    });
+
+    it('counts the month as a retry does, deleted certificates included', async () => {
+      const month = `${new Date().toISOString().slice(0, 7)}-01`;
+      const id = await addFailed(1);
+      await repo(CertificateUsage).insert({
+        userId: 'bob',
+        month,
+        deleted: 4,
+      });
+      const refused = {
+        response: { message: 'Monthly certificate limit reached', current: 5 },
+      };
+      await expect(restart(id)).rejects.toMatchObject(refused);
+      await repo(TlsCrt).update(id, { rawCsr: 'csr' });
+      await expect(certs.retry(id, 'ann')).rejects.toMatchObject(refused);
+
+      await repo(CertificateUsage).update({ userId: 'bob' }, { deleted: 3 });
+      await expect(restart(id)).resolves.toMatchObject({ status: 'pending' });
+    });
   });
 
   describe('the monthly certificate limit', () => {
