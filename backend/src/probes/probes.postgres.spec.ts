@@ -213,4 +213,13 @@ describeWithPostgres('probe reports on Postgres', () => {
       tooSoon: 0,
     });
   });
+
+  it('makes a stale probe active again', async () => {
+    const probes = ds.getRepository(Probe);
+    await probes.update(PROBE, { status: 'stale' });
+    await report();
+    await expect(probes.findOneBy({ id: PROBE })).resolves.toMatchObject({
+      status: 'active',
+    });
+  });
 });

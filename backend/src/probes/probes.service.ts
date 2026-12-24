@@ -212,6 +212,8 @@ export class ProbesService {
     this.assertProbeAccess(dto.mode, user, probe);
 
     probe.lastSeenAt = new Date();
+    // A probe marked stale (no contact for a day) is back once it reports
+    probe.status = 'active';
     await this.probeRepo.save(probe);
 
     // The probe's timestamp is kept as the scan time, but every interval
