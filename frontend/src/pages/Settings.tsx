@@ -388,8 +388,9 @@ const Settings: React.FC = () => {
           <p className="text-sm text-text-muted mb-4">
             Deleting your account is permanent. All certificates will be
             revoked, and all domains, API keys, and associated data will be
-            removed. A paid plan is canceled right away, without a refund for
-            the rest of the billing period.
+            removed, along with the email address and password you sign in with.
+            A paid plan is canceled right away, without a refund for the rest of
+            the billing period.
           </p>
           {!showDeleteConfirm ? (
             <Button variant="danger" onClick={() => setShowDeleteConfirm(true)}>

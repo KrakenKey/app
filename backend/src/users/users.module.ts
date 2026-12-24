@@ -1,8 +1,14 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { BullModule } from '@nestjs/bullmq';
 import { UsersService } from './users.service';
 import { UsersController } from './users.controller';
 import { AccountDeletionService } from './services/account-deletion.service';
+import {
+  SIGN_IN_DELETION_QUEUE,
+  SignInAccountService,
+} from './services/sign-in-account.service';
+import { SignInDeletionProcessor } from './processors/sign-in-deletion.processor';
 import { User } from './entities/user.entity';
 import { Domain } from '../domains/entities/domain.entity';
 import { TlsCrt } from '../certs/tls/entities/tls-crt.entity';
@@ -22,11 +28,17 @@ import { Organization } from '../organizations/entities/organization.entity';
       Feedback,
       Organization,
     ]),
+    BullModule.registerQueue({ name: SIGN_IN_DELETION_QUEUE }),
     TlsModule,
     BillingModule,
   ],
   controllers: [UsersController],
-  providers: [UsersService, AccountDeletionService],
+  providers: [
+    UsersService,
+    AccountDeletionService,
+    SignInAccountService,
+    SignInDeletionProcessor,
+  ],
   exports: [UsersService],
 })
 export class UsersModule {}
