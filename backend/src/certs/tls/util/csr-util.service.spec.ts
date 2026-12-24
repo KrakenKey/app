@@ -106,6 +106,23 @@ describe('CsrUtilService', () => {
     );
   });
 
+  it('accepts 100 names, the CN included, and refuses one more', async () => {
+    const sans = Array.from({ length: 100 }, (_, i) => `h${i}.example.com`);
+    MockedPkcs10.mockImplementation(
+      () => makeCsr({ cn: 'h0.example.com', sans }) as any,
+    );
+    await expect(svc.validateAndParse(VALID_PEM)).resolves.toMatchObject({
+      domains: sans,
+    });
+
+    MockedPkcs10.mockImplementation(
+      () => makeCsr({ cn: 'example.com', sans }) as any,
+    );
+    await expect(svc.validateAndParse(VALID_PEM)).rejects.toThrow(
+      'CSR must contain at most 100 names',
+    );
+  });
+
   it('throws when RSA key is too weak', async () => {
     const csr = makeCsr({
       cn: 'example.com',

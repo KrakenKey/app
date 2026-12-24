@@ -1,5 +1,5 @@
 import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
-import { Job, UnrecoverableError } from 'bullmq';
+import { DelayedError, Job, UnrecoverableError } from 'bullmq';
 import { TlsService, hasValidCert, restoredCsr } from '../tls.service';
 import { TlsCrt } from '../entities/tls-crt.entity';
 import { InternalUpdateTlsCrtDto } from '../dto/update-tls-crt.dto';
@@ -19,6 +19,24 @@ import { ariCertId } from '../util/ari';
 import { certDisplayName } from '../util/cert-names';
 
 const MAX_FAILURE_REASON_LENGTH = 2000;
+/** RFC 5280 cessationOfOperation: the certificate is no longer used. */
+const REASON_CESSATION_OF_OPERATION = 5;
+
+/**
+ * How many jobs one API process runs at once.
+ *
+ * A job takes about a minute and spends nearly all of it waiting for DNS and
+ * the CA, so the limit isn't CPU or memory, even on a small two-core host:
+ * it is what the CA accepts. Every order uses KrakenKey's one ACME account,
+ * and Let's Encrypt allows that 300 new orders per 3 hours, refilled at 100
+ * an hour (renewals that name the certificate they replace don't count).
+ * Five jobs are at most about 300 orders an hour, so a burst of 300 fits,
+ * and past it the CA's short `Retry-After` slows the jobs down. During a
+ * deploy two processes run side by side: ten jobs, for about a minute.
+ */
+export const ISSUANCE_CONCURRENCY = 5;
+/** How long a job that has to wait for another one stays off its slot. */
+export const RECHECK_AFTER_MS = 10_000;
 
 /**
  * Error detail patterns that indicate a permanent failure — retrying cannot
@@ -75,8 +93,13 @@ const PERMANENT_FAILURE_PATTERNS: RegExp[] = [
  * renewalFailedAt and failureReason set, so it stays downloadable, keeps
  * its expiry alerts, and is renewed again later. Only a new certificate,
  * or a renewal whose certificate has already expired, ends 'failed'.
+ *
+ * Several jobs run at once (ISSUANCE_CONCURRENCY). One that shares a name
+ * with a running job, or whose account has enough running already, gives
+ * its slot back and is looked at again after RECHECK_AFTER_MS; that uses
+ * none of its attempts (see TlsService.reasonToWait).
  */
-@Processor('tlsCertIssuance')
+@Processor('tlsCertIssuance', { concurrency: ISSUANCE_CONCURRENCY })
 export class CertIssuerConsumer extends WorkerHost {
   private readonly logger = new Logger(CertIssuerConsumer.name);
 
@@ -108,7 +131,10 @@ export class CertIssuerConsumer extends WorkerHost {
    * certificate goes to 'failed'; a renewal keeps the current certificate
    * (see the class comment).
    */
-  async process(job: Job<TlsCertJobPayload>): Promise<{ success: boolean }> {
+  async process(
+    job: Job<TlsCertJobPayload>,
+    token?: string,
+  ): Promise<{ success: boolean }> {
     const isRenewal = job.name === 'tlsCertRenewal';
 
     const { certId } = job.data;
@@ -126,6 +152,13 @@ export class CertIssuerConsumer extends WorkerHost {
         `Skipping ${job.name} for cert #${certId}: still awaiting a CSR`,
       );
       return { success: false };
+    }
+
+    const wait = await this.tlsService.reasonToWait(job.id ?? '', certId);
+    if (wait) {
+      this.logger.debug(`${job.name} for cert #${certId} waits: ${wait}`);
+      await job.moveToDelayed(Date.now() + RECHECK_AFTER_MS, token);
+      throw new DelayedError();
     }
 
     const commonName = certDisplayName(csrRecord);
@@ -232,6 +265,7 @@ export class CertIssuerConsumer extends WorkerHost {
         this.logger.warn(
           `Not recording ${job.name} result for cert #${certId}: the certificate was taken over meanwhile`,
         );
+        await this.revokeIfDeleted(certId, crtPem);
         return { success: false };
       }
       await this.startWaitingRenewals(csrRecord);
@@ -404,6 +438,22 @@ export class CertIssuerConsumer extends WorkerHost {
     await this.tlsService.startQueuedRenewalsSafely(
       cert.user?.id ?? cert.userId,
     );
+  }
+
+  /**
+   * The account was deleted while this job ran, which revokes its
+   * certificates. This one arrived too late for that.
+   */
+  private async revokeIfDeleted(certId: number, crtPem: string) {
+    try {
+      if (await this.tlsService.findOneInternal(certId)) return;
+      await this.acmeStrategy.revoke(crtPem, REASON_CESSATION_OF_OPERATION);
+      this.logger.log(`Revoked the certificate issued for deleted #${certId}`);
+    } catch (err) {
+      this.logger.warn(
+        `Could not revoke the certificate issued for deleted #${certId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   private isPermanentFailure(message: string): boolean {

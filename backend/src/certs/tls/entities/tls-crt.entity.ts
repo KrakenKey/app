@@ -94,7 +94,8 @@ export class TlsCrt {
 
   /**
    * When the current issuance or renewal was handed to the worker (status
-   * pending, issuing, or renewing without renewalQueuedAt); null otherwise.
+   * pending, issuing, or renewing without renewalQueuedAt), or when its
+   * revocation started (status revoking); null otherwise.
    * Jobs carry it as a fencing token, and RenewalQueueService recovers
    * requests that stay in flight with no live job (see recoverStuck).
    */
@@ -131,7 +132,7 @@ export class TlsCrt {
 
   /**
    * When the owner was last emailed about a failed renewal that kept the
-   * certificate; at most one such email per day. Never returned by the API.
+   * certificate, or a connector's failed request; at most one per day. Never returned by the API.
    */
   @ApiHideProperty()
   @Column({ type: 'timestamp', nullable: true })

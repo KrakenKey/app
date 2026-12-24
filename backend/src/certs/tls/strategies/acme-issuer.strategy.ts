@@ -5,6 +5,7 @@ import { DnsProvider } from '../interfaces/dns-provider.interface';
 import { ConfigService } from '@nestjs/config/dist/config.service';
 import * as acme from 'acme-client';
 import { resolveAcmeDirectoryUrl } from '../util/acme-directory';
+import { configureAcmeHttp, isAlreadyRevoked } from '../util/acme-http';
 import { promises as dns } from 'dns';
 import { MetricsService } from '../../../metrics/metrics.service';
 
@@ -33,6 +34,19 @@ export function assertCsrNamesMatch(csrPem: string, names: string[]): void {
   }
 }
 
+/** After every value is visible: time for the zone's other name servers. */
+const DNS_COOLDOWN_MS = 30_000;
+const DNS_POLL_MS = 10_000;
+const DNS_POLL_ATTEMPTS = 15;
+
+/** A dns-01 challenge to answer, and the TXT value that answers it. */
+interface PendingChallenge {
+  domain: string;
+  challenge: acme.Authorization['challenges'][number];
+  recordName: string;
+  value: string;
+}
+
 @Injectable()
 export class AcmeIssuerStrategy implements CertIssuerStrategy {
   private readonly logger = new Logger(AcmeIssuerStrategy.name);
@@ -52,6 +66,8 @@ export class AcmeIssuerStrategy implements CertIssuerStrategy {
     this.dnsResolvers = resolvers
       ? resolvers.split(',').map((s) => s.trim())
       : ['172.64.35.65', '108.162.195.65'];
+
+    configureAcmeHttp();
 
     this.contactEmail = (
       this.configService.get<string>('KK_ACME_CONTACT_EMAIL') ?? ''
@@ -109,6 +125,10 @@ export class AcmeIssuerStrategy implements CertIssuerStrategy {
    * acme-client's reading of the CSR differs from `names` in any way the
    * order is refused (CsrUtilService rejects such CSRs before they get
    * here; this is the backstop for any that were stored earlier).
+   *
+   * The TXT values of all names are published first and waited for together,
+   * so an order takes about as long for a hundred names as for one. A name
+   * the CA still holds a valid authorization for needs no challenge.
    */
   async issue(
     csrPem: string,
@@ -129,7 +149,7 @@ export class AcmeIssuerStrategy implements CertIssuerStrategy {
     const client = await this.createClient();
     this.logger.log(`Creating order for: ${domains.join(', ')}`);
 
-    // 3. Create the Order
+    // Create the order
     const identifiers = domains.map((domain) => ({
       type: 'dns',
       value: domain,
@@ -155,39 +175,22 @@ export class AcmeIssuerStrategy implements CertIssuerStrategy {
     const challengeRecords: { recordName: string; value: string }[] = [];
 
     try {
-      for (const authz of authorizations) {
-        const domain = authz.identifier.value;
-        const challenge = authz.challenges.find((c) => c.type === 'dns-01');
+      const pending = await this.pendingChallenges(client, authorizations);
 
-        if (!challenge) throw new Error(`No DNS-01 challenge for ${domain}`);
+      // 4. Publish the value of every challenge, then wait once for them all
+      for (const { recordName, value } of pending) {
+        // Noted before the call: a create that times out may have worked
+        challengeRecords.push({ recordName, value });
+        await dnsProvider.createRecord(recordName, value);
+      }
+      if (pending.length > 0) await this.waitForDns(pending);
 
-        // 1. The keyAuthorization is retrieved via getChallengeKeyAuthorization
-        const keyAuthorization =
-          await client.getChallengeKeyAuthorization(challenge);
-        // For dns-01 this is always a base64url-encoded SHA-256 digest
-        // (43 chars, RFC 8555 §8.4). Refuse to publish anything else to DNS —
-        // defense in depth against a misbehaving ACME directory injecting
-        // arbitrary content into our customers' TXT records.
-        if (!/^[A-Za-z0-9_-]{43}$/.test(keyAuthorization)) {
-          throw new Error(
-            `Unexpected ACME keyAuthorization format for ${domain}; refusing to publish DNS record`,
-          );
-        }
-        const recordName = `_acme-challenge.${domain}`;
-
-        // 2. Create DNS Record
-        await dnsProvider.createRecord(recordName, keyAuthorization);
-        challengeRecords.push({ recordName, value: keyAuthorization });
-
-        // 3. Wait for DNS propagation
-        await this.waitForDns(recordName, keyAuthorization);
-
-        // 4. Notify ACME server that the challenge is ready
+      // 5. Tell the CA every challenge is ready, then wait for its checks
+      for (const { challenge } of pending) {
         await client.completeChallenge(challenge);
-
-        // 5. Poll for challenge status using the generic waitForValidStatus
+      }
+      for (const { domain, challenge } of pending) {
         await client.waitForValidStatus(challenge);
-
         this.logger.log(`Challenge for ${domain} is valid.`);
       }
 
@@ -224,10 +227,59 @@ export class AcmeIssuerStrategy implements CertIssuerStrategy {
     }
   }
 
+  /**
+   * The challenges the order still needs, with the value to publish for
+   * each. Reads and checks all of them before anything is published.
+   */
+  private async pendingChallenges(
+    client: acme.Client,
+    authorizations: acme.Authorization[],
+  ): Promise<PendingChallenge[]> {
+    const pending: PendingChallenge[] = [];
+    for (const authz of authorizations) {
+      const domain = authz.identifier.value;
+      if (authz.status === 'valid') {
+        this.logger.log(`${domain} is already validated by the CA.`);
+        continue;
+      }
+      const challenge = authz.challenges.find((c) => c.type === 'dns-01');
+      if (!challenge) throw new Error(`No DNS-01 challenge for ${domain}`);
+
+      const value = await client.getChallengeKeyAuthorization(challenge);
+      // For dns-01 this is always a base64url-encoded SHA-256 digest
+      // (43 chars, RFC 8555 §8.4). Refuse to publish anything else to DNS —
+      // defense in depth against a misbehaving ACME directory injecting
+      // arbitrary content into our customers' TXT records.
+      if (!/^[A-Za-z0-9_-]{43}$/.test(value)) {
+        throw new Error(
+          `Unexpected ACME keyAuthorization format for ${domain}; refusing to publish DNS record`,
+        );
+      }
+      pending.push({
+        domain,
+        challenge,
+        recordName: `_acme-challenge.${domain}`,
+        value,
+      });
+    }
+    return pending;
+  }
+
+  /**
+   * Revokes a certificate at the CA. One that is already revoked there (an
+   * earlier attempt was interrupted, or the CA revoked it itself) counts as
+   * done.
+   */
   async revoke(certPem: string, reason?: number): Promise<void> {
     const client = await this.createClient();
     this.logger.log(`Revoking certificate (reason: ${reason ?? 0})...`);
-    await client.revokeCertificate(certPem, { reason: reason ?? 0 });
+    try {
+      await client.revokeCertificate(certPem, { reason: reason ?? 0 });
+    } catch (err) {
+      if (!isAlreadyRevoked(err)) throw err;
+      this.logger.log('The CA had already revoked this certificate.');
+      return;
+    }
     this.logger.log('Certificate revoked successfully.');
   }
 
@@ -312,33 +364,60 @@ export class AcmeIssuerStrategy implements CertIssuerStrategy {
     return last;
   }
 
-  private async waitForDns(recordName: string, expectedValue: string) {
+  /**
+   * Waits until every published value is visible, then once more for
+   * DNS_COOLDOWN_MS. Values already seen aren't looked up again.
+   */
+  private async waitForDns(
+    records: { recordName: string; value: string }[],
+  ): Promise<void> {
     const resolver = new dns.Resolver();
     resolver.setServers(this.dnsResolvers);
 
-    const hostname = recordName.replace(/^_acme-challenge\./, '');
-    const targetRecord = `${hostname.replace(/\./g, '-')}.${this.authZoneDomain}`;
+    let missing = records.map(({ recordName, value }) => {
+      const hostname = recordName.replace(/^_acme-challenge\./, '');
+      return {
+        target: `${hostname.replace(/\./g, '-')}.${this.authZoneDomain}`,
+        value,
+      };
+    });
 
-    for (let i = 0; i < 15; i++) {
-      try {
-        const records = await resolver.resolveTxt(targetRecord);
-        if (records.flat().includes(expectedValue)) {
-          this.logger.log(`DNS match found. Cooldown 30s...`);
-          await new Promise((res) => setTimeout(res, 30000));
-          this.logger.log(`Cooldown complete. Continuing...`);
-          return;
-        }
-      } catch (err) {
-        this.logger.warn(
-          `DNS lookup attempt failed for ${targetRecord}: ${err instanceof Error ? err.message : String(err)}`,
+    for (let i = 0; i < DNS_POLL_ATTEMPTS; i++) {
+      const visible = await Promise.all(
+        missing.map(({ target, value }) =>
+          this.isPublished(resolver, target, value),
+        ),
+      );
+      missing = missing.filter((_, index) => !visible[index]);
+      if (missing.length === 0) {
+        this.logger.log(
+          `All ${records.length} DNS value(s) found. Cooldown ${DNS_COOLDOWN_MS / 1000}s...`,
         );
+        await new Promise((res) => setTimeout(res, DNS_COOLDOWN_MS));
+        return;
       }
       this.logger.log(
-        `DNS propagation not yet detected for ${targetRecord}. Retrying in 10s...`,
+        `DNS propagation not yet detected for ${listed(missing)}. Retrying in ${DNS_POLL_MS / 1000}s...`,
       );
-      await new Promise((res) => setTimeout(res, 10000));
+      await new Promise((res) => setTimeout(res, DNS_POLL_MS));
     }
-    throw new Error(`DNS propagation failed for ${targetRecord}`);
+    throw new Error(`DNS propagation failed for ${listed(missing)}`);
+  }
+
+  /** Whether the TXT record at `target` holds `value`; false on a lookup error. */
+  private async isPublished(
+    resolver: InstanceType<typeof dns.Resolver>,
+    target: string,
+    value: string,
+  ): Promise<boolean> {
+    try {
+      return (await resolver.resolveTxt(target)).flat().includes(value);
+    } catch (err) {
+      this.logger.warn(
+        `DNS lookup attempt failed for ${target}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    }
   }
 
   /**
@@ -391,4 +470,11 @@ export class AcmeIssuerStrategy implements CertIssuerStrategy {
 
     return normalized;
   }
+}
+
+/** The record names, at most five of them spelled out. */
+function listed(records: { target: string }[]): string {
+  const names = [...new Set(records.map((r) => r.target))];
+  const more = names.length - 5;
+  return names.slice(0, 5).join(', ') + (more > 0 ? ` and ${more} more` : '');
 }

@@ -426,6 +426,7 @@ Submit a Certificate Signing Request for issuance, or create a [pending certific
 
 **Validation:**
 - PEM format, max 10,000 characters
+- At most 100 names (CN + SANs), as for `names`; more returns `400` `CSR must contain at most 100 names`
 - CSR signature verified against embedded public key
 - RSA (min 2048-bit) or ECDSA (P-256, P-384)
 - All domains (CN + SANs) must be verified in the user's account
@@ -614,6 +615,8 @@ Scope (`certs:renew`), roles, API key limits and rate limit category are the sam
 }
 ```
 
+**Restarting a failed certificate.** A `failed` certificate with `managedBy: "connector"` is issued again when `csrPem` is sent. The response is the one above, and the checks and plan limits are those of [retry](#post-certstlsidretry), but the new CSR is used: the connector no longer has the key of the one that failed. The names must equal the certificate's. `certs:renew` is enough. This works once an hour for each certificate; sooner gets `409` with the time from which it works again. While it keeps failing, the owner gets at most one failure email a day.
+
 **Query parameters:**
 
 | Name | Type | Default | Description |
@@ -671,7 +674,7 @@ After a failed renewal, `ifDue=true` also skips as `not_due` until the next auto
 }
 ```
 
-**Errors:** `400` when the certificate is `pending`, `issuing`, `failed`, `revoking` or `revoked`, has no stored CSR and none was sent, or the CSR is invalid or has other names; `404` when it doesn't exist or the API key can't see it; `409` when a renewal of it is already running or waiting (status `renewing`, without `ifDue`), when another request started one at the same moment, or when another request completed the `awaiting_csr` certificate; `402` only when completing an `awaiting_csr` certificate; `429` past the `renewal` rate limit.
+**Errors:** `400` when the certificate is `pending`, `issuing`, `failed` (unless a connector restarts it, see above), `revoking` or `revoked`, has no stored CSR and none was sent, or the CSR is invalid or has other names; `404` when it doesn't exist or the API key can't see it; `409` when a renewal of it is already running or waiting (status `renewing`, without `ifDue`), when another request started one at the same moment, or when another request completed the `awaiting_csr` certificate, or when a connector restarted the `failed` certificate less than an hour ago; `402` only when completing an `awaiting_csr` certificate or restarting a `failed` one; `429` past the `renewal` rate limit.
 
 A request whose job is lost (for example Redis lost its data, or the job stalled more often than the worker allows) doesn't stay in flight for good. After 30 minutes with no waiting, active or delayed job, a renewal is queued again, keeping its current certificate meanwhile, at most twice; the third time it loses its job it is stopped and recorded as a failed renewal (`issued` with `renewalFailedAt`, or `failed` once the certificate has expired). A new certificate goes to `failed` with a `failureReason` saying it was interrupted and the usual failure email, so `POST /certs/tls/:id/retry` works.
 
@@ -697,6 +700,8 @@ Revoke an issued certificate via ACME. Organization owners and admins can revoke
 `reason` is an optional RFC 5280 revocation code (0–10). Default: 0 (unspecified).
 
 A certificate whose renewal is still waiting for a slot (status `renewing`, `renewalQueuedAt` set) can be revoked too: its current certificate is revoked and the waiting renewal is dropped. If the CA refuses the revocation (`500`), the waiting renewal stays queued at its place. Once a renewal has started, revoke returns `400` until it finishes. If the certificate changes state while the request runs (for example its waiting renewal starts, or another revoke wins), the response is `409`.
+
+A certificate the CA has already revoked counts as revoked. If the API process stops in the middle of a revocation, the certificate stays `revoking` and the revocation is finished within about half an hour, with the same `reason`. After three failed attempts (or when the certificate has expired meanwhile) it goes back to `issued`, with the CA's answer in `failureReason`.
 
 ### DELETE /certs/tls/:id
 
@@ -1386,7 +1391,7 @@ URLs and webhook secrets are stored encrypted (AES-256-GCM, key derived from `KK
 | `cert.issued` | A new certificate was issued |
 | `cert.renewed` | A certificate was renewed |
 | `cert.failed` | Issuance or renewal failed after all retries |
-| `cert.expiring` | The daily expiry check found a certificate inside its renewal window |
+| `cert.expiring` | The daily expiry check found a certificate inside its plan's renewal window, whoever renews it. Daily until it expires; with auto-renewal off on the first day of the window and 14, 7, 3, 2, 1 and 0 days before expiry |
 | `cert.revoked` | A certificate was revoked |
 | `cert.replacement_requested` | The CA asked for early replacement (ACME ARI) |
 | `domain.verification_failed` | A verified domain failed its daily TXT re-check: the record is gone (`reason: TXT verification record not found`), or DNS lookups for it got no answer on 3 daily checks in a row (`reason` says it could not be checked, `dnsError` has the last DNS error code) |
@@ -1632,7 +1637,7 @@ Update a user. Accessible to the user themselves or admins. Only an admin can ch
 
 ### DELETE /users/:id
 
-Delete a user account. Cascades: revokes all certificates, deletes domains, anonymizes feedback, deletes API keys. The sign-in account (email address, password, authenticators) is deleted shortly after.
+Delete a user account. Cascades: revokes every certificate that is still valid (also one that is being renewed), deletes domains, anonymizes feedback, deletes API keys. The sign-in account (email address, password, authenticators) is deleted shortly after.
 
 Accessible to the user themselves or admins.
 
@@ -1650,7 +1655,7 @@ Rate limits are applied per IP address, per user, and per API key. Limits vary b
 - **Key types**: RSA (min 2048-bit, recommended 4096) or ECDSA (P-256, P-384)
 - **Signature**: Must be self-signed with the corresponding private key
 - **Domains**: CN and/or SANs — all must be verified in your account
-- **Max size**: 10,000 characters
+- **Max size**: 10,000 characters, at most 100 names
 - **Wildcards**: Supported (e.g. `*.example.com`) — requires base domain verification
 
 See [Certificate Flow](./CERTIFICATE_FLOW.md) for CSR generation examples.
