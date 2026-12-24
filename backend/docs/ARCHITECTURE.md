@@ -76,7 +76,7 @@ Handles authentication via Authentik OIDC, JWT validation, and API key managemen
 
 **Key behaviors**:
 - JIT user provisioning on first OIDC callback
-- API keys hashed with scrypt using `KK_HMAC_SECRET` as salt
+- API keys hashed with scrypt using `KK_HMAC_SECRET` as salt, one at a time and off the event loop (`KeyHasher`); `ApiKeyUserResolverService` caches the hashes of user keys in use in memory, their validity is always read from the database
 - Deleting a user API key revokes it (`revokedAt`); revoked rows are purged daily after 30 days. Successful key auth records `lastUsedAt`/`lastUsedIp`, written at most once a minute per key unless the IP changes
 - Service key auto-seeded from `KK_PROBE_API_KEY` env var on startup
 
@@ -202,7 +202,7 @@ Approve, deny and lookup require a dashboard (JWT) session; an API key gets 403,
 - Revoking a connector revokes every key it was issued; a key minted while the revocation runs is caught by a second check after the insert
 - Rotating the connector's key also revokes every key it was issued. A rotation to P-384 (`KRAKENKEY-CONNECTOR-ROTATE-V2`) is signed by both the current and the new key; rotating to a weaker algorithm is refused
 - `KK_CONNECTOR_ED25519_ALLOWED=false` refuses Ed25519 enrollment and key exchange (`403`, `code: "connector_key_algorithm_not_allowed"`) but still lets Ed25519 connectors rotate to P-384
-- Revoked or expired short-lived keys throw from `AuthService.validateApiKey` instead of returning null, so `ApiKeyStrategy` doesn't count them toward the per-IP lockout
+- Revoked or expired short-lived keys throw from `AuthService.validateApiKey` instead of returning null, and `findApiKeyOwner` answers `'ended'`, so neither `ApiKeyStrategy` nor the rate limiter counts them toward the failed-key lockout
 - Enroll, token and rotate are public routes limited per IP (`PUBLIC_STRICT`, 10/min)
 - `POST /connectors/report` only accepts keys issued to a connector; a report is applied in one transaction with the connector row locked, so concurrent reports can't double-alert. `connector.stale` claims stale connectors with one `UPDATE ... RETURNING` on `staleAlertedAt`, so it alerts once across replicas, and any contact from the connector clears it
 

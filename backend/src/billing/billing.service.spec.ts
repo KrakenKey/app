@@ -43,7 +43,7 @@ jest.mock('stripe', () => {
 
 describe('BillingService', () => {
   let service: BillingService;
-  let mockRepository: Record<string, jest.Mock>;
+  let mockRepository: Record<string, any>;
   let mockUserRepo: Record<string, jest.Mock>;
   let mockOrgRepo: Record<string, any>;
   let mockEmailService: {
@@ -73,6 +73,23 @@ describe('BillingService', () => {
       save: jest.fn(),
       upsert: jest.fn(),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
+      // Only ever asked whether a Stripe subscription is already stored
+      existsBy: jest.fn(
+        async (where: Partial<Subscription>) =>
+          (await mockRepository.findOne())?.stripeSubscriptionId ===
+          where.stripeSubscriptionId,
+      ),
+      manager: {
+        transaction: (work: (manager: unknown) => unknown) =>
+          work({
+            getRepository: (entity: unknown) =>
+              entity === Subscription
+                ? mockRepository
+                : entity === User
+                  ? mockUserRepo
+                  : mockOrgRepo,
+          }),
+      },
     };
     mockEmailService = {
       sendPaymentFailed: jest.fn(),
@@ -1576,6 +1593,104 @@ describe('BillingService', () => {
       );
     });
 
+    describe('with a cancellation pending', () => {
+      const periodEnd = Math.floor(Date.now() / 1000) + 20 * 86400;
+      const canceling = { ...mockSubscription, cancelAtPeriodEnd: true };
+      const upgraded = {
+        items: { data: [{ current_period_end: periodEnd }] },
+        cancel_at_period_end: false,
+        cancel_at: null,
+      };
+
+      // The portal sets one or the other, depending on the billing mode
+      it.each([
+        [
+          'cancel_at_period_end',
+          { cancel_at_period_end: true, cancel_at: periodEnd },
+          { cancel_at_period_end: false },
+        ],
+        [
+          'cancel_at',
+          { cancel_at_period_end: false, cancel_at: periodEnd },
+          { cancel_at: '' },
+        ],
+      ])(
+        'clears %s in the same update as the upgrade',
+        async (_name, pending, cleared) => {
+          mockRepository.findOne.mockResolvedValue({ ...canceling });
+          mockStripe.subscriptions.retrieve.mockResolvedValue({
+            ...monthlyItem,
+            ...pending,
+          });
+          mockStripe.subscriptions.update.mockResolvedValue(upgraded);
+
+          const result = await service.upgradeSubscription(userId, 'business');
+
+          expect(mockStripe.subscriptions.update).toHaveBeenCalledTimes(1);
+          expect(mockStripe.subscriptions.update.mock.calls[0][1]).toEqual({
+            items: [{ id: 'si_item1', price: 'price_business_month' }],
+            proration_behavior: 'always_invoice',
+            payment_behavior: 'error_if_incomplete',
+            ...cleared,
+          });
+          expect(mockRepository.save).toHaveBeenCalledWith(
+            expect.objectContaining({
+              plan: 'business',
+              cancelAtPeriodEnd: false,
+            }),
+          );
+          expect(result.cancelAtPeriodEnd).toBe(false);
+        },
+      );
+
+      it('previews the same change', async () => {
+        mockRepository.findOne.mockResolvedValue({ ...canceling });
+        mockStripe.subscriptions.retrieve.mockResolvedValue({
+          ...monthlyItem,
+          cancel_at_period_end: false,
+          cancel_at: periodEnd,
+        });
+        mockStripe.invoices.createPreview.mockResolvedValue({
+          amount_due: 6000,
+          currency: 'usd',
+        });
+
+        await service.previewUpgrade(userId, 'business');
+
+        expect(
+          mockStripe.invoices.createPreview.mock.calls[0][0]
+            .subscription_details,
+        ).toMatchObject({ cancel_at: '' });
+      });
+
+      it('keeps the cancellation when the payment fails', async () => {
+        mockRepository.findOne.mockResolvedValue({ ...canceling });
+        mockStripe.subscriptions.retrieve.mockResolvedValue({
+          ...monthlyItem,
+          cancel_at_period_end: true,
+          cancel_at: periodEnd,
+        });
+        mockStripe.subscriptions.update.mockRejectedValue(
+          Object.assign(new Error('Your card was declined.'), {
+            type: 'StripeCardError',
+          }),
+        );
+
+        const err = await service
+          .upgradeSubscription(userId, 'business')
+          .catch((e) => e);
+
+        expect(err.getStatus()).toBe(402);
+        // One all-or-nothing update carries the resume, and the row is kept
+        expect(mockStripe.subscriptions.update).toHaveBeenCalledTimes(1);
+        expect(mockStripe.subscriptions.update.mock.calls[0][1]).toMatchObject({
+          cancel_at_period_end: false,
+          payment_behavior: 'error_if_incomplete',
+        });
+        expect(mockRepository.save).not.toHaveBeenCalled();
+      });
+    });
+
     it('leaves the plan and price unchanged when the card is declined', async () => {
       mockRepository.findOne.mockResolvedValue({ ...mockSubscription });
       mockStripe.subscriptions.retrieve.mockResolvedValue(monthlyItem);
@@ -2295,7 +2410,7 @@ describe('BillingService', () => {
       // that changed the row meanwhile isn't undone.
       expect(mockRepository.update).toHaveBeenCalledWith(
         { id: ended.id, stripeCustomerId: expect.anything() },
-        { stripeCustomerId: 'cus_new' },
+        { stripeCustomerId: 'cus_new', updatedAt: expect.any(Function) },
       );
       expect(mockRepository.save).not.toHaveBeenCalled();
       expect(mockStripe.checkout.sessions.create).toHaveBeenCalledWith(
@@ -2382,19 +2497,22 @@ describe('BillingService', () => {
     });
 
     it('cancels the Stripe subscription when Microsoft started billing while checkout completed', async () => {
-      mockRepository.findOne
-        .mockResolvedValueOnce({
-          ...mockSubscription,
-          stripeSubscriptionId: null,
-          plan: 'free',
-        })
-        .mockResolvedValueOnce(marketplaceSub('active'));
-      mockStripe.subscriptions.retrieve.mockResolvedValue({
-        id: 'sub_new',
-        status: 'active',
-        current_period_end: Math.floor(Date.now() / 1000) + 86400 * 30,
-        cancel_at_period_end: false,
-        cancel_at: null,
+      let row = {
+        ...mockSubscription,
+        stripeSubscriptionId: null,
+        plan: 'free',
+      } as Partial<Subscription>;
+      mockRepository.findOne.mockImplementation(() => Promise.resolve(row));
+      // Microsoft's activation lands while Stripe is being asked
+      mockStripe.subscriptions.retrieve.mockImplementation(() => {
+        row = marketplaceSub('active');
+        return Promise.resolve({
+          id: 'sub_new',
+          status: 'active',
+          current_period_end: Math.floor(Date.now() / 1000) + 86400 * 30,
+          cancel_at_period_end: false,
+          cancel_at: null,
+        });
       });
       jest
         .spyOn((service as any).logger, 'error')

@@ -1,11 +1,22 @@
 import {
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { normalizeIp } from '@nestjs/throttler';
 import Redis from 'ioredis';
+
+/** The answer to any API key from a client that is locked out. */
+export function apiKeyLockoutError(): HttpException {
+  return new HttpException(
+    'Too many failed API key attempts. Try again later.',
+    HttpStatus.TOO_MANY_REQUESTS,
+  );
+}
 
 /**
  * Brute-force protection for API key authentication.
@@ -29,6 +40,10 @@ export class ApiKeySecurityService implements OnModuleInit, OnModuleDestroy {
   private readonly windowSeconds: number;
   private readonly lockoutSeconds: number;
   private redisWarned = false;
+  /** Requests whose failed key is already counted. */
+  private readonly countedRequests = new WeakSet<object>();
+  /** The hash of the API key each request carries, once the limiter has it. */
+  private readonly requestKeyHashes = new WeakMap<object, string>();
 
   constructor(config: ConfigService) {
     this.failureThreshold = parseInt(
@@ -78,11 +93,15 @@ export class ApiKeySecurityService implements OnModuleInit, OnModuleDestroy {
     this.redis.disconnect();
   }
 
-  /** True when this IP is currently locked out of API key authentication. */
+  /**
+   * True when this IP is currently locked out of API key authentication.
+   * IPv6 clients are locked out by /64 network, grouped like the rate
+   * limiter does, since one client can use any address in its own.
+   */
   async isLockedOut(ip: string): Promise<boolean> {
     if (!ip) return false;
     try {
-      return (await this.redis.exists(`lock:${ip}`)) === 1;
+      return (await this.redis.exists(`lock:${normalizeIp(ip)}`)) === 1;
     } catch {
       return false; // fail open
     }
@@ -90,10 +109,16 @@ export class ApiKeySecurityService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Records a failed API key validation for this IP and activates a lockout
-   * once the threshold is crossed.
+   * once the threshold is crossed. The rate limiter and the auth guard both
+   * check the key of a request; pass the request so it counts once.
    */
-  async recordFailure(ip: string): Promise<void> {
-    if (!ip) return;
+  async recordFailure(clientIp: string, request?: object): Promise<void> {
+    if (request) {
+      if (this.countedRequests.has(request)) return;
+      this.countedRequests.add(request);
+    }
+    if (!clientIp) return;
+    const ip = normalizeIp(clientIp);
     try {
       const failKey = `fail:${ip}`;
       const count = await this.redis.incr(failKey);
@@ -117,6 +142,21 @@ export class ApiKeySecurityService implements OnModuleInit, OnModuleDestroy {
     } catch {
       // fail open — the error listener above already logged connectivity loss
     }
+  }
+
+  /** True when recordFailure() already counted this request. */
+  failureCounted(request: object): boolean {
+    return this.countedRequests.has(request);
+  }
+
+  /** Hands the hash of a request's API key from the rate limiter to the guard. */
+  setKeyHash(request: object, hash: string): void {
+    this.requestKeyHashes.set(request, hash);
+  }
+
+  /** The hash of this request's API key, if the rate limiter looked it up. */
+  keyHash(request: object): string | undefined {
+    return this.requestKeyHashes.get(request);
   }
 
   /**

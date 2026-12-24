@@ -4,7 +4,6 @@ import { PassportModule } from '@nestjs/passport';
 import request from 'supertest';
 import { AuthController } from '../src/auth/auth.controller';
 import { AuthService } from '../src/auth/auth.service';
-import { ApiKeySecurityService } from '../src/auth/services/api-key-security.service';
 import { DeviceAuthService } from '../src/auth/services/device-auth.service';
 import { ApiKeyStrategy } from '../src/auth/strategies/api-key.strategy';
 import { JwtStrategy } from '../src/auth/strategies/jwt.strategy';
@@ -13,6 +12,7 @@ import { MetricsService } from '../src/metrics/metrics.service';
 import { UsersController } from '../src/users/users.controller';
 import { UsersService } from '../src/users/users.service';
 import { AccountDeletionService } from '../src/users/services/account-deletion.service';
+import { mockApiKeySecurity } from './helpers/api-key-security';
 import { createTestApp } from './helpers/create-test-app';
 import { MOCK_USER } from './helpers/mock-data';
 
@@ -50,13 +50,7 @@ describe('API keys on session-only routes (e2e)', () => {
         ApiKeyStrategy,
         JwtStrategy,
         { provide: AuthService, useValue: authService },
-        {
-          provide: ApiKeySecurityService,
-          useValue: {
-            isLockedOut: jest.fn().mockResolvedValue(false),
-            recordFailure: jest.fn(),
-          },
-        },
+        mockApiKeySecurity(),
         {
           provide: ConfigService,
           useValue: { get: () => 'https://auth.example.com/application/o/kk/' },

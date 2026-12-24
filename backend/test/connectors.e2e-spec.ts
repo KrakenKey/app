@@ -5,7 +5,6 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AuthService } from '../src/auth/auth.service';
-import { ApiKeySecurityService } from '../src/auth/services/api-key-security.service';
 import { ApiKeyStrategy } from '../src/auth/strategies/api-key.strategy';
 import { JwtStrategy } from '../src/auth/strategies/jwt.strategy';
 import { BillingService } from '../src/billing/billing.service';
@@ -24,6 +23,7 @@ import { User } from '../src/users/entities/user.entity';
 import { AlertsService } from '../src/notifications/channels/alerts.service';
 import { EmailService } from '../src/notifications/email.service';
 import { MetricsService } from '../src/metrics/metrics.service';
+import { mockApiKeySecurity } from './helpers/api-key-security';
 import { createTestApp } from './helpers/create-test-app';
 import {
   FakeAuthService,
@@ -91,10 +91,8 @@ describe('Connectors (e2e)', () => {
     sendDeployFailed: jest.fn().mockResolvedValue(undefined),
     sendConnectorStale: jest.fn().mockResolvedValue(undefined),
   };
-  const security = {
-    isLockedOut: jest.fn().mockResolvedValue(false),
-    recordFailure: jest.fn(),
-  };
+  const apiKeySecurity = mockApiKeySecurity();
+  const security = apiKeySecurity.useValue;
   // Settings ConnectorsService reads; the strategies get the issuer URL
   const env: Record<string, string> = {};
   const config = {
@@ -207,7 +205,7 @@ describe('Connectors (e2e)', () => {
         ApiKeyStrategy,
         JwtStrategy,
         { provide: TlsService, useValue: tlsService },
-        { provide: ApiKeySecurityService, useValue: security },
+        apiKeySecurity,
         { provide: ConfigService, useValue: config },
         {
           provide: MetricsService,

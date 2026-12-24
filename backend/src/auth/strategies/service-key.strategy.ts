@@ -3,6 +3,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { Strategy } from 'passport-custom';
 import type { Request } from 'express';
 import { AuthService } from '../auth.service';
+import { bearerToken, isServiceKey } from '../bearer-token';
 
 @Injectable()
 export class ServiceKeyStrategy extends PassportStrategy(
@@ -14,12 +15,11 @@ export class ServiceKeyStrategy extends PassportStrategy(
   }
 
   async validate(req: Request) {
-    const authHeader = req.headers['authorization'];
-    if (!authHeader?.startsWith('Bearer kk_svc_')) {
+    const rawKey = bearerToken(req.headers.authorization);
+    if (!isServiceKey(rawKey)) {
       return null;
     }
 
-    const rawKey = authHeader.split(' ')[1];
     const record = await this.authService.validateServiceKey(rawKey);
     if (!record) throw new UnauthorizedException('Invalid service key');
 

@@ -70,7 +70,8 @@ export class MarketplaceController {
   /**
    * Fulfillment webhook. Authenticated by the Entra ID token Microsoft
    * sends, not by a KrakenKey credential. The body is read loosely:
-   * Microsoft may add fields.
+   * Microsoft may add fields. Not tied to KK_MARKETPLACE_ENABLED: existing
+   * subscriptions are followed after selling is switched off.
    */
   @Post('webhook')
   @HttpCode(200)
@@ -79,7 +80,7 @@ export class MarketplaceController {
     @Headers('authorization') authorization: string | undefined,
     @Body() body: Record<string, unknown>,
   ): Promise<{ received: true }> {
-    this.marketplace.assertEnabled('POST', '/billing/marketplace/webhook');
+    this.marketplace.assertWebhookEnabled();
     await this.marketplace.handleWebhook(authorization, body);
     return { received: true };
   }

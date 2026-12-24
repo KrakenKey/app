@@ -58,7 +58,32 @@ describe('ApiKeySecurityService', () => {
     });
   });
 
+  describe('IPv6 clients', () => {
+    it('are locked out and counted by /64 network', async () => {
+      await service.isLockedOut('2001:db8:1:2:3:4:5:6');
+      expect(mockRedis.exists).toHaveBeenCalledWith('lock:2001:db8:1:2::/64');
+      await service.recordFailure('2001:db8:1:2:ffff::1');
+      expect(mockRedis.incr).toHaveBeenCalledWith('fail:2001:db8:1:2::/64');
+    });
+
+    it('shares the count between an IPv4 address and its mapped form', async () => {
+      await service.recordFailure('::ffff:1.2.3.4');
+      expect(mockRedis.incr).toHaveBeenCalledWith('fail:1.2.3.4');
+    });
+  });
+
   describe('recordFailure', () => {
+    it('counts a request once', async () => {
+      const req = {};
+      expect(service.failureCounted(req)).toBe(false);
+      await service.recordFailure('1.2.3.4', req);
+      await service.recordFailure('1.2.3.4', req);
+      expect(service.failureCounted(req)).toBe(true);
+      expect(mockRedis.incr).toHaveBeenCalledTimes(1);
+      await service.recordFailure('1.2.3.4', {});
+      expect(mockRedis.incr).toHaveBeenCalledTimes(2);
+    });
+
     it('increments the counter and sets the window on first failure', async () => {
       await service.recordFailure('1.2.3.4');
       expect(mockRedis.incr).toHaveBeenCalledWith('fail:1.2.3.4');

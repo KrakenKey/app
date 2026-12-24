@@ -126,14 +126,14 @@ Sells plans through a transactable SaaS offer in Microsoft Marketplace (SaaS ful
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `KK_MARKETPLACE_ENABLED` | No | `false` | `true` turns on the `/marketplace` landing page and `POST /billing/marketplace/webhook`. While off, the landing page says the offer isn't available, the webhook answers `404`, `/billing/marketplace/resolve` and `/activate` answer `404` to a signed-in user (`401` without a session, since authentication runs first), and Stripe billing is unchanged |
+| `KK_MARKETPLACE_ENABLED` | No | `false` | `true` lets customers buy through the `/marketplace` landing page. While off, the landing page says the offer isn't available, `/billing/marketplace/resolve` and `/activate` answer `404` to a signed-in user (`401` without a session, since authentication runs first), and Stripe billing is unchanged. The flag doesn't affect `POST /billing/marketplace/webhook`, which is on while the tenant and client IDs are set (`404` otherwise), so existing Marketplace subscriptions keep being followed |
 | `KK_MARKETPLACE_TENANT_ID` | Yes** | - | Entra tenant ID from the offer's technical configuration. Webhook tokens must be issued by it |
 | `KK_MARKETPLACE_CLIENT_ID` | Yes** | - | Entra app (client) ID from the offer's technical configuration. Webhook tokens must be issued for it; the API also uses it to call the fulfillment API |
 | `KK_MARKETPLACE_CLIENT_SECRET` | Yes** | - | Client secret of that app. Never logged |
 | `KK_MARKETPLACE_PLAN_MAP` | Yes** | - | Comma-separated `<marketplace plan id>=<plan>` pairs, where plan is `pro`, `business` or `enterprise` (`starter` and `team` are still read as `pro` and `business`), e.g. `kk-pro=pro,kk-business=business`. A purchase or plan change to a plan that isn't listed is refused |
 | `KK_MARKETPLACE_OFFER_IDS` | No | - | Comma-separated offer IDs to accept. When unset, any offer of the publisher is accepted |
 
-**Required when `KK_MARKETPLACE_ENABLED=true`. Missing values are logged by name at startup.
+**Required when `KK_MARKETPLACE_ENABLED=true`, and for as long as a Marketplace subscription exists: the webhook needs all four. Missing values are logged by name at startup while the flag is `true`.
 
 ### Billing (AWS Marketplace)
 

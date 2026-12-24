@@ -39,14 +39,18 @@ const CLOUDFLARE_IPV4 = [
   '131.0.72.0/22',
 ];
 
-/** https://www.cloudflare.com/ips-v6 */
+/**
+ * https://www.cloudflare.com/ips-v6, without 2a06:98c0::/29. Cloudflare gives
+ * 2a06:98c0:3600::103 as the client address of requests that Workers send to
+ * another customer's site. That address is a client, not a proxy: what comes
+ * before it in X-Forwarded-For is the Worker's own claim.
+ */
 const CLOUDFLARE_IPV6 = [
   '2400:cb00::/32',
   '2606:4700::/32',
   '2803:f800::/32',
   '2405:b500::/32',
   '2405:8100::/32',
-  '2a06:98c0::/29',
   '2c0f:f248::/32',
 ];
 
