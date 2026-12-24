@@ -156,6 +156,10 @@ describe('OrganizationsService', () => {
 
     it('should reject if plan is not org-eligible', async () => {
       mockBillingService.resolveUserTier.mockResolvedValue('free');
+      mockUserRepo.findOne.mockResolvedValue({
+        id: ownerId,
+        organizationId: null,
+      });
 
       const err = await service
         .create(ownerId, 'Acme')
@@ -166,6 +170,18 @@ describe('OrganizationsService', () => {
         message:
           'Organizations require the Pro plan or higher. Please upgrade to create an organization.',
       });
+    });
+
+    it('gives 409 when another request just created one with the plan', async () => {
+      mockBillingService.resolveUserTier.mockResolvedValue('free');
+      mockUserRepo.findOne.mockResolvedValue({
+        id: ownerId,
+        organizationId: orgId,
+      });
+
+      await expect(service.create(ownerId, 'Acme')).rejects.toThrow(
+        ConflictException,
+      );
     });
 
     it('lets a Pro account create an organization', async () => {

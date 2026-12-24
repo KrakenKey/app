@@ -59,6 +59,9 @@ function hashInvitationToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
+const alreadyMember = () =>
+  new ConflictException('You are already a member of an organization');
+
 @Injectable()
 export class OrganizationsService {
   private readonly logger = new Logger(OrganizationsService.name);
@@ -86,6 +89,13 @@ export class OrganizationsService {
   async create(ownerId: string, name: string): Promise<Organization> {
     const plan = await this.billingService.resolveUserTier(ownerId);
     if (!ORG_ELIGIBLE_PLANS.has(plan)) {
+      // A second request can get here while the first one hands the plan to
+      // the new organization. It must not ask for an upgrade.
+      const owner = await this.userRepo.findOne({
+        where: { id: ownerId },
+        select: { id: true, organizationId: true },
+      });
+      if (owner?.organizationId) throw alreadyMember();
       throw new HttpException(
         {
           message: `Organizations require the ${ORG_MIN_PLAN_LABEL} plan or higher. Please upgrade to create an organization.`,
@@ -105,9 +115,7 @@ export class OrganizationsService {
         lock: { mode: 'pessimistic_write' },
       });
       if (owner?.organizationId) {
-        throw new ConflictException(
-          'You are already a member of an organization',
-        );
+        throw alreadyMember();
       }
 
       const savedOrg = await manager.save(

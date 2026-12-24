@@ -73,6 +73,7 @@ From 1.0.0 on, releases follow [Semantic Versioning](https://semver.org/) and ar
 
 ### Fixed
 - **The API keeps working while Redis is down.** Every rate-limited request, `/health` included, used to wait for Redis or fail with `500`. Rate limits and API key lockouts are now counted in the API process until Redis is back, with the same limits. Requests that need Redis (new certificates, retries, reports, connector tokens, CLI browser login, deleting an account or organization) answer `503` right away and change nothing, and a renewal waits and starts when Redis is back. `/health/readiness` answers `503` at once instead of hanging. See [RATE_LIMITING.md](RATE_LIMITING.md#without-redis) and [ERROR_HANDLING.md](ERROR_HANDLING.md#outages).
+- Sending the request to create an organization twice no longer answers the second one with a request to upgrade (`402`). It gets `409`, as it should.
 - **A short outage of the sign-in service no longer signs users out.** The API keeps using the last known signing keys for up to a day, and answers `503` instead of `401` when it has none.
 - **A database outage gives `503` instead of `500`**, with a `Retry-After` header. Waiting for a database connection ends after 5 seconds.
 - A certificate request, retry or report whose job couldn't be queued no longer leaves an entry that never finishes, and an identical certificate request can be sent again after at most a minute.
