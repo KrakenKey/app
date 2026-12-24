@@ -1180,7 +1180,7 @@ KRAKENKEY-CONNECTOR-TOKEN-V1
 
 `keyAlgorithm` is the algorithm stored for the connector. `keyAlgorithms` lists the algorithms accepted for a new key, preferred first. This is how a connector learns that the API supports P-384: when its own key is not the first algorithm in the list that it supports, it rotates to that one. APIs from before P-384 send neither field.
 
-The key lasts one hour and carries the connector's scopes, `allowedCertIds` and `allowedDomainIds`, enforced by the same guards as any other key. Like GitHub OIDC keys, it is not listed under `GET /auth/api-keys`, doesn't count toward the plan's key limit, and is deleted an hour after it expires.
+The key lasts one hour and carries the connector's scopes, `allowedCertIds` and `allowedDomainIds`, enforced by the same guards as any other key. When those were changed while the request ran, the response is `409` and no key is issued; ask again. Like GitHub OIDC keys, it is not listed under `GET /auth/api-keys`, doesn't count toward the plan's key limit, and is deleted an hour after it expires.
 
 ### POST /connectors/rotate
 

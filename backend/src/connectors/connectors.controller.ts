@@ -302,6 +302,10 @@ export class ConnectorsController {
   })
   @ApiResponse({ status: 200, description: 'Short-lived API key' })
   @ApiResponse({ status: 401, description: 'Invalid connector credentials' })
+  @ApiResponse({
+    status: 409,
+    description: "The connector's access was changed during the request",
+  })
   @RateLimitCategoryDecorator(RateLimitCategory.CONNECTOR_TOKEN)
   token(
     @Body() dto: ConnectorTokenDto,

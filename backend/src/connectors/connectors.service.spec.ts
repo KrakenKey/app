@@ -614,6 +614,33 @@ describe('ConnectorsService', () => {
       expect(err).toBeInstanceOf(UnauthorizedException);
       expect(auth.revokeConnectorKeys).toHaveBeenCalledWith(ID);
     });
+
+    it('revokes a key minted while the connector rotated its key', async () => {
+      repo.findOne
+        .mockResolvedValueOnce(row)
+        .mockResolvedValueOnce({ ...row, publicKey: 'another key' });
+      await expect(svc.exchangeToken(signed(key))).rejects.toMatchObject({
+        status: 401,
+      });
+      expect(auth.revokeConnectorKeys).toHaveBeenCalledWith(ID);
+    });
+
+    it.each([
+      ['scopes', { scopes: ['certs:read'] }],
+      ['certificates', { allowedCertIds: [8] }],
+      ['domains', { allowedDomainIds: ['d1'], allowedCertIds: null }],
+    ])(
+      'revokes a key minted while the %s were changed and asks to try again',
+      async (_, change) => {
+        repo.findOne
+          .mockResolvedValueOnce(row)
+          .mockResolvedValueOnce({ ...row, ...change });
+        await expect(svc.exchangeToken(signed(key))).rejects.toMatchObject({
+          status: 409,
+        });
+        expect(auth.revokeConnectorKeys).toHaveBeenCalledWith(ID);
+      },
+    );
   });
 
   describe('rotate', () => {

@@ -92,6 +92,10 @@ function newEnrollmentToken(): string {
   return `${CONNECTOR_ENROLLMENT_TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`;
 }
 
+/** What a connector's keys may reach, in a form that can be compared. */
+const limitsOf = (c: Connector) =>
+  JSON.stringify([c.scopes, c.allowedDomainIds, c.allowedCertIds]);
+
 @Injectable()
 export class ConnectorsService {
   private readonly logger = new Logger(ConnectorsService.name);
@@ -533,15 +537,30 @@ export class ConnectorsService {
       { connectorId: connector.id },
     );
 
-    // A revocation that ran between authenticate() and the insert above
-    // would have missed this key; look again and revoke it if so.
+    // A revocation, key rotation or change of limits that ran between
+    // authenticate() and the insert above would have missed this key; look
+    // again and revoke it if so.
     const after = await this.connectorRepo.findOne({
       where: { id: connector.id },
-      select: ['id', 'revokedAt'],
+      select: [
+        'id',
+        'revokedAt',
+        'publicKey',
+        'scopes',
+        'allowedDomainIds',
+        'allowedCertIds',
+      ],
     });
-    if (!after || after.revokedAt) {
+    if (!after || after.revokedAt || after.publicKey !== connector.publicKey) {
       await this.authService.revokeConnectorKeys(connector.id);
       this.refuseCredentials(connector.id, 'revoked during exchange', ip);
+    }
+    if (limitsOf(after) !== limitsOf(connector)) {
+      await this.authService.revokeConnectorKeys(connector.id);
+      // Not a 401, after which the connector would stop asking
+      throw new ConflictException(
+        "The connector's access was changed during the request. Try again.",
+      );
     }
 
     await this.markSeen(connector.id);

@@ -67,6 +67,7 @@ From 1.0.0 on, releases follow [Semantic Versioning](https://semver.org/) and ar
 - `DELETE /auth/api-keys/:id` revokes the key instead of deleting the row. A revoked key stops working immediately and frees its plan slot, and a revoked key presented for auth is logged. `GET /auth/api-keys?includeRevoked=true` lists keys revoked in the last 30 days (without the flag only active keys are returned, so existing clients are unaffected), and a daily job at 04:30 deletes older ones. The dashboard's Delete button is now Revoke, and revoked keys stay visible, dimmed, with the date. See [API_REFERENCE.md](../backend/docs/API_REFERENCE.md#delete-authapi-keysid).
 
 ### Fixed
+- A connector whose scopes or limits are changed while it asks for a key gets `409` and asks again, instead of a key with the earlier limits; one whose identity key was replaced meanwhile gets `401`.
 - `PATCH /endpoints/:id` with `probeIds` or `hostedRegions` changes only what differs, checks the plan only for regions that are new, and changes nothing when it is refused. An unknown probe id returns `400`. `POST /endpoints` no longer leaves an endpoint behind when one of its regions is refused.
 - Plan limits on domains, API keys, monitored endpoints and certificates hold for requests sent at the same time.
 - Deleting a certificate that was issued no longer frees a place in the monthly certificate limit. Migration `AddCertificateUsage` adds the `certificate_usage` table; it is additive.
