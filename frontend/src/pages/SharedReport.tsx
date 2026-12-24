@@ -1,12 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
-import type { PublicReport } from '@krakenkey/shared';
+import {
+  isNotFound,
+  useAsyncData,
+  useReloadWhile,
+} from '../hooks/useAsyncData';
 import {
   csvFilename,
   downloadSharedReportCsv,
   fetchSharedReport,
 } from '../services/reportService';
-import { Card } from '../components/ui';
+import { Card, LoadError } from '../components/ui';
 import { ReportView } from '../components/reports/ReportView';
 import { formatDate } from '../components/reports/severity';
 import { toast } from '../utils/toast';
@@ -17,8 +21,16 @@ const POLL_MS = 5000;
 /** Read-only shared report at /r/:token. Works without login. */
 export default function SharedReport() {
   const { token = '' } = useParams();
-  const [report, setReport] = useState<PublicReport | null>(null);
-  const [missing, setMissing] = useState(false);
+  const loadState = useAsyncData(
+    useCallback(() => fetchSharedReport(token), [token]),
+  );
+  const { data: report, loading, error, reload } = loadState;
+  const missing = isNotFound(error);
+  useReloadWhile(
+    !missing && (report?.status === 'pending' || report?.status === 'running'),
+    loadState,
+    POLL_MS,
+  );
 
   useEffect(() => {
     // Keep the token out of Referer headers on any outbound request.
@@ -28,28 +40,6 @@ export default function SharedReport() {
     document.head.appendChild(meta);
     return () => meta.remove();
   }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const load = async () => {
-      try {
-        const data = await fetchSharedReport(token);
-        if (cancelled) return;
-        setReport(data);
-        if (data.status === 'pending' || data.status === 'running') {
-          timer = setTimeout(load, POLL_MS);
-        }
-      } catch {
-        if (!cancelled) setMissing(true);
-      }
-    };
-    void load();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [token]);
 
   const generatedAt = report ? (report.completedAt ?? report.createdAt) : null;
 
@@ -85,6 +75,14 @@ export default function SharedReport() {
             <p className="mt-2 text-sm text-zinc-500">
               Ask the person who shared it for a new link.
             </p>
+          </Card>
+        ) : !report && error ? (
+          <Card>
+            <LoadError
+              what="this report"
+              onRetry={() => void reload()}
+              loading={loading}
+            />
           </Card>
         ) : !report ? (
           <div className="text-sm text-zinc-500">Loading report...</div>

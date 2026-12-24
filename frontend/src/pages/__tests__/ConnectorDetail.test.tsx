@@ -192,6 +192,25 @@ describe('ConnectorDetail', () => {
     expect(screen.getByText(/It will not be shown again/)).toBeInTheDocument();
   });
 
+  it('offers a retry when the connector fails to load', async () => {
+    server.use(
+      http.get(
+        `${BASE}/:id`,
+        () => HttpResponse.json({ statusCode: 500 }, { status: 500 }),
+        { once: true },
+      ),
+    );
+    renderPage(activeConnector.id);
+    expect(
+      await screen.findByText("Couldn't load this connector"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('This connector does not exist.')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(
+      await screen.findByRole('heading', { name: activeConnector.name }),
+    ).toBeInTheDocument();
+  });
+
   it('says so for an unknown connector', async () => {
     renderPage('3f1c2b9e-9999-4999-8999-999999999999');
     expect(

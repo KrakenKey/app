@@ -1242,6 +1242,7 @@ export default function Overview() {
   const plan = (user as { plan?: string } | null)?.plan;
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [openedAt] = useState(() => Date.now());
 
   const fleet = useMemo(() => (data ? fleetCounts(data) : null), [data]);
   const kpis = useMemo(
@@ -1290,7 +1291,9 @@ export default function Overview() {
     user as { autoRenewalConfirmedAt?: string | null } | null
   )?.autoRenewalConfirmedAt;
   const isPaidPlan = !!plan && plan !== 'free';
-  const sixMonthsAgo = new Date();
+  // Moves on with every check, so an open page doesn't show an old count.
+  const now = checkedAt?.getTime() ?? openedAt;
+  const sixMonthsAgo = new Date(now);
   sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
   const fourteenDaysFromLapse = autoRenewalConfirmedAt
     ? new Date(
@@ -1302,7 +1305,7 @@ export default function Overview() {
     !isPaidPlan &&
     (!autoRenewalConfirmedAt ||
       new Date(autoRenewalConfirmedAt) < sixMonthsAgo ||
-      (fourteenDaysFromLapse && fourteenDaysFromLapse <= new Date()));
+      (fourteenDaysFromLapse && fourteenDaysFromLapse.getTime() <= now));
 
   const daysUntilLapse = autoRenewalConfirmedAt
     ? Math.max(
@@ -1310,7 +1313,7 @@ export default function Overview() {
         Math.ceil(
           (new Date(autoRenewalConfirmedAt).getTime() +
             6 * 30 * 86_400_000 -
-            Date.now()) /
+            now) /
             86_400_000,
         ),
       )

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { Key, Plus, Ban, Copy, AlertTriangle, Info, X } from 'lucide-react';
 import { toast } from '../utils/toast';
 import { API_KEY_RESTRICTION_LIMITS } from '@krakenkey/shared';
@@ -9,6 +9,7 @@ import { formatRelative } from '../utils/connectors';
 import { copyToClipboard } from '../utils/clipboard';
 import { parseIpList } from '../utils/apiKeyAccess';
 import { useActionSet } from '../hooks/useActionSet';
+import { useAsyncData } from '../hooks/useAsyncData';
 import { useConfirm } from '../hooks/useConfirm';
 import { useAccessForm } from '../hooks/useAccessForm';
 import * as apiKeyService from '../services/apiKeyService';
@@ -26,10 +27,9 @@ import { RowMenu } from './ui/Menu';
 import { Table, TableHeader, TableRow, TableHead, TableCell } from './ui/Table';
 import { PageHeader } from './ui/PageHeader';
 import { EmptyState } from './ui/EmptyState';
+import { LoadError } from './ui/LoadError';
 
 export default function ApiKeyManagement() {
-  const [keys, setKeys] = useState<ApiKey[]>([]);
-  const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const revokingIds = useActionSet<string>();
   const confirm = useConfirm();
@@ -46,25 +46,18 @@ export default function ApiKeyManagement() {
   const accessForm = useAccessForm();
   const { loadDomains, domainNames, setRestrictionsOpen } = accessForm;
 
-  const fetchKeys = useCallback(async () => {
-    try {
-      setLoading(true);
-      const data = await apiKeyService.fetchApiKeys();
-      setKeys(data);
+  const {
+    data: keys,
+    loading,
+    error: loadError,
+    reload,
+    update,
+  } = useAsyncData(apiKeyService.fetchApiKeys, {
+    onLoaded: (data) => {
       // Domain badges show hostnames when we have them.
-      if (data.some((k) => k.allowedDomainIds?.length)) {
-        void loadDomains();
-      }
-    } catch (error) {
-      console.error('Failed to fetch API keys:', error);
-    } finally {
-      setLoading(false);
-    }
-  }, [loadDomains]);
-
-  useEffect(() => {
-    fetchKeys();
-  }, [fetchKeys]);
+      if (data.some((k) => k.allowedDomainIds?.length)) void loadDomains();
+    },
+  });
 
   // The dialog would otherwise focus its close button.
   useEffect(() => {
@@ -125,7 +118,7 @@ export default function ApiKeyManagement() {
       toast.success(`API key "${name}" created!`);
       resetForm();
       setCreateOpen(false);
-      await fetchKeys();
+      await reload();
     } catch (error) {
       // The API client already shows the server's message.
       console.error('Failed to create API key:', error);
@@ -152,7 +145,7 @@ export default function ApiKeyManagement() {
       await apiKeyService.revokeApiKey(key.id);
       toast.success(`API key "${key.name}" revoked.`);
       const revokedAt = new Date().toISOString();
-      setKeys((prev) =>
+      update((prev) =>
         prev.map((k) => (k.id === key.id ? { ...k, revokedAt } : k)),
       );
     } catch (error) {
@@ -161,8 +154,6 @@ export default function ApiKeyManagement() {
       revokingIds.remove(key.id);
     }
   };
-
-  const activeCount = keys.filter((k) => k.revokedAt === null).length;
 
   const ipCount = parseIpList(ipText).entries.length;
   const ipSummary =
@@ -186,14 +177,26 @@ export default function ApiKeyManagement() {
     />
   );
 
-  if (loading) {
+  if (!keys) {
     return (
       <div>
         {header}
-        <p className="text-sm text-text-muted">Loading API keys...</p>
+        {loadError ? (
+          <Card>
+            <LoadError
+              what="your API keys"
+              onRetry={() => void reload()}
+              loading={loading}
+            />
+          </Card>
+        ) : (
+          <p className="text-sm text-text-muted">Loading API keys...</p>
+        )}
       </div>
     );
   }
+
+  const activeCount = keys.filter((k) => k.revokedAt === null).length;
 
   return (
     <div>

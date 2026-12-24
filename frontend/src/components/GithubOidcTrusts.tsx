@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { Workflow, Plus, Trash2, Copy, Info, X } from 'lucide-react';
 import {
   GITHUB_OIDC_MAX_LIST_ENTRIES,
@@ -16,6 +16,7 @@ import {
   workflowSnippet,
 } from '../utils/githubOidc';
 import { useActionSet } from '../hooks/useActionSet';
+import { useAsyncData } from '../hooks/useAsyncData';
 import { useConfirm } from '../hooks/useConfirm';
 import { useAccessForm } from '../hooks/useAccessForm';
 import * as githubOidcService from '../services/githubOidcService';
@@ -35,10 +36,9 @@ import { Input } from './ui/Input';
 import { Textarea } from './ui/Textarea';
 import { Table, TableHeader, TableRow, TableHead, TableCell } from './ui/Table';
 import { EmptyState } from './ui/EmptyState';
+import { LoadError } from './ui/LoadError';
 
 export default function GithubOidcTrusts() {
-  const [trusts, setTrusts] = useState<GithubOidcTrust[]>([]);
-  const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const deletingIds = useActionSet<string>();
@@ -64,24 +64,15 @@ export default function GithubOidcTrusts() {
   const accessForm = useAccessForm();
   const { loadDomains, domainNames } = accessForm;
 
-  const fetchTrusts = useCallback(async () => {
-    try {
-      setLoading(true);
-      const data = await githubOidcService.fetchGithubOidcTrusts();
-      setTrusts(data);
-      if (data.some((t) => t.allowedDomainIds?.length)) {
-        void loadDomains();
-      }
-    } catch (error) {
-      console.error('Failed to fetch GitHub trust policies:', error);
-    } finally {
-      setLoading(false);
-    }
-  }, [loadDomains]);
-
-  useEffect(() => {
-    fetchTrusts();
-  }, [fetchTrusts]);
+  const { data, loading, error, reload, update } = useAsyncData(
+    githubOidcService.fetchGithubOidcTrusts,
+    {
+      onLoaded: (loaded) => {
+        if (loaded.some((t) => t.allowedDomainIds?.length)) void loadDomains();
+      },
+    },
+  );
+  const trusts = data ?? [];
 
   // The dialog would otherwise focus its close button.
   useEffect(() => {
@@ -198,7 +189,7 @@ export default function GithubOidcTrusts() {
       }
       resetForm();
       setAddOpen(false);
-      setTrusts((prev) => [...prev, trust]);
+      update((prev) => [...prev, trust]);
     } catch (error) {
       // The API client already shows the server's message.
       console.error('Failed to create GitHub trust policy:', error);
@@ -226,7 +217,7 @@ export default function GithubOidcTrusts() {
       deletingIds.add(trust.id);
       await githubOidcService.deleteGithubOidcTrust(trust.id);
       toast.success(`Trust policy "${trust.name}" deleted.`);
-      setTrusts((prev) => prev.filter((t) => t.id !== trust.id));
+      update((prev) => prev.filter((t) => t.id !== trust.id));
       setSnippetTrust((prev) => (prev?.id === trust.id ? null : prev));
     } catch (error) {
       console.error('Failed to delete GitHub trust policy:', error);
@@ -462,7 +453,15 @@ export default function GithubOidcTrusts() {
         </Card>
       )}
 
-      {loading ? (
+      {!data && error ? (
+        <Card>
+          <LoadError
+            what="your trust policies"
+            onRetry={() => void reload()}
+            loading={loading}
+          />
+        </Card>
+      ) : !data ? (
         <p className="text-sm text-text-muted">Loading trust policies...</p>
       ) : trusts.length === 0 ? (
         <Card>

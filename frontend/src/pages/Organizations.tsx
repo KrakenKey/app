@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import {
   Building2,
   Plus,
@@ -14,10 +14,10 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { toast } from '../utils/toast';
 import { useActionSet } from '../hooks/useActionSet';
+import { useAsyncData } from '../hooks/useAsyncData';
 import { useConfirm } from '../hooks/useConfirm';
 import * as orgService from '../services/organizationService';
 import type {
-  Organization,
   OrgInvitation,
   OrgMember,
   PendingInvitation,
@@ -38,6 +38,7 @@ import { Badge } from '../components/ui/Badge';
 import { Modal } from '../components/ui/Modal';
 import { PageHeader } from '../components/ui/PageHeader';
 import { EmptyState } from '../components/ui/EmptyState';
+import { LoadError } from '../components/ui/LoadError';
 import {
   Table,
   TableHeader,
@@ -95,15 +96,9 @@ export default function Organizations() {
   const { user, refreshUser } = useAuth();
   const navigate = useNavigate();
 
-  const [org, setOrg] = useState<Organization | null>(null);
-  const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [newOrgName, setNewOrgName] = useState('');
 
-  // Invitations: the user's own (when in no organization), and the
-  // organization's pending ones (for owners and admins)
-  const [myInvitations, setMyInvitations] = useState<PendingInvitation[]>([]);
-  const [orgInvitations, setOrgInvitations] = useState<OrgInvitation[]>([]);
   const respondingIds = useActionSet<string>();
   const revokingIds = useActionSet<string>();
 
@@ -140,39 +135,44 @@ export default function Organizations() {
   const isOwner = user?.role === 'owner';
   const canManage = user?.role === 'owner' || user?.role === 'admin';
 
-  const loadOrg = useCallback(async () => {
-    if (!user?.organizationId) {
-      try {
-        setMyInvitations(await orgService.fetchMyInvitations());
-      } catch {
-        setMyInvitations([]);
-      } finally {
-        setLoading(false);
-      }
-      return;
-    }
-    try {
-      const data = await orgService.fetchOrganization(user.organizationId);
-      setOrg(data);
-    } catch {
-      toast.error('Failed to load organization');
-    } finally {
-      setLoading(false);
-    }
-    if (canManage) {
-      try {
-        setOrgInvitations(
-          await orgService.fetchOrgInvitations(user.organizationId),
-        );
-      } catch {
-        setOrgInvitations([]);
-      }
-    }
-  }, [user?.organizationId, canManage]);
+  const orgId = user?.organizationId ?? null;
 
-  useEffect(() => {
-    loadOrg();
-  }, [loadOrg]);
+  const {
+    data: org,
+    loading: orgLoading,
+    error: orgError,
+    reload: reloadOrg,
+    update: updateOrg,
+  } = useAsyncData(
+    useCallback(
+      async () => (orgId ? orgService.fetchOrganization(orgId) : null),
+      [orgId],
+    ),
+  );
+  // Invitations: the user's own (when in no organization), and the
+  // organization's pending ones (for owners and admins). Without them the
+  // rest of the page still works, so a failure shows as none.
+  const {
+    data: myInvitations,
+    loading: myInvitationsLoading,
+    update: updateMyInvitations,
+  } = useAsyncData(
+    useCallback(
+      async () => (orgId ? [] : orgService.fetchMyInvitations()),
+      [orgId],
+    ),
+  );
+  const {
+    data: orgInvitations = [],
+    reload: reloadOrgInvitations,
+    update: updateOrgInvitations,
+  } = useAsyncData(
+    useCallback(
+      async () =>
+        orgId && canManage ? orgService.fetchOrgInvitations(orgId) : [],
+      [orgId, canManage],
+    ),
+  );
 
   async function handleCreate(e: React.SyntheticEvent) {
     e.preventDefault();
@@ -185,8 +185,8 @@ export default function Organizations() {
       setCreating(true);
       const created = await orgService.createOrganization(name);
       toast.success(`Organization "${created.name}" created`);
+      // Changes orgId, which loads the organization.
       await refreshUser();
-      await loadOrg();
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -212,7 +212,7 @@ export default function Organizations() {
       setInviteEmail('');
       setInviteRole('member');
       setInviteOpen(false);
-      await loadOrg();
+      await Promise.all([reloadOrg(), reloadOrgInvitations()]);
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -228,7 +228,7 @@ export default function Organizations() {
       respondingIds.add(invitation.id);
       await orgService.declineInvitation(invitation.id);
       toast.success('Invitation declined');
-      setMyInvitations((list) => list.filter((i) => i.id !== invitation.id));
+      updateMyInvitations((list) => list.filter((i) => i.id !== invitation.id));
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -245,7 +245,9 @@ export default function Organizations() {
       revokingIds.add(invitation.id);
       await orgService.revokeInvitation(org.id, invitation.id);
       toast.success(`Invitation to ${invitation.email} withdrawn`);
-      setOrgInvitations((list) => list.filter((i) => i.id !== invitation.id));
+      updateOrgInvitations((list) =>
+        list.filter((i) => i.id !== invitation.id),
+      );
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -285,9 +287,8 @@ export default function Organizations() {
       toast.success(`${memberName} removed`);
       if (memberId === user?.id) {
         await refreshUser();
-        setOrg(null);
       } else {
-        await loadOrg();
+        await reloadOrg();
       }
     } catch (err: unknown) {
       const msg =
@@ -306,7 +307,7 @@ export default function Organizations() {
     try {
       setRenaming(true);
       const updated = await orgService.updateOrganization(org.id, name);
-      setOrg(updated);
+      updateOrg(() => updated);
       toast.success('Organization renamed');
       setRenameOpen(false);
       setRenameName('');
@@ -331,7 +332,7 @@ export default function Organizations() {
       setTransferOpen(false);
       setTransferEmail('');
       await refreshUser();
-      await loadOrg();
+      await reloadOrg();
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -365,7 +366,6 @@ export default function Organizations() {
       setDeleteOpen(false);
       setDeleteConfirm('');
       await refreshUser();
-      setOrg(null);
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -404,7 +404,7 @@ export default function Organizations() {
       updatingRoleIds.add(memberId);
       await orgService.updateMemberRole(org.id, memberId, role);
       toast.success('Role updated');
-      await loadOrg();
+      await reloadOrg();
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -415,7 +415,11 @@ export default function Organizations() {
     }
   }
 
-  if (loading) {
+  if (
+    orgId
+      ? org === undefined && !orgError
+      : !myInvitations && myInvitationsLoading
+  ) {
     return (
       <div>
         <PageHeader
@@ -427,8 +431,26 @@ export default function Organizations() {
     );
   }
 
+  if (orgId && !org) {
+    return (
+      <div>
+        <PageHeader
+          title="Organization"
+          icon={<Building2 className="w-6 h-6" />}
+        />
+        <Card>
+          <LoadError
+            what="your organization"
+            onRetry={() => void reloadOrg()}
+            loading={orgLoading}
+          />
+        </Card>
+      </div>
+    );
+  }
+
   // Not on an eligible plan and not in an org: show upsell
-  if (!user?.organizationId && !canHaveOrganization(user?.plan)) {
+  if (!orgId && !canHaveOrganization(user?.plan)) {
     return (
       <div className="flex flex-col gap-6">
         <PageHeader
@@ -437,7 +459,7 @@ export default function Organizations() {
           icon={<Building2 className="w-6 h-6" />}
         />
         <MyInvitations
-          invitations={myInvitations}
+          invitations={myInvitations ?? []}
           busy={(id) => respondingIds.has(id)}
           email={user?.email}
           onDecline={handleDecline}
@@ -463,7 +485,7 @@ export default function Organizations() {
   }
 
   // Eligible but no org yet: show create form
-  if (!user?.organizationId) {
+  if (!orgId) {
     return (
       <div className="flex flex-col gap-6">
         <PageHeader
@@ -472,7 +494,7 @@ export default function Organizations() {
           icon={<Building2 className="w-6 h-6" />}
         />
         <MyInvitations
-          invitations={myInvitations}
+          invitations={myInvitations ?? []}
           busy={(id) => respondingIds.has(id)}
           email={user?.email}
           onDecline={handleDecline}

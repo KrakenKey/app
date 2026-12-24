@@ -15,8 +15,8 @@ import {
 } from 'lucide-react';
 import { toast } from '../utils/toast';
 import type { Endpoint, ProbeScanResult } from '@krakenkey/shared';
-import type { ProbeOption } from '../services/endpointService';
 import { useActionSet } from '../hooks/useActionSet';
+import { useAsyncData } from '../hooks/useAsyncData';
 import { useConfirm } from '../hooks/useConfirm';
 import * as endpointService from '../services/endpointService';
 import { Card } from './ui/Card';
@@ -35,6 +35,7 @@ import { formatRelative } from '../utils/connectors';
 import { Table, TableHeader, TableRow, TableHead, TableCell } from './ui/Table';
 import { PageHeader } from './ui/PageHeader';
 import { EmptyState } from './ui/EmptyState';
+import { LoadError } from './ui/LoadError';
 import {
   KeyExchangeCell,
   LeafKeyCell,
@@ -69,34 +70,21 @@ function CertExpiryBadge({ days }: { days: number | undefined }) {
 }
 
 function ScanResultsPanel({ endpointId }: { endpointId: string }) {
-  const [results, setResults] = useState<ProbeScanResult[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [page, setPage] = useState(1);
-  const [total, setTotal] = useState(0);
   const limit = 10;
-
-  const fetchPage = useCallback(
-    async (p: number) => {
-      try {
-        setLoading(true);
-        const res = await endpointService.fetchResults(endpointId, p, limit);
-        setResults(res.data);
-        setTotal(res.total);
-        setPage(p);
-      } catch (error) {
-        console.error('Failed to fetch scan results:', error);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [endpointId],
+  // An object, so asking for the same page again (after a failure) counts.
+  const [request, setRequest] = useState({ page: 1 });
+  const { data, loading, error, reload } = useAsyncData(
+    useCallback(async () => {
+      const res = await endpointService.fetchResults(
+        endpointId,
+        request.page,
+        limit,
+      );
+      return { ...res, page: request.page };
+    }, [endpointId, request]),
+    { keepPrevious: true },
   );
-
-  useEffect(() => {
-    fetchPage(1);
-  }, [fetchPage]);
-
-  const totalPages = Math.ceil(total / limit);
+  const fetchPage = (page: number) => setRequest({ page });
 
   const handleExport = (format: 'json' | 'csv') => {
     const url = endpointService.getExportUrl(endpointId, format);
@@ -119,13 +107,26 @@ function ScanResultsPanel({ endpointId }: { endpointId: string }) {
       .catch(() => toast.error('Failed to export scan results'));
   };
 
-  if (loading && results.length === 0) {
+  if (!data && error) {
+    return (
+      <LoadError
+        what="the scan results"
+        onRetry={() => void reload()}
+        loading={loading}
+      />
+    );
+  }
+
+  if (!data) {
     return (
       <div className="px-4 py-3 text-sm text-zinc-500">
         Loading scan results...
       </div>
     );
   }
+
+  const { data: results, total, page } = data;
+  const totalPages = Math.ceil(total / limit);
 
   if (results.length === 0) {
     return (
@@ -266,8 +267,12 @@ function ScanResultsPanel({ endpointId }: { endpointId: string }) {
 }
 
 export default function EndpointManagement() {
-  const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
-  const [loading, setLoading] = useState(true);
+  const list = useAsyncData(endpointService.fetchEndpoints);
+  // Latest results per endpoint, for the summary row
+  const latest = useAsyncData(endpointService.fetchAllLatestResults);
+  // Connected probes that can be assigned
+  const probes = useAsyncData(endpointService.fetchUserProbes);
+  const { update } = list;
   const [creating, setCreating] = useState(false);
   const deletingIds = useActionSet<string>();
   const confirm = useConfirm();
@@ -279,14 +284,6 @@ export default function EndpointManagement() {
     null,
   );
 
-  // Latest results per endpoint (for the summary row)
-  const [latestResults, setLatestResults] = useState<
-    Record<string, ProbeScanResult[]>
-  >({});
-
-  // Available connected probes for assignment
-  const [availableProbes, setAvailableProbes] = useState<ProbeOption[]>([]);
-
   // Form state
   const [newHost, setNewHost] = useState('');
   const [newPort, setNewPort] = useState('443');
@@ -296,28 +293,14 @@ export default function EndpointManagement() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [addOpen, setAddOpen] = useState(() => searchParams.get('add') === '1');
 
-  const fetchAll = useCallback(async () => {
-    try {
-      setLoading(true);
-      const [data, probes, latest] = await Promise.all([
-        endpointService.fetchEndpoints(),
-        endpointService.fetchUserProbes().catch(() => [] as ProbeOption[]),
-        endpointService.fetchAllLatestResults().catch(() => null),
-      ]);
-      setEndpoints(data);
-      setAvailableProbes(probes);
-      // When only the results fail, keep the ones already shown.
-      if (latest) setLatestResults(latest);
-    } catch (error) {
-      console.error('Failed to fetch endpoints:', error);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchAll();
-  }, [fetchAll]);
+  const { reload: reloadList } = list;
+  const { reload: reloadLatest } = latest;
+  const { reload: reloadProbes } = probes;
+  const reloadAll = useCallback(() => {
+    void reloadList();
+    void reloadLatest();
+    void reloadProbes();
+  }, [reloadList, reloadLatest, reloadProbes]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -348,7 +331,7 @@ export default function EndpointManagement() {
       setUseManaged(true);
       setSelectedProbeIds([]);
       setAddOpen(false);
-      setEndpoints((prev) => [endpoint, ...prev]);
+      update((prev) => [endpoint, ...prev]);
     } catch (error) {
       console.error('Failed to create endpoint:', error);
     } finally {
@@ -375,7 +358,7 @@ export default function EndpointManagement() {
       deletingIds.add(ep.id);
       await endpointService.deleteEndpoint(ep.id);
       toast.success(`Endpoint ${ep.host}:${ep.port} deleted`);
-      setEndpoints((prev) => prev.filter((e) => e.id !== ep.id));
+      update((prev) => prev.filter((e) => e.id !== ep.id));
       if (expandedId === ep.id) setExpandedId(null);
     } catch (error) {
       console.error('Failed to delete endpoint:', error);
@@ -390,9 +373,7 @@ export default function EndpointManagement() {
       const updated = await endpointService.updateEndpoint(ep.id, {
         isActive: !ep.isActive,
       });
-      setEndpoints((prev) =>
-        prev.map((e) => (e.id === updated.id ? updated : e)),
-      );
+      update((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
       toast.success(
         `Endpoint ${ep.host} ${updated.isActive ? 'enabled' : 'disabled'}`,
       );
@@ -413,33 +394,34 @@ export default function EndpointManagement() {
 
   const startAutoRefresh = useCallback(
     (endpointId: string) => {
-      if (refreshTimerRef.current) return;
+      // Follow the newest request; the refreshes cover the earlier ones too.
+      stopAutoRefresh();
       const requestedAt = new Date();
       scanRequestedRef.current = { endpointId, at: requestedAt };
       let ticks = 0;
       refreshTimerRef.current = setInterval(() => {
         ticks++;
-        fetchAll();
+        reloadAll();
         if (ticks >= 6) {
           stopAutoRefresh();
         }
       }, 10_000);
     },
-    [fetchAll, stopAutoRefresh],
+    [reloadAll, stopAutoRefresh],
   );
 
   // Stop polling once fresh results arrive for the scanned endpoint
   useEffect(() => {
     const req = scanRequestedRef.current;
     if (!req || !refreshTimerRef.current) return;
-    const results = latestResults[req.endpointId] ?? [];
+    const results = latest.data?.[req.endpointId] ?? [];
     const hasFreshResult = results.some(
       (r) => r.scannedAt && new Date(r.scannedAt) > req.at,
     );
     if (hasFreshResult) {
       stopAutoRefresh();
     }
-  }, [latestResults, stopAutoRefresh]);
+  }, [latest.data, stopAutoRefresh]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -466,7 +448,7 @@ export default function EndpointManagement() {
   };
 
   const getSummary = (ep: Endpoint) =>
-    summarizeEndpoint(ep, latestResults[ep.id] ?? []);
+    summarizeEndpoint(ep, latest.data?.[ep.id] ?? []);
 
   const closeAdd = () => {
     setAddOpen(false);
@@ -486,11 +468,25 @@ export default function EndpointManagement() {
     </Button>
   );
 
-  if (loading) {
+  // The first load waits for all three, so no row shows up half filled in.
+  const loading = [list, latest, probes].some((r) => r.loading);
+  const ready = [list, latest, probes].every((r) => r.data || r.error);
+  const endpoints = list.data;
+  if (!ready || !endpoints) {
     return (
       <div>
         <PageHeader title="Endpoints" icon={<Activity className="w-6 h-6" />} />
-        <p className="text-zinc-400">Loading endpoints...</p>
+        {list.error && !endpoints ? (
+          <Card>
+            <LoadError
+              what="your endpoints"
+              onRetry={reloadAll}
+              loading={loading}
+            />
+          </Card>
+        ) : (
+          <p className="text-zinc-400">Loading endpoints...</p>
+        )}
       </div>
     );
   }
@@ -565,7 +561,7 @@ export default function EndpointManagement() {
                 Managed probe
               </button>
 
-              {availableProbes.map((probe) => {
+              {(probes.data ?? []).map((probe) => {
                 const selected = selectedProbeIds.includes(probe.id);
                 return (
                   <button
@@ -629,7 +625,7 @@ export default function EndpointManagement() {
                 className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
               />
             }
-            onClick={fetchAll}
+            onClick={reloadAll}
             disabled={loading}
           >
             Refresh
@@ -661,7 +657,7 @@ export default function EndpointManagement() {
                 const summary = getSummary(ep);
                 const isExpanded = expandedId === ep.id;
                 const regions = ep.hostedRegions?.length ?? 0;
-                const probes = ep.probeAssignments?.length ?? 0;
+                const probeCount = ep.probeAssignments?.length ?? 0;
 
                 return (
                   <Fragment key={ep.id}>
@@ -695,7 +691,10 @@ export default function EndpointManagement() {
                         )}
                         <div className="mt-1.5 flex items-center gap-2 text-xs md:hidden">
                           <span className="sm:hidden">
-                            <EndpointStatusBadge summary={summary} />
+                            <EndpointStatusBadge
+                              summary={summary}
+                              unknown={!latest.data}
+                            />
                           </span>
                           {summary.worstExpiry != null && (
                             <ExpiryDays days={summary.worstExpiry} />
@@ -708,7 +707,10 @@ export default function EndpointManagement() {
                         </div>
                       </TableCell>
                       <TableCell className="hidden sm:table-cell">
-                        <EndpointStatusBadge summary={summary} />
+                        <EndpointStatusBadge
+                          summary={summary}
+                          unknown={!latest.data}
+                        />
                       </TableCell>
                       <TableCell className="hidden lg:table-cell">
                         <div className="flex items-center gap-3 text-xs text-zinc-400 whitespace-nowrap">
@@ -728,7 +730,7 @@ export default function EndpointManagement() {
                               )}
                             </span>
                           )}
-                          {probes > 0 && (
+                          {probeCount > 0 && (
                             <span
                               className="inline-flex items-center gap-1"
                               title={ep.probeAssignments
@@ -736,13 +738,13 @@ export default function EndpointManagement() {
                                 .join(', ')}
                             >
                               <Server className="w-3.5 h-3.5 text-zinc-500" />
-                              {probes === 1
+                              {probeCount === 1
                                 ? (ep.probeAssignments?.[0]?.probe?.name ??
                                   '1 probe')
-                                : `${probes} probes`}
+                                : `${probeCount} probes`}
                             </span>
                           )}
-                          {regions === 0 && probes === 0 && (
+                          {regions === 0 && probeCount === 0 && (
                             <span className="text-zinc-500">None</span>
                           )}
                         </div>
@@ -891,7 +893,21 @@ const STATE_BADGE: Record<
   disabled: { label: 'Disabled', variant: 'neutral' },
 };
 
-function EndpointStatusBadge({ summary }: { summary: EndpointSummary }) {
+function EndpointStatusBadge({
+  summary,
+  unknown,
+}: {
+  summary: EndpointSummary;
+  /** The latest scans could not be loaded: don't call it "Not scanned". */
+  unknown: boolean;
+}) {
+  if (unknown && summary.state === 'unscanned') {
+    return (
+      <Badge variant="neutral" title="Couldn't load the latest scan">
+        Unknown
+      </Badge>
+    );
+  }
   const { label, variant } = STATE_BADGE[summary.state];
   const title =
     summary.state === 'unreachable'

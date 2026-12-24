@@ -129,6 +129,17 @@ describe('Organizations', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('offers a retry when the organization fails to load', async () => {
+    orgService.fetchOrganization.mockRejectedValueOnce(new Error('down'));
+    renderPage();
+    expect(
+      await screen.findByText("Couldn't load your organization"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('No members yet')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Maya Okafor')).toBeInTheDocument();
+  });
+
   it('puts Invite member in the page header', async () => {
     const user = userEvent.setup();
     renderPage();

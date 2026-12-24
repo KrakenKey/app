@@ -9,5 +9,6 @@ export { Modal } from './Modal';
 export { ConfirmDialog } from './ConfirmDialog';
 export { RowMenu } from './Menu';
 export { EmptyState } from './EmptyState';
+export { LoadError } from './LoadError';
 export { PageHeader } from './PageHeader';
 export { Switch } from './Switch';

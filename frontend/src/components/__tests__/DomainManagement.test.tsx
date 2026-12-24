@@ -48,6 +48,23 @@ describe('DomainManagement', () => {
     expect(screen.getByText('unverified.com')).toBeInTheDocument();
   });
 
+  it('does not show a failed load as an empty list', async () => {
+    server.use(
+      http.get(
+        `${API_URL}/domains`,
+        () => HttpResponse.json({ message: 'down' }, { status: 500 }),
+        { once: true },
+      ),
+    );
+    render(<DomainManagement />);
+    expect(
+      await screen.findByText("Couldn't load your domains"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('No domains yet')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('example.com')).toBeInTheDocument();
+  });
+
   it('shows empty state when no domains', async () => {
     server.use(
       http.get(`${API_URL}/domains`, () => {

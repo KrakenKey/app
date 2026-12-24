@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Plug, Plus } from 'lucide-react';
 import type { Connector, CreateConnectorResponse } from '@krakenkey/shared';
 import * as connectorService from '../services/connectorService';
+import { useAsyncData } from '../hooks/useAsyncData';
 import { usePlanLimit } from '../hooks/usePlanLimit';
 import { formatRelative } from '../utils/connectors';
 import { plural } from '../utils/apiKeyAccess';
@@ -22,6 +23,7 @@ import {
 } from '../components/ui/Table';
 import { PageHeader } from '../components/ui/PageHeader';
 import { EmptyState } from '../components/ui/EmptyState';
+import { LoadError } from '../components/ui/LoadError';
 
 function DeployedCell({ connector }: { connector: Connector }) {
   const summary = connector.deploymentSummary;
@@ -41,29 +43,16 @@ function DeployedCell({ connector }: { connector: Connector }) {
 }
 
 export default function Connectors() {
-  const [connectors, setConnectors] = useState<Connector[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data, loading, error, reload, update } = useAsyncData(
+    connectorService.fetchConnectors,
+  );
+  const connectors = data ?? [];
   const [createOpen, setCreateOpen] = useState(false);
   const [created, setCreated] = useState<{
     name: string;
     token: string;
     expiresAt: string;
   } | null>(null);
-
-  const fetchConnectors = useCallback(async () => {
-    try {
-      setLoading(true);
-      setConnectors(await connectorService.fetchConnectors());
-    } catch (error) {
-      console.error('Failed to fetch connectors:', error);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchConnectors();
-  }, [fetchConnectors]);
 
   const activeCount = connectors.filter((c) => !c.revokedAt).length;
   const plan = usePlanLimit('connectors', activeCount);
@@ -80,7 +69,7 @@ export default function Connectors() {
       token: enrollmentToken,
       expiresAt,
     });
-    setConnectors((prev) => [
+    update((prev) => [
       {
         ...connector,
         deploymentSummary: { certificates: 0, targets: 0, failing: 0 },
@@ -100,7 +89,7 @@ export default function Connectors() {
           variant="primary"
           icon={<Plus className="w-3.5 h-3.5" />}
           onClick={() => setCreateOpen(true)}
-          disabled={loading || atLimit}
+          disabled={!data || atLimit}
         >
           New Connector
         </Button>
@@ -108,11 +97,21 @@ export default function Connectors() {
     />
   );
 
-  if (loading) {
+  if (!data) {
     return (
       <div>
         {header}
-        <p className="text-zinc-400">Loading connectors...</p>
+        {error ? (
+          <Card>
+            <LoadError
+              what="your connectors"
+              onRetry={() => void reload()}
+              loading={loading}
+            />
+          </Card>
+        ) : (
+          <p className="text-zinc-400">Loading connectors...</p>
+        )}
       </div>
     );
   }

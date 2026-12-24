@@ -14,6 +14,7 @@ import { copyToClipboard } from '../utils/clipboard';
 import { countCertsByDomain } from '../utils/certDomains';
 import { fullDateTime, shortDate } from '../utils/dates';
 import * as domainService from '../services/domainService';
+import { useAsyncData } from '../hooks/useAsyncData';
 import { useConfirm } from '../hooks/useConfirm';
 import { useHealth } from '../hooks/useHealth';
 import { Card, CardHeader } from './ui/Card';
@@ -25,6 +26,7 @@ import { RowMenu } from './ui/Menu';
 import { Table, TableHeader, TableRow, TableHead, TableCell } from './ui/Table';
 import { PageHeader } from './ui/PageHeader';
 import { EmptyState } from './ui/EmptyState';
+import { LoadError } from './ui/LoadError';
 
 const ACME_AUTH_ZONE_DOMAIN =
   window.__env__?.KK_ACME_AUTH_ZONE_DOMAIN || 'acme.dev.krakenkey.io';
@@ -38,38 +40,27 @@ export default function DomainManagement() {
   // Certificates come from the account health data the sidebar already
   // loads; without it the count column is left out.
   const { data: health, status: healthStatus } = useHealth();
-  const [domains, setDomains] = useState<Domain[]>([]);
-  const [loading, setLoading] = useState(true);
+  const {
+    data: domains,
+    loading,
+    error: loadError,
+    reload,
+    update,
+  } = useAsyncData(domainService.fetchDomains);
   const [addOpen, setAddOpen] = useState(false);
   const [addingDomain, setAddingDomain] = useState(false);
   const [newHostname, setNewHostname] = useState('');
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  useEffect(() => {
-    fetchDomains();
-  }, []);
-
   // The dialog would otherwise focus its close button.
   useEffect(() => {
     if (addOpen) document.getElementById('domain-hostname')?.focus();
   }, [addOpen]);
 
-  const fetchDomains = async () => {
-    try {
-      setLoading(true);
-      const data = await domainService.fetchDomains();
-      setDomains(data);
-    } catch (error) {
-      console.error('Failed to fetch domains:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const certCounts = useMemo(
     () =>
-      health && healthStatus.certs === 'loaded'
+      domains && health && healthStatus.certs === 'loaded'
         ? countCertsByDomain(domains, health.certs)
         : null,
     [domains, health, healthStatus.certs],
@@ -93,7 +84,7 @@ export default function DomainManagement() {
       const newDomain = await domainService.addDomain(newHostname.trim());
 
       toast.success(`Domain ${newDomain.hostname} added successfully!`);
-      setDomains((prev) => [...prev, newDomain]);
+      update((prev) => [...prev, newDomain]);
       // Show the DNS records to add next.
       setExpandedId(newDomain.id);
       closeAdd();
@@ -111,7 +102,7 @@ export default function DomainManagement() {
 
       if (updatedDomain.isVerified) {
         toast.success(`Domain ${domain.hostname} verified successfully!`);
-        setDomains((prev) =>
+        update((prev) =>
           prev.map((d) => (d.id === domain.id ? updatedDomain : d)),
         );
         setExpandedId((id) => (id === domain.id ? null : id));
@@ -140,7 +131,7 @@ export default function DomainManagement() {
     try {
       await domainService.deleteDomain(domain.id);
       toast.success(`Domain ${domain.hostname} deleted`);
-      setDomains((prev) => prev.filter((d) => d.id !== domain.id));
+      update((prev) => prev.filter((d) => d.id !== domain.id));
     } catch (error) {
       console.error('Failed to delete domain:', error);
     }
@@ -164,11 +155,21 @@ export default function DomainManagement() {
     />
   );
 
-  if (loading) {
+  if (!domains) {
     return (
       <div>
         {header}
-        <p className="text-sm text-text-muted">Loading domains...</p>
+        {loadError ? (
+          <Card>
+            <LoadError
+              what="your domains"
+              onRetry={() => void reload()}
+              loading={loading}
+            />
+          </Card>
+        ) : (
+          <p className="text-sm text-text-muted">Loading domains...</p>
+        )}
       </div>
     );
   }
