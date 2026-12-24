@@ -96,7 +96,7 @@ export class OrganizationsService {
       );
     }
 
-    return this.orgRepo.manager.transaction(async (manager) => {
+    const org = await this.orgRepo.manager.transaction(async (manager) => {
       // Locked, so that a second request, or accepting an invitation at the
       // same moment, waits and then sees the membership
       const owner = await manager.findOne(User, {
@@ -110,8 +110,10 @@ export class OrganizationsService {
         );
       }
 
-      const org = manager.create(Organization, { name, ownerId });
-      const savedOrg = await manager.save(Organization, org);
+      const savedOrg = await manager.save(
+        Organization,
+        manager.create(Organization, { name, ownerId }),
+      );
 
       await manager.update(User, ownerId, {
         organizationId: savedOrg.id,
@@ -128,6 +130,10 @@ export class OrganizationsService {
 
       return savedOrg;
     });
+
+    // The organization pays from now on
+    await this.billingService.expireOpenCheckouts(ownerId);
+    return org;
   }
 
   /**
@@ -458,6 +464,9 @@ export class OrganizationsService {
         await manager.getRepository(OrganizationInvitation).delete({ userId });
       },
     );
+
+    // The organization pays from now on
+    await this.billingService.expireOpenCheckouts(userId);
   }
 
   /** Declines (deletes) one of the signed-in user's invitations. */

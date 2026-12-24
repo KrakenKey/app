@@ -115,7 +115,10 @@ describe('Organization invitations (e2e)', () => {
         },
         {
           provide: BillingService,
-          useValue: { getSubscription: () => Promise.resolve(null) },
+          useValue: {
+            getSubscription: () => Promise.resolve(null),
+            expireOpenCheckouts: () => Promise.resolve(),
+          },
         },
         {
           provide: PlanLimitsService,

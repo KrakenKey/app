@@ -45,6 +45,9 @@ interface FakeJob {
 describeWithPostgres('organization changes on Postgres', () => {
   let ds: DataSource;
   let billing: BillingService;
+  let expireOpenCheckouts: jest.SpiedFunction<
+    BillingService['expireOpenCheckouts']
+  >;
   let orgs: OrganizationsService;
   let recovery: DissolutionRecoveryService;
   let jobs: Map<string, FakeJob>;
@@ -101,6 +104,10 @@ describeWithPostgres('organization changes on Postgres', () => {
       { get: (_: string, fallback?: string) => fallback } as never,
       email as never,
     );
+    // Would ask Stripe
+    expireOpenCheckouts = jest
+      .spyOn(billing, 'expireOpenCheckouts')
+      .mockResolvedValue();
     recovery = new DissolutionRecoveryService(
       repo(Organization),
       queue as never,
@@ -202,6 +209,21 @@ describeWithPostgres('organization changes on Postgres', () => {
     } as never);
 
   describe('creating an organization', () => {
+    it("closes the owner's open checkouts once it is stored", async () => {
+      await addUser('owner');
+      await addPaidPlan('owner');
+      const seen: (string | null)[] = [];
+      expireOpenCheckouts.mockImplementation(async (userId) => {
+        // On another connection, so only what is committed
+        const user = await repo(User).findOneByOrFail({ id: userId });
+        seen.push(user.organizationId);
+      });
+
+      const org = await orgs.create('owner', 'One');
+
+      expect(seen).toEqual([org.id]);
+    });
+
     it('lets one of several requests at the same time through', async () => {
       await addUser('owner');
       await addPaidPlan('owner');
@@ -514,6 +536,8 @@ describeWithPostgres('organization changes on Postgres', () => {
       const org = await addOrg('owner', 'ann', 'bob');
       const anns = await managed('ann', 'ann.example');
       const owners = await managed('owner', 'owner.example');
+      // Its connector can still request it again
+      await repo(TlsCrt).update(owners.id, { status: 'failed' });
       const other = await addCert('owner', { requestedNames: ['x.example'] });
       await addConnector('ann', [anns, owners, other]);
       await addConnector('bob', [anns]);

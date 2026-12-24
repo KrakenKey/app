@@ -72,6 +72,7 @@ describe('OrganizationsService', () => {
       convertToOrgSubscription: jest.fn(),
       getSubscription: jest.fn(),
       queueDissolution: jest.fn(),
+      expireOpenCheckouts: jest.fn().mockResolvedValue(undefined),
     };
 
     mockInvRepo = {
@@ -643,6 +644,32 @@ describe('OrganizationsService', () => {
         expiresAt: expect.anything(),
       });
       expect(mockInvRepo.delete).toHaveBeenCalledWith({ userId: invitee });
+    });
+
+    it("closes the user's open checkouts once they have joined", async () => {
+      mockInvRepo.findOne.mockResolvedValue(pending());
+      const join = mockPlanLimits.addMemberWithinLimit.getMockImplementation()!;
+      mockPlanLimits.addMemberWithinLimit.mockImplementation(
+        async (...args: unknown[]) => {
+          await join(...args);
+          expect(mockBillingService.expireOpenCheckouts).not.toHaveBeenCalled();
+        },
+      );
+
+      await service.acceptInvitation(invitee, token);
+
+      expect(mockBillingService.expireOpenCheckouts.mock.calls).toEqual([
+        [invitee],
+      ]);
+    });
+
+    it('closes no checkouts when joining fails', async () => {
+      mockInvRepo.findOne.mockResolvedValue(pending());
+      mockUserRepo.update.mockResolvedValue({ affected: 0 });
+      await expect(service.acceptInvitation(invitee, token)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(mockBillingService.expireOpenCheckouts).not.toHaveBeenCalled();
     });
 
     it('404s for an unknown or expired token, or another user', async () => {
