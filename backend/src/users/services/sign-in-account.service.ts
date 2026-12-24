@@ -1,4 +1,5 @@
 import { InjectQueue } from '@nestjs/bullmq';
+import { assertQueueAvailable } from '../../common/redis/fail-fast-queue';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Queue, UnrecoverableError } from 'bullmq';
@@ -42,6 +43,11 @@ export class SignInAccountService {
     @InjectQueue(SIGN_IN_DELETION_QUEUE)
     private readonly queue: Queue<SignInDeletionJob>,
   ) {}
+
+  /** Throws while a deletion can't be queued, before anything is deleted. */
+  async assertCanQueueDeletion(): Promise<void> {
+    if (this.clientId) await assertQueueAvailable(this.queue);
+  }
 
   /**
    * Queues the deletion. Throws when it can't be queued, so call it while the

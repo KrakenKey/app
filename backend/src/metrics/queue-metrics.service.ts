@@ -42,6 +42,8 @@ export class QueueMetricsService {
       signInDeletionQueue,
     ].filter((q): q is Queue => Boolean(q));
     const logger = this.logger;
+    // Queues whose counts could not be read, so an outage is logged once
+    const failing = new Set<string>();
 
     this.queueJobs = new Gauge({
       name: 'bullmq_queue_jobs',
@@ -60,8 +62,11 @@ export class QueueMetricsService {
               for (const state of QUEUE_JOB_STATES) {
                 this.set({ queue: queue.name, state }, counts[state] ?? 0);
               }
+              failing.delete(queue.name);
             } catch (err) {
               // Omit the queue's series rather than failing the whole scrape.
+              if (failing.has(queue.name)) return;
+              failing.add(queue.name);
               logger.warn(
                 `Failed to collect job counts for queue ${queue.name}: ${(err as Error).message}`,
               );

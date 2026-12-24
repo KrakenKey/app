@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import { MetricsService } from './metrics.service';
 import { QueueMetricsService } from './queue-metrics.service';
@@ -90,6 +91,28 @@ describe('QueueMetricsService', () => {
     expect(output).toContain(
       'bullmq_queue_jobs{queue="orgDissolution",state="failed"} 0',
     );
+  });
+
+  it('should log a queue that keeps failing once', async () => {
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const broken = jest.fn().mockRejectedValue(new Error('ECONNREFUSED'));
+    new QueueMetricsService(
+      metricsService,
+      mockQueue('tlsCertIssuance', broken),
+      mockQueue('orgDissolution', jest.fn().mockResolvedValue({})),
+    );
+
+    await metricsService.getMetrics();
+    await metricsService.getMetrics();
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    broken.mockResolvedValueOnce({});
+    await metricsService.getMetrics();
+    await metricsService.getMetrics();
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
   });
 
   it('should drop series from a previous scrape when a queue later fails', async () => {

@@ -124,11 +124,17 @@ export class ReportsService {
       },
     );
 
-    await this.queue.add(
-      'scanReport',
-      { reportId: report.id },
-      { jobId: report.id, removeOnComplete: 100, removeOnFail: 500 },
-    );
+    try {
+      await this.queue.add(
+        'scanReport',
+        { reportId: report.id },
+        { jobId: report.id, removeOnComplete: 100, removeOnFail: 500 },
+      );
+    } catch (err) {
+      // Nothing would ever scan it. The caller can send the request again.
+      await this.reportRepo.delete({ id: report.id }).catch(() => undefined);
+      throw err;
+    }
 
     this.logger.log(
       `Report ${report.id} queued: ${targets.length} host(s), user=${userId}`,

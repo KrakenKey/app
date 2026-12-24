@@ -5,6 +5,7 @@ import { Queue } from 'bullmq';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import type { AlertEvent } from '@krakenkey/shared';
+import { isOutageError } from '../../common/outage';
 import { NotificationChannel } from './entities/notification-channel.entity';
 import type { AlertMessage, AlertPayload } from './alert-payloads';
 
@@ -21,6 +22,9 @@ export const ALERT_JOB_OPTIONS = {
   removeOnComplete: true,
   removeOnFail: 1000,
 } as const;
+
+/** When to try again to queue an alert while Redis is down. */
+export const QUEUE_RETRY_DELAYS_MS = [2_000, 10_000, 30_000, 60_000] as const;
 
 /**
  * Fans an event out to the user's Slack, Teams and webhook channels. Each
@@ -65,18 +69,7 @@ export class AlertsService {
           createdAt,
           payload,
         };
-        try {
-          await this.queue.add(
-            'deliver',
-            { channelId: channel.id, message },
-            { ...ALERT_JOB_OPTIONS, jobId: message.id },
-          );
-          queued++;
-        } catch (err) {
-          this.logger.error(
-            `Failed to queue ${event} alert for channel ${channel.id}: ${errorMessage(err)}`,
-          );
-        }
+        if (await this.enqueue(channel.id, message)) queued++;
       }
       return queued;
     } catch (err) {
@@ -84,6 +77,40 @@ export class AlertsService {
         `Failed to emit ${event} alert for user ${userId}: ${errorMessage(err)}`,
       );
       return 0;
+    }
+  }
+
+  /**
+   * Queues one alert. If Redis is down, tries again a few times in the
+   * background, so that a Redis restart doesn't cost the alert. The job id
+   * keeps an alert that was added after all, and is still queued, from being
+   * added twice.
+   */
+  private async enqueue(
+    channelId: string,
+    message: AlertMessage,
+    retries: readonly number[] = QUEUE_RETRY_DELAYS_MS,
+  ): Promise<boolean> {
+    try {
+      await this.queue.add(
+        'deliver',
+        { channelId, message },
+        { ...ALERT_JOB_OPTIONS, jobId: message.id },
+      );
+      return true;
+    } catch (err) {
+      const [delay, ...later] = retries;
+      if (delay !== undefined && isOutageError(err)) {
+        setTimeout(
+          () => void this.enqueue(channelId, message, later),
+          delay,
+        ).unref();
+      } else {
+        this.logger.error(
+          `Failed to queue ${message.event} alert for channel ${channelId}: ${errorMessage(err)}`,
+        );
+      }
+      return false;
     }
   }
 }

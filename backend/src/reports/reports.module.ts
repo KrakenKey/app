@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { BullModule } from '@nestjs/bullmq';
+import { registerQueue } from '../common/redis/fail-fast-queue';
 import { Report } from './entities/report.entity';
 import { ReportHost } from './entities/report-host.entity';
 import { ReportsService } from './reports.service';
@@ -16,7 +16,7 @@ import { AuthModule } from '../auth/auth.module';
 @Module({
   imports: [
     TypeOrmModule.forFeature([Report, ReportHost]),
-    BullModule.registerQueue({ name: REPORT_QUEUE }),
+    registerQueue({ name: REPORT_QUEUE }),
     AuthModule,
     BillingModule,
     PublicScanModule,

@@ -1,6 +1,6 @@
 import { Module, Global } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { BullModule } from '@nestjs/bullmq';
+import { registerQueue } from '../common/redis/fail-fast-queue';
 import { EmailService } from './email.service';
 import { ActivationReminderService } from './activation-reminder.service';
 import { User } from '../users/entities/user.entity';
@@ -16,7 +16,7 @@ import { BillingModule } from '../billing/billing.module';
 @Module({
   imports: [
     TypeOrmModule.forFeature([User, NotificationChannel]),
-    BullModule.registerQueue({ name: NOTIFICATIONS_QUEUE }),
+    registerQueue({ name: NOTIFICATIONS_QUEUE }),
     // Alert channel limits; BillingModule only uses this module's
     // EmailService through the global scope, so there is no import cycle.
     BillingModule,

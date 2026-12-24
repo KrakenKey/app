@@ -69,7 +69,9 @@ export class AccountDeletionService {
       );
     }
 
-    // Before anything is deleted: this fails when the billing can't be ended.
+    // Before anything is deleted: these fail when the last step couldn't be
+    // queued, or when the billing can't be ended.
+    await this.signInAccounts.assertCanQueueDeletion();
     await this.billing.endBillingForAccountDeletion(userId);
 
     // 1. Revoke every certificate that is still valid (best-effort)

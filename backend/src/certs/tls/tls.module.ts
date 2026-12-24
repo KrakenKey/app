@@ -7,7 +7,7 @@ import { CertUtilService } from './util/cert-util.service';
 import { TlsCrt } from './entities/tls-crt.entity';
 import { AcmeChallengeTxtSeen } from './entities/acme-challenge-txt-seen.entity';
 import { User } from '../../users/entities/user.entity';
-import { BullModule } from '@nestjs/bullmq';
+import { registerQueue } from '../../common/redis/fail-fast-queue';
 import { CertIssuerConsumer } from './processors/tls-crt-issuer.processor';
 import { AcmeIssuerStrategy } from './strategies/acme-issuer.strategy';
 import { CloudflareDnsStrategy } from './strategies/cloudflare-dns.strategy';
@@ -26,7 +26,7 @@ import { ChallengeTxtSeenService } from './services/challenge-txt-seen.service';
 @Module({
   imports: [
     TypeOrmModule.forFeature([TlsCrt, User, AcmeChallengeTxtSeen]),
-    BullModule.registerQueue({
+    registerQueue({
       name: 'tlsCertIssuance',
     }),
     DomainsModule,

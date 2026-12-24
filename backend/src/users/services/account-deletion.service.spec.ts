@@ -24,7 +24,10 @@ describe('AccountDeletionService', () => {
   let mockAcmeIssuer: Record<string, jest.Mock>;
   let mockOrgsRepo: Record<string, jest.Mock>;
   let mockBilling: Record<string, jest.Mock>;
-  let mockSignIn: { queueDeletion: jest.Mock };
+  let mockSignIn: {
+    queueDeletion: jest.Mock;
+    assertCanQueueDeletion: jest.Mock;
+  };
 
   const userId = 'user-to-delete';
 
@@ -36,7 +39,10 @@ describe('AccountDeletionService', () => {
     mockFeedbackRepo = { update: jest.fn() };
     mockAcmeIssuer = { revoke: jest.fn() };
     mockOrgsRepo = { findOne: jest.fn().mockResolvedValue(null) };
-    mockSignIn = { queueDeletion: jest.fn().mockResolvedValue(undefined) };
+    mockSignIn = {
+      queueDeletion: jest.fn().mockResolvedValue(undefined),
+      assertCanQueueDeletion: jest.fn().mockResolvedValue(undefined),
+    };
     mockBilling = {
       endBillingForAccountDeletion: jest.fn().mockResolvedValue(undefined),
     };
@@ -208,6 +214,17 @@ describe('AccountDeletionService', () => {
       mockSignIn.queueDeletion.mockRejectedValue(new Error('redis down'));
 
       await expect(service.deleteAccount(userId)).rejects.toThrow('redis down');
+      expect(mockUsersRepo.delete).not.toHaveBeenCalled();
+    });
+
+    it('deletes nothing while the sign-in deletion cannot be queued', async () => {
+      mockUsersRepo.findOne.mockResolvedValue({ id: userId });
+      mockSignIn.assertCanQueueDeletion.mockRejectedValue(
+        new Error('redis down'),
+      );
+
+      await expect(service.deleteAccount(userId)).rejects.toThrow('redis down');
+      expect(mockTlsCrtRepo.find).not.toHaveBeenCalled();
       expect(mockUsersRepo.delete).not.toHaveBeenCalled();
     });
 

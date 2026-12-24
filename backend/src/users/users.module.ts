@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { BullModule } from '@nestjs/bullmq';
+import { registerQueue } from '../common/redis/fail-fast-queue';
 import { UsersService } from './users.service';
 import { UsersController } from './users.controller';
 import { AccountDeletionService } from './services/account-deletion.service';
@@ -28,7 +28,7 @@ import { Organization } from '../organizations/entities/organization.entity';
       Feedback,
       Organization,
     ]),
-    BullModule.registerQueue({ name: SIGN_IN_DELETION_QUEUE }),
+    registerQueue({ name: SIGN_IN_DELETION_QUEUE }),
     TlsModule,
     BillingModule,
   ],

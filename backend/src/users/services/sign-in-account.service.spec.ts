@@ -11,7 +11,7 @@ describe('SignInAccountService', () => {
     is_superuser: false,
   };
   const other = { ...customer, pk: 8, uid: 'uid-2' };
-  const queue = { add: jest.fn() };
+  const queue = { add: jest.fn(), getJobCounts: jest.fn() };
   let fetchMock: jest.SpyInstance;
 
   const service = (env: Record<string, string> = {}) =>
@@ -46,6 +46,19 @@ describe('SignInAccountService', () => {
       job,
       expect.objectContaining({ attempts: 10, removeOnComplete: true }),
     );
+  });
+
+  it('says when a deletion cannot be queued, only if it is configured', async () => {
+    queue.getJobCounts.mockRejectedValue(new Error('redis down'));
+
+    await expect(service().assertCanQueueDeletion()).rejects.toThrow(
+      'redis down',
+    );
+    await expect(
+      service({
+        KK_AUTHENTIK_ACCOUNT_DELETION_CLIENT_ID: '',
+      }).assertCanQueueDeletion(),
+    ).resolves.toBeUndefined();
   });
 
   it('does nothing when it is not configured', async () => {
