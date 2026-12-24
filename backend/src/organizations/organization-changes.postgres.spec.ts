@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import type { DataSource, EntityTarget, ObjectLiteral } from 'typeorm';
 import {
   clearTestDatabase,
@@ -153,6 +154,28 @@ describeWithPostgres('organization changes on Postgres', () => {
       type: 'customer.subscription.deleted',
       data: { object: { id: `sub_${ownerId}` } },
     } as never);
+
+  describe('creating an organization', () => {
+    it('lets one of several requests at the same time through', async () => {
+      await addUser('owner');
+      await addPaidPlan('owner');
+
+      const results = await Promise.allSettled([
+        orgs.create('owner', 'One'),
+        orgs.create('owner', 'Two'),
+        orgs.create('owner', 'Three'),
+      ]);
+
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      for (const r of results) {
+        if (r.status === 'rejected') {
+          expect(r.reason).toBeInstanceOf(ConflictException);
+        }
+      }
+      expect(await repo(Organization).countBy({ ownerId: 'owner' })).toBe(1);
+      expect(await billing.resolveUserTier('owner')).toBe('business');
+    });
+  });
 
   describe('dissolution', () => {
     it('merges a hostname that the owner and members both added', async () => {

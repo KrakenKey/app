@@ -40,6 +40,10 @@ describe('OrganizationsService', () => {
       create: jest.fn(),
       save: jest.fn(),
       update: jest.fn(),
+      // Reads inside a transaction see the same users
+      findOne: jest.fn((_: unknown, opts: unknown) =>
+        mockUserRepo.findOne(opts),
+      ),
     };
 
     mockOrgRepo = {

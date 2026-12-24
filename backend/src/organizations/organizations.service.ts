@@ -82,17 +82,20 @@ export class OrganizationsService {
       );
     }
 
-    const existing = await this.userRepo.findOne({
-      where: { id: ownerId },
-      select: { id: true, organizationId: true },
-    });
-    if (existing?.organizationId) {
-      throw new ConflictException(
-        'You are already a member of an organization',
-      );
-    }
-
     return this.orgRepo.manager.transaction(async (manager) => {
+      // Locked, so that a second request, or accepting an invitation at the
+      // same moment, waits and then sees the membership
+      const owner = await manager.findOne(User, {
+        where: { id: ownerId },
+        select: { id: true, organizationId: true },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (owner?.organizationId) {
+        throw new ConflictException(
+          'You are already a member of an organization',
+        );
+      }
+
       const org = manager.create(Organization, { name, ownerId });
       const savedOrg = await manager.save(Organization, org);
 
