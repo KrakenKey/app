@@ -879,10 +879,10 @@
   resolved "https://registry.yarnpkg.com/@standard-schema/spec/-/spec-1.1.0.tgz#a79b55dbaf8604812f52d140b2c9ab41bc150bb8"
   integrity sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==
 
-"@stripe/stripe-js@^8.9.0":
-  version "8.9.0"
-  resolved "https://registry.npmjs.org/@stripe/stripe-js/-/stripe-js-8.9.0.tgz"
-  integrity sha512-OJkXvUI5GAc56QdiSRimQDvWYEqn475J+oj8RzRtFTCPtkJNO2TWW619oDY+nn1ExR+2tCVTQuRQBbR4dRugww==
+"@stripe/stripe-js@^10.5.0":
+  version "10.5.0"
+  resolved "https://registry.yarnpkg.com/@stripe/stripe-js/-/stripe-js-10.5.0.tgz#7a6f87fcc903eae86e497da6c4f0150436e50e09"
+  integrity sha512-gqWxMPhiu7YcrQKFYbHsZr8m0Ws0kgp8Xtts55lzfCpfksnJVy/vVjF/o7H0RI3y5b9ldPi3aRrZWK4j8mpaag==
 
 "@tailwindcss/node@4.3.5":
   version "4.3.5"
