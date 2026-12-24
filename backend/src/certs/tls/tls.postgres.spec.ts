@@ -22,6 +22,9 @@ describeWithPostgres('certificates on Postgres', () => {
   const [alice, bob, carol] = users;
   const orgId = randomUUID();
   const queue = { getJobs: jest.fn(), add: jest.fn() };
+  const acme = { revoke: jest.fn() };
+  const email = { sendCertRevoked: jest.fn() };
+  const alerts = { emit: jest.fn() };
 
   beforeAll(async () => {
     ds = new DataSource({
@@ -39,10 +42,10 @@ describeWithPostgres('certificates on Postgres', () => {
       {} as never,
       {} as never,
       {} as never,
+      acme as never,
+      email as never,
       {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
+      alerts as never,
       {} as never,
     );
   }, 60_000);
@@ -142,6 +145,95 @@ describeWithPostgres('certificates on Postgres', () => {
       const id = await addCert(alice, ['a.example.com']);
       queue.getJobs.mockRejectedValue(new Error('Connection is closed.'));
       expect(await reason(id)).toBeNull();
+    });
+  });
+
+  describe('interrupted revocations', () => {
+    const at = (minutesAgo: number) =>
+      new Date(Date.now() - minutesAgo * 60_000);
+    const addRevoking = (extra: Partial<TlsCrt> = {}) =>
+      addCert(alice, ['a.example.com'], {
+        status: CertStatus.REVOKING,
+        crtPem: 'leaf',
+        expiresAt: new Date(Date.now() + 30 * 86_400_000),
+        revocationReason: 4,
+        inFlightSince: at(31),
+        ...extra,
+      });
+    const row = (id: number) =>
+      ds.getRepository(TlsCrt).findOneByOrFail({ id });
+
+    it('finishes one whose process died, with the reason asked for', async () => {
+      const id = await addRevoking();
+      const recent = await addRevoking({ inFlightSince: at(5) });
+
+      expect(await service.finishRevocations()).toEqual([id]);
+
+      expect(acme.revoke.mock.calls).toEqual([['leaf', 4]]);
+      expect(await row(id)).toMatchObject({
+        status: 'revoked',
+        revocationReason: 4,
+        revokedAt: expect.any(Date),
+        inFlightSince: null,
+      });
+      expect(email.sendCertRevoked).toHaveBeenCalledTimes(1);
+      expect(alerts.emit).toHaveBeenCalledWith(
+        alice,
+        'cert.revoked',
+        expect.anything(),
+      );
+      expect((await row(recent)).status).toBe('revoking');
+    });
+
+    it('picks up a row from before the start time was recorded', async () => {
+      const id = await addRevoking({
+        inFlightSince: null,
+        revocationReason: null,
+      });
+
+      expect(await service.finishRevocations()).toEqual([]);
+      expect((await row(id)).inFlightSince).not.toBeNull();
+      expect(
+        await service.finishRevocations(new Date(Date.now() + 31 * 60_000)),
+      ).toEqual([id]);
+      expect(acme.revoke).toHaveBeenCalledWith('leaf', 0);
+    });
+
+    it('asks the CA once when two processes sweep at the same time', async () => {
+      const id = await addRevoking();
+      const done = await Promise.all([
+        service.finishRevocations(),
+        service.finishRevocations(),
+      ]);
+      expect(done.flat()).toEqual([id]);
+      expect(acme.revoke).toHaveBeenCalledTimes(1);
+    });
+
+    it('gives up after three attempts and says so', async () => {
+      const id = await addRevoking();
+      acme.revoke.mockRejectedValue(new Error('CA unavailable'));
+
+      for (const minutes of [0, 31, 62]) {
+        expect((await row(id)).status).toBe('revoking');
+        await service.finishRevocations(
+          new Date(Date.now() + minutes * 60_000),
+        );
+      }
+
+      expect(await row(id)).toMatchObject({
+        status: 'issued',
+        failureReason: 'The certificate was not revoked: CA unavailable',
+        inFlightSince: null,
+        revocationReason: null,
+        recoveryCount: 0,
+      });
+    });
+
+    it('does not ask the CA about an expired certificate', async () => {
+      const id = await addRevoking({ expiresAt: at(60) });
+      await service.finishRevocations();
+      expect(acme.revoke).not.toHaveBeenCalled();
+      expect((await row(id)).status).toBe('issued');
     });
   });
 });

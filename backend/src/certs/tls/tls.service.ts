@@ -84,6 +84,8 @@ export type TlsCrtResponse = TlsCrt & {
  * - failed: ACME challenge or issuance failed, or a renewal failed once the
  *   certificate had expired
  * - renewing: Certificate renewal in progress
+ * - revoking: Revocation requested, not yet confirmed by the CA
+ * - revoked: Revoked at the CA
  */
 /** How long a create request stays idempotent (seconds). */
 const IDEMPOTENCY_TTL_SECONDS = 15 * 60;
@@ -609,7 +611,9 @@ export class TlsService {
     }
 
     // Claimed in one conditional update, so a renewal starting or another
-    // revoke at the same moment can't both act on it
+    // revoke at the same moment can't both act on it. The reason and time
+    // let the sweep finish it if this process dies (finishRevocations).
+    const inFlightSince = new Date();
     const claimed = await this.TlsCrtRepository.update(
       queuedRenewal
         ? {
@@ -620,8 +624,10 @@ export class TlsService {
         : { id: cert.id, status: CertStatus.ISSUED },
       {
         status: CertStatus.REVOKING,
+        revocationReason: reason ?? 0,
         renewalQueuedAt: null,
-        inFlightSince: null,
+        inFlightSince,
+        recoveryCount: 0,
       },
     );
     if ((claimed?.affected ?? 0) === 0) {
@@ -634,31 +640,6 @@ export class TlsService {
 
     try {
       await this.acmeIssuerStrategy.revoke(cert.crtPem, reason);
-
-      await this.TlsCrtRepository.update(cert.id, {
-        status: CertStatus.REVOKED,
-        revocationReason: reason ?? 0,
-        revokedAt: new Date(),
-        // A revoked certificate has no renewal to report on
-        renewalFailedAt: null,
-        failureReason: null,
-      });
-
-      if (cert.user) {
-        const commonName = certDisplayName(cert);
-        await this.emailService.sendCertRevoked({
-          userId: cert.user.id,
-          username: cert.user.username,
-          email: cert.user.email,
-          certId: cert.id,
-          commonName,
-        });
-        await this.alerts.emit(cert.user.id, 'cert.revoked', {
-          subject: commonName,
-          resource: { type: 'certificate', id: cert.id },
-          details: { certificateId: cert.id, reason: reason ?? 0 },
-        });
-      }
     } catch (err) {
       this.logger.error(
         `ACME revocation failed for cert #${cert.id}: ${err instanceof Error ? err.message : String(err)}`,
@@ -666,23 +647,73 @@ export class TlsService {
       // Back as it was: an issued certificate, or one whose renewal was
       // waiting (at its old place in the queue, so it isn't lost)
       await this.TlsCrtRepository.update(
-        cert.id,
-        queuedRenewal
-          ? {
-              status: CertStatus.RENEWING,
-              renewalQueuedAt: cert.renewalQueuedAt,
-            }
-          : { status: CertStatus.ISSUED },
+        { id: cert.id, status: CertStatus.REVOKING, inFlightSince },
+        {
+          revocationReason: null,
+          inFlightSince: null,
+          ...(queuedRenewal
+            ? {
+                status: CertStatus.RENEWING,
+                renewalQueuedAt: cert.renewalQueuedAt,
+              }
+            : { status: CertStatus.ISSUED }),
+        },
       );
       if (queuedRenewal) await this.startQueuedRenewalsSafely(cert.userId);
       throw new InternalServerErrorException('Certificate revocation failed');
     }
+    await this.recordRevoked(cert, inFlightSince, reason ?? 0);
 
     const response: RevokeTlsCertResponse = {
       id: cert.id,
       status: CertStatus.REVOKED,
     };
     return response;
+  }
+
+  /**
+   * The CA has revoked the certificate: records it and tells the owner. Does
+   * nothing unless the row is still `revoking` with this inFlightSince.
+   */
+  private async recordRevoked(
+    cert: TlsCrt,
+    inFlightSince: Date,
+    reason: number,
+  ): Promise<void> {
+    const result = await this.TlsCrtRepository.update(
+      { id: cert.id, status: CertStatus.REVOKING, inFlightSince },
+      {
+        status: CertStatus.REVOKED,
+        revocationReason: reason,
+        revokedAt: new Date(),
+        inFlightSince: null,
+        recoveryCount: 0,
+        // A revoked certificate has no renewal to report on
+        renewalFailedAt: null,
+        failureReason: null,
+      },
+    );
+    if ((result?.affected ?? 0) === 0 || !cert.user) return;
+
+    const commonName = certDisplayName(cert);
+    try {
+      await this.emailService.sendCertRevoked({
+        userId: cert.user.id,
+        username: cert.user.username,
+        email: cert.user.email,
+        certId: cert.id,
+        commonName,
+      });
+      await this.alerts.emit(cert.user.id, 'cert.revoked', {
+        subject: commonName,
+        resource: { type: 'certificate', id: cert.id },
+        details: { certificateId: cert.id, reason },
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Could not announce that cert #${cert.id} was revoked: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /**
@@ -1501,6 +1532,77 @@ export class TlsService {
       }
     }
     return recovered;
+  }
+
+  /**
+   * Finishes revocations whose request died half way (the process was
+   * stopped between claiming the certificate and recording the result).
+   * Whether the CA got to see it is unknown, so it is asked again; a
+   * certificate it already revoked counts as done. Runs from
+   * RenewalQueueService's sweep, for rows `revoking` for STUCK_AFTER_MS;
+   * each attempt is claimed first, so several processes can run it.
+   *
+   * After MAX_RECOVERIES failed attempts, or once the certificate has
+   * expired, it goes back to `issued` with the reason in failureReason.
+   * Returns the ids now revoked.
+   */
+  async finishRevocations(now = new Date()): Promise<number[]> {
+    // Rows from before revocations recorded when they started
+    await this.TlsCrtRepository.update(
+      { status: CertStatus.REVOKING, inFlightSince: IsNull() },
+      { inFlightSince: now },
+    );
+    const stale = await this.TlsCrtRepository.find({
+      where: {
+        status: CertStatus.REVOKING,
+        inFlightSince: LessThan(new Date(now.getTime() - STUCK_AFTER_MS)),
+      },
+      relations: { user: true },
+    });
+
+    const revoked: number[] = [];
+    for (const cert of stale) {
+      const attempts = (cert.recoveryCount ?? 0) + 1;
+      const claimed = await this.TlsCrtRepository.update(
+        {
+          id: cert.id,
+          status: CertStatus.REVOKING,
+          inFlightSince: cert.inFlightSince!,
+        },
+        { inFlightSince: now, recoveryCount: attempts },
+      );
+      if ((claimed?.affected ?? 0) === 0) continue;
+
+      const reason = cert.revocationReason ?? 0;
+      try {
+        if (!hasValidCert(cert, now)) {
+          throw new Error('the certificate has expired');
+        }
+        await this.acmeIssuerStrategy.revoke(cert.crtPem!, reason);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(
+          `Could not finish revoking cert #${cert.id} (attempt ${attempts}/${MAX_RECOVERIES}): ${message}`,
+        );
+        if (attempts >= MAX_RECOVERIES || !hasValidCert(cert, now)) {
+          await this.TlsCrtRepository.update(
+            { id: cert.id, status: CertStatus.REVOKING, inFlightSince: now },
+            {
+              status: CertStatus.ISSUED,
+              revocationReason: null,
+              inFlightSince: null,
+              recoveryCount: 0,
+              failureReason: `The certificate was not revoked: ${message}`,
+            },
+          );
+        }
+        continue;
+      }
+      await this.recordRevoked(cert, now, reason);
+      this.logger.log(`Finished revoking cert #${cert.id}`);
+      revoked.push(cert.id);
+    }
+    return revoked;
   }
 
   /**

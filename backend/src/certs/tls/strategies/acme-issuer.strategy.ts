@@ -5,7 +5,7 @@ import { DnsProvider } from '../interfaces/dns-provider.interface';
 import { ConfigService } from '@nestjs/config/dist/config.service';
 import * as acme from 'acme-client';
 import { resolveAcmeDirectoryUrl } from '../util/acme-directory';
-import { limitAcmeWaits } from '../util/acme-http';
+import { configureAcmeHttp, isAlreadyRevoked } from '../util/acme-http';
 import { promises as dns } from 'dns';
 import { MetricsService } from '../../../metrics/metrics.service';
 
@@ -67,7 +67,7 @@ export class AcmeIssuerStrategy implements CertIssuerStrategy {
       ? resolvers.split(',').map((s) => s.trim())
       : ['172.64.35.65', '108.162.195.65'];
 
-    limitAcmeWaits();
+    configureAcmeHttp();
 
     this.contactEmail = (
       this.configService.get<string>('KK_ACME_CONTACT_EMAIL') ?? ''
@@ -265,10 +265,21 @@ export class AcmeIssuerStrategy implements CertIssuerStrategy {
     return pending;
   }
 
+  /**
+   * Revokes a certificate at the CA. One that is already revoked there (an
+   * earlier attempt was interrupted, or the CA revoked it itself) counts as
+   * done.
+   */
   async revoke(certPem: string, reason?: number): Promise<void> {
     const client = await this.createClient();
     this.logger.log(`Revoking certificate (reason: ${reason ?? 0})...`);
-    await client.revokeCertificate(certPem, { reason: reason ?? 0 });
+    try {
+      await client.revokeCertificate(certPem, { reason: reason ?? 0 });
+    } catch (err) {
+      if (!isAlreadyRevoked(err)) throw err;
+      this.logger.log('The CA had already revoked this certificate.');
+      return;
+    }
     this.logger.log('Certificate revoked successfully.');
   }
 

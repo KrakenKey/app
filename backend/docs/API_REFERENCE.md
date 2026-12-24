@@ -699,6 +699,8 @@ Revoke an issued certificate via ACME.
 
 A certificate whose renewal is still waiting for a slot (status `renewing`, `renewalQueuedAt` set) can be revoked too: its current certificate is revoked and the waiting renewal is dropped. If the CA refuses the revocation (`500`), the waiting renewal stays queued at its place. Once a renewal has started, revoke returns `400` until it finishes. If the certificate changes state while the request runs (for example its waiting renewal starts, or another revoke wins), the response is `409`.
 
+A certificate the CA has already revoked counts as revoked. If the API process stops in the middle of a revocation, the certificate stays `revoking` and the revocation is finished within about half an hour, with the same `reason`. After three failed attempts (or when the certificate has expired meanwhile) it goes back to `issued`, with the CA's answer in `failureReason`.
+
 ### DELETE /certs/tls/:id
 
 Delete a certificate record. Only `failed`, `revoked` or `awaiting_csr` certificates can be deleted.

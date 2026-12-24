@@ -94,7 +94,8 @@ export class TlsCrt {
 
   /**
    * When the current issuance or renewal was handed to the worker (status
-   * pending, issuing, or renewing without renewalQueuedAt); null otherwise.
+   * pending, issuing, or renewing without renewalQueuedAt), or when its
+   * revocation started (status revoking); null otherwise.
    * Jobs carry it as a fencing token, and RenewalQueueService recovers
    * requests that stay in flight with no live job (see recoverStuck).
    */

@@ -302,7 +302,7 @@ OrgDissolutionProcessor.process()
 | `ChallengeRecordSweeperService` | `50 * * * *` | hourly | Remove ACME challenge TXT values left in the auth zone (key authorization shape, at least an hour old, not at the record of a certificate in flight); at most 100 records a run |
 | `ActivationReminderService` | `0 10 * * *` | 10:00 UTC | Remind users who haven't added a domain after a day |
 | `AwsMarketplaceReconciler` | `25 * * * *` | hourly | Re-check pending and active AWS Marketplace licenses with `GetEntitlements`; warn about entitled licenses never linked; delete expired registrations. Runs with or without `KK_AWS_MARKETPLACE_ENABLED` (needs `KK_AWS_MARKETPLACE_ROLE_ARN` when the flag is off) |
-| `RenewalQueueService` | `* * * * *` | every minute | Recover certificates stuck in flight with no live job (after 30 minutes), then start renewals waiting for a concurrent pending slot |
+| `RenewalQueueService` | `* * * * *` | every minute | Recover certificates stuck in flight with no live job (after 30 minutes), finish revocations that were interrupted, then start renewals waiting for a concurrent pending slot |
 | `FunnelJobsService` | `*/5 * * * *` | every 5 minutes | Refresh the `funnel_users` gauges, and record accounts' first paid plan from active paid subscriptions |
 | `FunnelJobsService` | `45 4 * * *` | 04:45 UTC | Delete `funnel_events` rows older than 400 days |
 | `FunnelJobsService` | `30 7 * * 1` | Mondays 07:30 UTC | Email the digest of recent sign-ups to `KK_OPS_NOTIFY_EMAIL`, if set |

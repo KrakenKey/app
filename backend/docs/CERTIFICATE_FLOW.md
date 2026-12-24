@@ -467,6 +467,8 @@ curl -X POST https://api.example.com/certs/tls/42/revoke \
 | 9 | Privilege withdrawn |
 | 10 | AA compromise |
 
+The answer from the CA decides the result. One it has already revoked, for example because the CA did so itself, counts as revoked too. If the API process stops half way, the certificate stays `revoking`; the every-minute sweep asks the CA again after 30 minutes, at most three times, and puts the certificate back to `issued` with a `failureReason` if that doesn't work.
+
 Revoked and failed certificates can be deleted from your account:
 
 ```bash

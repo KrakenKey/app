@@ -110,7 +110,7 @@ CREATE TABLE "tls_crt" (
   "renewalCount" INTEGER DEFAULT 0,
   "lastRenewalAttemptAt" TIMESTAMP,
   "renewalQueuedAt" TIMESTAMP,                    -- Set while a renewal waits for a concurrent pending slot
-  "inFlightSince" TIMESTAMP,                      -- When the current issuance/renewal job was queued; job fencing token
+  "inFlightSince" TIMESTAMP,                      -- When the current issuance/renewal job was queued (job fencing token), or the revocation started
   "recoveryCount" INTEGER DEFAULT 0,              -- Times the current request was recovered after losing its job
   "revocationReason" INTEGER,                     -- RFC 5280 reason code (0-10)
   "failureReason" TEXT,                           -- Why the last issuance or renewal failed

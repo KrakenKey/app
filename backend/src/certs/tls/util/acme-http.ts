@@ -1,10 +1,46 @@
 import * as acme from 'acme-client';
-import axios, { type AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import axios, {
+  type AxiosError,
+  type AxiosResponse,
+  type InternalAxiosRequestConfig,
+} from 'axios';
 
 /** The longest `Retry-After` of a rate-limited CA request that is waited out. */
 export const MAX_RETRY_AFTER_SECONDS = 120;
 /** How long one request to the CA may take. */
 export const ACME_REQUEST_TIMEOUT_MS = 60_000;
+
+const ALREADY_REVOKED_TYPE = 'urn:ietf:params:acme:error:alreadyRevoked';
+const ALREADY_REVOKED = 'Certificate already revoked';
+
+let labelled: typeof acme.axios | undefined;
+
+/** Sets up acme-client's shared HTTP client. Safe to call more than once. */
+export function configureAcmeHttp(client: typeof acme.axios = acme.axios) {
+  limitAcmeWaits(client);
+  if (labelled !== client) {
+    client.interceptors.response.use(labelAlreadyRevoked);
+    labelled = client;
+  }
+}
+
+/**
+ * acme-client keeps only the `detail` text of a CA error, and that text is up
+ * to the CA: Let's Encrypt's doesn't say that the certificate was already
+ * revoked. The problem type does (RFC 8555 §7.6), so it is put into the text.
+ */
+function labelAlreadyRevoked(response: AxiosResponse): AxiosResponse {
+  const problem = response.data as { type?: string; detail?: string } | null;
+  if (problem?.type === ALREADY_REVOKED_TYPE) {
+    problem.detail = `${ALREADY_REVOKED}: ${problem.detail ?? ''}`;
+  }
+  return response;
+}
+
+/** Whether the CA refused a revocation because it was done before. */
+export function isAlreadyRevoked(err: unknown): boolean {
+  return err instanceof Error && err.message.includes(ALREADY_REVOKED);
+}
 
 /**
  * Keeps one certificate's CA requests from holding a worker slot for hours.
@@ -15,7 +51,7 @@ export const ACME_REQUEST_TIMEOUT_MS = 60_000;
  * certificate or domain last for hours or days: those responses are handed
  * back at once, so the job fails with the CA's message.
  */
-export function limitAcmeWaits(client: typeof acme.axios = acme.axios): void {
+function limitAcmeWaits(client: typeof acme.axios): void {
   const send = axios.getAdapter('http');
   client.defaults.timeout = ACME_REQUEST_TIMEOUT_MS;
   client.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
