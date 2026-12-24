@@ -220,6 +220,8 @@ Every upgrade is one Stripe subscription update with `proration_behavior: always
 
 The portal schedules downgrades and yearly-to-monthly switches for the end of the period (a subscription schedule). An upgrade releases that schedule first (`subscriptionSchedules.release`, which keeps the current phase), so the scheduled change can't undo the upgrade when the period ends; the preview says so (`cancelsScheduledChange`). If the payment then fails, the plan stays and the scheduled change is gone, and the `402` says so. The `switch_interval` portal flow answers `409` while a change is scheduled. The response includes the new `plan` and `interval`.
 
+An upgrade also resumes a subscription that is set to cancel. The same Stripe update clears the pending cancellation: `cancel_at_period_end: false` when that is set, otherwise an empty `cancel_at` (the portal uses one or the other, depending on the subscription's billing mode). `cancelAtPeriodEnd` in the response is then `false`. If the payment fails, the cancellation stands. The preview is computed with the same change, except while a subscription schedule is attached.
+
 ### Stripe Webhook
 
 ```

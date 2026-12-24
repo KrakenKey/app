@@ -67,6 +67,30 @@ interface UpgradeChange {
    * (a downgrade or a yearly-to-monthly switch made in the portal), or null.
    */
   scheduleId: string | null;
+  /** Clears a pending cancellation; empty when none is pending. */
+  resume: ResumeParams;
+}
+
+type ResumeParams = Pick<
+  Stripe.SubscriptionUpdateParams,
+  'cancel_at' | 'cancel_at_period_end'
+>;
+
+/** True when the subscription is set to end, at the period end or on a date. */
+function isCancellationPending(stripeSub: Stripe.Subscription): boolean {
+  return stripeSub.cancel_at_period_end || stripeSub.cancel_at !== null;
+}
+
+/**
+ * Update parameters that clear a pending cancellation. Depending on the
+ * subscription's billing mode, the billing portal sets cancel_at_period_end
+ * (Stripe then fills in cancel_at itself) or only cancel_at. Clear the one
+ * that was set; the two can't be sent together.
+ */
+function resumeParams(stripeSub: Stripe.Subscription): ResumeParams {
+  if (stripeSub.cancel_at_period_end) return { cancel_at_period_end: false };
+  if (stripeSub.cancel_at) return { cancel_at: '' };
+  return {};
 }
 
 /**
@@ -603,6 +627,9 @@ export class BillingService {
       subscription_details: {
         items: [{ id: change.item.id, price: change.newPriceId }],
         ...upgradeProration(change),
+        // Stripe manages the cancellation through the schedule while there
+        // is one; the upgrade releases it first, the preview can't
+        ...(change.scheduleId ? {} : change.resume),
         proration_date: prorationDate,
       },
     });
@@ -674,6 +701,9 @@ export class BillingService {
         {
           items: [{ id: change.item.id, price: change.newPriceId }],
           ...upgradeProration(change),
+          // Someone who upgrades wants to stay: a pending cancellation is
+          // cleared by the same update, so it stands if the payment fails
+          ...change.resume,
           proration_date: validProrationDate(prorationDate),
           payment_behavior: 'error_if_incomplete',
         },
@@ -716,6 +746,7 @@ export class BillingService {
     sub.plan = newPlan;
     sub.billingInterval = change.targetInterval;
     sub.currentPeriodEnd = new Date(this.extractPeriodEnd(updated) * 1000);
+    sub.cancelAtPeriodEnd = isCancellationPending(updated);
     await this.subscriptionRepository.save(sub);
 
     this.logger.log(
@@ -805,6 +836,7 @@ export class BillingService {
     current: PlanPrice | undefined;
     interval: BillingInterval;
     scheduleId: string | null;
+    resume: ResumeParams;
   }> {
     const stripeSub = await this.stripe.subscriptions.retrieve(
       sub.stripeSubscriptionId!,
@@ -817,7 +849,13 @@ export class BillingService {
     const schedule = stripeSub.schedule;
     const scheduleId =
       typeof schedule === 'string' ? schedule : (schedule?.id ?? null);
-    return { item, current, interval, scheduleId };
+    return {
+      item,
+      current,
+      interval,
+      scheduleId,
+      resume: resumeParams(stripeSub),
+    };
   }
 
   /** Checks an upgrade and works out the prices involved. */
@@ -831,6 +869,7 @@ export class BillingService {
       item,
       interval: currentInterval,
       scheduleId,
+      resume,
     } = await this.currentItem(sub);
     const targetInterval = interval ?? currentInterval;
     const newPriceId = this.prices.priceFor(newPlan, targetInterval);
@@ -848,6 +887,7 @@ export class BillingService {
       targetInterval,
       intervalChanges: targetInterval !== currentInterval,
       scheduleId,
+      resume,
     };
   }
 
@@ -1364,8 +1404,7 @@ export class BillingService {
       status: stripeSub.status,
       pastDueSince: null,
       currentPeriodEnd: new Date(this.extractPeriodEnd(stripeSub) * 1000),
-      cancelAtPeriodEnd:
-        stripeSub.cancel_at_period_end || stripeSub.cancel_at !== null,
+      cancelAtPeriodEnd: isCancellationPending(stripeSub),
     };
 
     if (sub) {
@@ -1529,8 +1568,7 @@ export class BillingService {
     }
     sub.currentPeriodEnd = new Date(this.extractPeriodEnd(stripeSub) * 1000);
     // Stripe portal may use cancel_at (timestamp) instead of cancel_at_period_end (boolean)
-    sub.cancelAtPeriodEnd =
-      stripeSub.cancel_at_period_end || stripeSub.cancel_at !== null;
+    sub.cancelAtPeriodEnd = isCancellationPending(stripeSub);
 
     const priceId = stripeSub.items?.data?.[0]?.price?.id;
     const price = this.prices.lookup(priceId);

@@ -1574,6 +1574,104 @@ describe('BillingService', () => {
       );
     });
 
+    describe('with a cancellation pending', () => {
+      const periodEnd = Math.floor(Date.now() / 1000) + 20 * 86400;
+      const canceling = { ...mockSubscription, cancelAtPeriodEnd: true };
+      const upgraded = {
+        items: { data: [{ current_period_end: periodEnd }] },
+        cancel_at_period_end: false,
+        cancel_at: null,
+      };
+
+      // The portal sets one or the other, depending on the billing mode
+      it.each([
+        [
+          'cancel_at_period_end',
+          { cancel_at_period_end: true, cancel_at: periodEnd },
+          { cancel_at_period_end: false },
+        ],
+        [
+          'cancel_at',
+          { cancel_at_period_end: false, cancel_at: periodEnd },
+          { cancel_at: '' },
+        ],
+      ])(
+        'clears %s in the same update as the upgrade',
+        async (_name, pending, cleared) => {
+          mockRepository.findOne.mockResolvedValue({ ...canceling });
+          mockStripe.subscriptions.retrieve.mockResolvedValue({
+            ...monthlyItem,
+            ...pending,
+          });
+          mockStripe.subscriptions.update.mockResolvedValue(upgraded);
+
+          const result = await service.upgradeSubscription(userId, 'business');
+
+          expect(mockStripe.subscriptions.update).toHaveBeenCalledTimes(1);
+          expect(mockStripe.subscriptions.update.mock.calls[0][1]).toEqual({
+            items: [{ id: 'si_item1', price: 'price_business_month' }],
+            proration_behavior: 'always_invoice',
+            payment_behavior: 'error_if_incomplete',
+            ...cleared,
+          });
+          expect(mockRepository.save).toHaveBeenCalledWith(
+            expect.objectContaining({
+              plan: 'business',
+              cancelAtPeriodEnd: false,
+            }),
+          );
+          expect(result.cancelAtPeriodEnd).toBe(false);
+        },
+      );
+
+      it('previews the same change', async () => {
+        mockRepository.findOne.mockResolvedValue({ ...canceling });
+        mockStripe.subscriptions.retrieve.mockResolvedValue({
+          ...monthlyItem,
+          cancel_at_period_end: false,
+          cancel_at: periodEnd,
+        });
+        mockStripe.invoices.createPreview.mockResolvedValue({
+          amount_due: 6000,
+          currency: 'usd',
+        });
+
+        await service.previewUpgrade(userId, 'business');
+
+        expect(
+          mockStripe.invoices.createPreview.mock.calls[0][0]
+            .subscription_details,
+        ).toMatchObject({ cancel_at: '' });
+      });
+
+      it('keeps the cancellation when the payment fails', async () => {
+        mockRepository.findOne.mockResolvedValue({ ...canceling });
+        mockStripe.subscriptions.retrieve.mockResolvedValue({
+          ...monthlyItem,
+          cancel_at_period_end: true,
+          cancel_at: periodEnd,
+        });
+        mockStripe.subscriptions.update.mockRejectedValue(
+          Object.assign(new Error('Your card was declined.'), {
+            type: 'StripeCardError',
+          }),
+        );
+
+        const err = await service
+          .upgradeSubscription(userId, 'business')
+          .catch((e) => e);
+
+        expect(err.getStatus()).toBe(402);
+        // One all-or-nothing update carries the resume, and the row is kept
+        expect(mockStripe.subscriptions.update).toHaveBeenCalledTimes(1);
+        expect(mockStripe.subscriptions.update.mock.calls[0][1]).toMatchObject({
+          cancel_at_period_end: false,
+          payment_behavior: 'error_if_incomplete',
+        });
+        expect(mockRepository.save).not.toHaveBeenCalled();
+      });
+    });
+
     it('leaves the plan and price unchanged when the card is declined', async () => {
       mockRepository.findOne.mockResolvedValue({ ...mockSubscription });
       mockStripe.subscriptions.retrieve.mockResolvedValue(monthlyItem);
