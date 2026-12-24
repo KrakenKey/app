@@ -19,6 +19,10 @@ import { Subscription } from './entities/subscription.entity';
 import { User } from '../users/entities/user.entity';
 import { Organization } from '../organizations/entities/organization.entity';
 import { TlsCrt } from '../certs/tls/entities/tls-crt.entity';
+import {
+  emailConnectorAccessLoss,
+  findConnectorAccessLoss,
+} from '../connectors/connector-access-loss';
 import { moveDomainsToOwner } from './dissolution/move-domains';
 import type { OrgDissolutionJobPayload } from './processors/org-dissolution.processor';
 import { EmailService } from '../notifications/email.service';
@@ -1010,6 +1014,7 @@ export class BillingService {
     organizationId: string,
     cancelSubscription = false,
   ): Promise<void> {
+    let notify: (() => Promise<void>) | undefined;
     await this.orgRepository.manager.transaction(async (manager) => {
       const org = await manager.findOne(Organization, {
         where: { id: organizationId },
@@ -1026,6 +1031,23 @@ export class BillingService {
         .map((m) => m.id);
 
       if (nonOwnerIds.length > 0) {
+        const losses = await findConnectorAccessLoss(
+          manager,
+          members,
+          'organization_deleted',
+        );
+        notify = () =>
+          emailConnectorAccessLoss(
+            this.orgRepository.manager,
+            this.emailService,
+            losses,
+            {
+              change: 'organization_deleted',
+              organization: org.name,
+              newOwnerId: org.ownerId,
+            },
+          );
+
         // Transfer all non-owner resources to the org owner
         await moveDomainsToOwner(manager, org.ownerId, nonOwnerIds);
 
@@ -1120,6 +1142,13 @@ export class BillingService {
         `Organization dissolved: org=${organizationId} owner=${org.ownerId} transferredFrom=${nonOwnerIds.length} members`,
       );
     });
+
+    // The organization is gone; a failed email must not run the job again
+    await notify?.().catch((err: unknown) =>
+      this.logger.error(
+        `Could not email about connectors of organization ${organizationId}: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
   }
 
   // ---------------------------------------------------------------------------

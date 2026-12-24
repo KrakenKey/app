@@ -16,6 +16,11 @@ import { Organization } from './entities/organization.entity';
 import { OrganizationInvitation } from './entities/organization-invitation.entity';
 import { EmailService } from '../notifications/email.service';
 import { AlertsService } from '../notifications/channels/alerts.service';
+import {
+  emailConnectorAccessLoss,
+  findConnectorAccessLoss,
+  type ConnectorAccessLoss,
+} from '../connectors/connector-access-loss';
 import { Domain } from '../domains/entities/domain.entity';
 import { newVerificationCode } from '../domains/domains.service';
 import { OrganizationImpactService } from './organization-impact.service';
@@ -177,7 +182,7 @@ export class OrganizationsService {
           "Cannot change the owner's role. Transfer ownership first.",
         );
       }
-      await this.userRepo.update(target.id, { role });
+      await this.setRole(orgId, target, role);
       return { status: 'role_updated' };
     }
     if (target.organizationId) {
@@ -550,7 +555,7 @@ export class OrganizationsService {
       await this.assertOrgAdmin(orgId, actorId);
     }
 
-    const { member, unverified, organization } =
+    const { member, unverified, losses, organization } =
       await this.orgRepo.manager.transaction(async (manager) => {
         const target = await manager.findOne(User, {
           where: { id: targetUserId },
@@ -574,6 +579,12 @@ export class OrganizationsService {
           );
         }
 
+        const losses = await this.connectorLosses(
+          orgId,
+          'member_leaves',
+          targetUserId,
+          manager,
+        );
         await manager.update(User, targetUserId, {
           organizationId: null,
           role: null,
@@ -584,17 +595,24 @@ export class OrganizationsService {
         });
         return {
           member: target,
+          losses,
           unverified: await this.resetVerification(manager, targetUserId),
           organization: org?.name ?? 'your organization',
         };
       });
 
-    // Not awaited: a member can have many domains, one email each
-    void this.notifyUnverified(member, unverified, organization).catch(
-      (err: unknown) =>
-        this.logger.error(
-          `Could not tell user ${member.id} about their unverified domains: ${err instanceof Error ? err.message : String(err)}`,
-        ),
+    this.inBackground(this.notifyUnverified(member, unverified, organization));
+    this.inBackground(
+      emailConnectorAccessLoss(
+        this.orgRepo.manager,
+        this.emailService,
+        losses,
+        {
+          change: 'member_leaves',
+          organization,
+          userId: member.id,
+        },
+      ),
     );
   }
 
@@ -754,7 +772,62 @@ export class OrganizationsService {
       );
     }
 
-    await this.userRepo.update(targetUserId, { role });
+    await this.setRole(orgId, target, role);
+  }
+
+  /**
+   * Changes a member's role. Their connectors stop renewing certificates
+   * when they become a viewer; the owners of those get an email.
+   */
+  private async setRole(
+    orgId: string,
+    target: Pick<User, 'id' | 'role'>,
+    role: Exclude<OrgRole, 'owner'>,
+  ): Promise<void> {
+    const losses =
+      role === 'viewer' && target.role !== 'viewer'
+        ? await this.connectorLosses(orgId, 'member_becomes_viewer', target.id)
+        : [];
+    await this.userRepo.update(target.id, { role });
+    if (losses.length === 0) return;
+    const org = await this.orgRepo.findOne({
+      where: { id: orgId },
+      select: { id: true, name: true },
+    });
+    this.inBackground(
+      emailConnectorAccessLoss(
+        this.orgRepo.manager,
+        this.emailService,
+        losses,
+        {
+          change: 'member_becomes_viewer',
+          organization: org?.name ?? 'your organization',
+          userId: target.id,
+        },
+      ),
+    );
+  }
+
+  private async connectorLosses(
+    organizationId: string,
+    change: OrgChange,
+    userId: string,
+    manager = this.orgRepo.manager,
+  ): Promise<ConnectorAccessLoss[]> {
+    const members = await manager.find(User, {
+      where: { organizationId },
+      select: { id: true, role: true },
+    });
+    return findConnectorAccessLoss(manager, members, change, userId);
+  }
+
+  /** Not awaited: there can be many emails to send. */
+  private inBackground(work: Promise<void>): void {
+    void work.catch((err: unknown) =>
+      this.logger.error(
+        `Could not send the emails about an organization change: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
   }
 
   // ---------------------------------------------------------------------------

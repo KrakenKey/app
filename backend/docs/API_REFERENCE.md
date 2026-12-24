@@ -852,7 +852,7 @@ Remove a member. Owners and admins can remove non-owners; members and viewers ca
 
 ### GET /organizations/:id/change-impact
 
-What a member leaving (`?change=member_leaves&userId=...`) or deleting the organization (`?change=organization_deleted`) does to domains and certificates: `{ "change", "domains": ["example.com"], "certificates": 2 }`. Dashboard session only. `403` when a member or viewer asks about someone else, or anyone but the owner about deleting. See [Organizations](./ORGANIZATIONS.md#preview-a-change).
+What a member leaving (`?change=member_leaves&userId=...`) or becoming a viewer (`?change=member_becomes_viewer&userId=...`), or deleting the organization (`?change=organization_deleted`), does to domains and certificates: `{ "change", "domains": ["example.com"], "certificates": 2, "connectorCertificates": [{ "certificateId", "name", "connectorName" }] }`. Dashboard session only. `403` when a member or viewer asks about someone else, or anyone but the owner about deleting. See [Organizations](./ORGANIZATIONS.md#preview-a-change).
 
 ### PATCH /organizations/:id
 
@@ -1337,7 +1337,7 @@ Same credential as `PUT`. Clears the stored summary, hash and time. **Response `
 - `deploy.failed`: as above. Details: `connectorId`, `connectorName`, `clientLabel`, `certificateId`, `label`, `state`, `error`, `serial`; the resource is the certificate. Microsoft Teams cards backslash-escape Markdown characters in these values, so text from a connector can't add links or formatting.
 - `connector.stale`: an hourly job (at :45) finds enrolled, unrevoked connectors not seen for 24 hours and alerts once per connector. Any later contact (key exchange, rotation or report) re-arms it, so a connector that comes back and goes quiet again alerts again. Details: `connectorId`, `connectorName`, `clientLabel`, `lastSeenAt`, `version`; the resource is the connector. Emails are grouped, one per user per run.
 
-Both are also email notifications, on by default, that can be turned off in Settings (`deploy_failed`, `connector_stale`).
+Both are also email notifications, on by default, that can be turned off in Settings (`deploy_failed`, `connector_stale`). `connector_stale` also covers the email about certificates a connector stops renewing because an organization changed; there is no channel alert for that one.
 
 ---
 

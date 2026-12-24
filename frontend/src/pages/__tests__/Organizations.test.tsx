@@ -106,6 +106,7 @@ describe('Organizations', () => {
       change: 'member_leaves',
       domains: ['a.example', 'b.example'],
       certificates: 1,
+      connectorCertificates: [],
     });
     authUser.organizationId = 'org_1';
     authUser.plan = 'business';
@@ -251,6 +252,41 @@ describe('Organizations', () => {
     );
   });
 
+  it('asks before making someone a viewer, naming what stops renewing', async () => {
+    orgService.fetchChangeImpact.mockResolvedValue({
+      change: 'member_becomes_viewer',
+      domains: [],
+      certificates: 0,
+      connectorCertificates: [
+        { certificateId: 1, name: 'www.a.example', connectorName: 'web-01' },
+      ],
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await user.selectOptions(
+      await screen.findByRole('combobox', { name: 'Role for Devon Price' }),
+      'viewer',
+    );
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Make this member a viewer?',
+    });
+    expect(dialog).toHaveTextContent(
+      'No longer renewed by a connector: www.a.example (web-01)',
+    );
+    expect(orgService.updateMemberRole).not.toHaveBeenCalled();
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Make viewer' }),
+    );
+    await waitFor(() =>
+      expect(orgService.updateMemberRole).toHaveBeenCalledWith(
+        'org_1',
+        'usr_devon',
+        'viewer',
+      ),
+    );
+  });
+
   it('removes a member from the row menu', async () => {
     const user = userEvent.setup();
     renderPage();
@@ -333,6 +369,9 @@ describe('Organizations', () => {
       change: 'organization_deleted',
       domains: ['a.example'],
       certificates: 3,
+      connectorCertificates: [
+        { certificateId: 1, name: 'www.a.example', connectorName: 'web-01' },
+      ],
     });
     const user = userEvent.setup();
     renderPage();
@@ -340,6 +379,11 @@ describe('Organizations', () => {
 
     expect(
       await screen.findByText(/1 domain \(a\.example\) and 3 certificates/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /No longer renewed by a connector: www\.a\.example \(web-01\)/,
+      ),
     ).toBeInTheDocument();
   });
 

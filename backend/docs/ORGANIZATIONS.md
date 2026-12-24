@@ -146,6 +146,7 @@ DELETE /organizations/:id/members/:userId
 
 ```
 GET /organizations/:id/change-impact?change=member_leaves&userId=:userId
+GET /organizations/:id/change-impact?change=member_becomes_viewer&userId=:userId
 GET /organizations/:id/change-impact?change=organization_deleted
 ```
 
@@ -155,11 +156,18 @@ What the change would do to domains and certificates, shown in the dashboard bef
 {
   "change": "member_leaves",
   "domains": ["example.com"],
-  "certificates": 2
+  "certificates": 2,
+  "connectorCertificates": [
+    { "certificateId": 12, "name": "www.example.com", "connectorName": "web-01" }
+  ]
 }
 ```
 
-`domains` and `certificates` (failed and revoked ones not counted) are the ones that go with the member, or, for `organization_deleted`, the ones of other members that move to the owner.
+`domains` and `certificates` (failed and revoked ones not counted) are the ones that go with the member, or, for `organization_deleted`, the ones of other members that move to the owner. `connectorCertificates` are certificates with `managedBy: "connector"` that a connector stops renewing.
+
+### Connectors and Organization Changes
+
+A connector acts for the member who created it. It stops renewing a certificate when that member and the certificate's owner are no longer in the same organization, when the member becomes a viewer, and when the organization is deleted (certificates move to the owner, connectors stay with their members). The owner of each such certificate gets one email that names the certificates and connectors; it follows the `connector_stale` email preference.
 
 ### Update Organization
 

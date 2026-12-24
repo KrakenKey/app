@@ -40,7 +40,11 @@ export interface InviteMemberResponse {
 }
 
 /** The changes GET /organizations/:id/change-impact can describe. */
-export const ORG_CHANGES = ['member_leaves', 'organization_deleted'] as const;
+export const ORG_CHANGES = [
+  'member_leaves',
+  'member_becomes_viewer',
+  'organization_deleted',
+] as const;
 
 export type OrgChange = (typeof ORG_CHANGES)[number];
 
@@ -53,11 +57,17 @@ export interface OrgChangeImpact {
   /**
    * `member_leaves`: the hostnames that go with the member and have to be
    * verified again. `organization_deleted`: the hostnames of other members
-   * that move to the owner.
+   * that move to the owner. `member_becomes_viewer`: none.
    */
   domains: string[];
   /** Certificates (not failed or revoked) that go along with them. */
   certificates: number;
+  /** Connector-managed certificates that a connector will stop renewing. */
+  connectorCertificates: {
+    certificateId: number;
+    name: string;
+    connectorName: string;
+  }[];
 }
 
 export interface User {

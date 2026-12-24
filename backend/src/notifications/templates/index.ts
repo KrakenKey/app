@@ -8,6 +8,7 @@ import type {
   ApiKeyExpiredUseContext,
   OrgInvitationContext,
   DeployFailedContext,
+  ConnectorAccessLostContext,
   ConnectorStaleContext,
   PaymentFailedContext,
 } from '../email.service';
@@ -879,6 +880,48 @@ export function deployFailedTemplate(
         button('View certificates', `${brand.appUrl}/dashboard/certificates`),
       ],
       reason: CONNECTOR_REASON,
+      manageable: true,
+    },
+    brand,
+  );
+}
+
+/** Certificates listed in one connector access email. */
+const MAX_LOST_CERTIFICATES = 50;
+
+export function connectorAccessLostTemplate(
+  ctx: ConnectorAccessLostContext,
+  brand: EmailBranding,
+): EmailContent {
+  const one = ctx.certificates.length === 1;
+  const more = ctx.certificates.length - MAX_LOST_CERTIFICATES;
+  return render(
+    {
+      tone: 'warning',
+      label: 'Renewal stopped',
+      title: one
+        ? 'A certificate is no longer renewed by its connector'
+        : `${ctx.certificates.length} certificates are no longer renewed by their connectors`,
+      preheader: 'Set up another connector for them before they expire.',
+      blocks: [
+        para(
+          `Hi ${ctx.username}, because ${ctx.reason}, ${one ? 'this certificate can no longer be renewed by the connector that managed it' : 'these certificates can no longer be renewed by the connectors that managed them'}:`,
+        ),
+        ...ctx.certificates
+          .slice(0, MAX_LOST_CERTIFICATES)
+          .map((c) =>
+            details(
+              ['Certificate', c.certificateName, true],
+              ['Connector', c.connectors.join(', ')],
+            ),
+          ),
+        ...(more > 0 ? [para(`And ${more} more.`)] : []),
+        para(
+          `${one ? 'It stays' : 'They stay'} valid until ${one ? 'it expires' : 'they expire'}. To keep ${one ? 'it' : 'them'} renewed, add ${one ? 'it' : 'them'} to a connector in your account.`,
+        ),
+        button('View certificates', `${brand.appUrl}/dashboard/certificates`),
+      ],
+      reason: ACCOUNT_REASON,
       manageable: true,
     },
     brand,

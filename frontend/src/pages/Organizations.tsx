@@ -378,9 +378,28 @@ export default function Organizations() {
 
   async function handleRoleChange(
     memberId: string,
+    memberName: string,
     role: Exclude<OrgRole, 'owner'>,
   ) {
     if (!org) return;
+    if (role === 'viewer') {
+      const impact = await orgService
+        .fetchChangeImpact(org.id, 'member_becomes_viewer', memberId)
+        .catch(() => null);
+      const ok = await confirm({
+        title: 'Make this member a viewer?',
+        body: (
+          <>
+            <strong className="text-text">{memberName}</strong> can then only
+            view things in <strong className="text-text">{org.name}</strong>,
+            and their connectors stop renewing certificates.
+            {impact && <OrgChangeImpactNote impact={impact} who={memberName} />}
+          </>
+        ),
+        confirmLabel: 'Make viewer',
+      });
+      if (!ok) return;
+    }
     try {
       updatingRoleIds.add(memberId);
       await orgService.updateMemberRole(org.id, memberId, role);
@@ -546,6 +565,7 @@ export default function Organizations() {
                     onChange={(e) =>
                       handleRoleChange(
                         member.id,
+                        name,
                         e.target.value as Exclude<OrgRole, 'owner'>,
                       )
                     }

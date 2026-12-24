@@ -4,6 +4,7 @@ import { DataSource, EntityManager, In, Not } from 'typeorm';
 import type { OrgChange, OrgChangeImpact } from '@krakenkey/shared';
 import { CertStatus } from '@krakenkey/shared';
 import { TlsCrt } from '../certs/tls/entities/tls-crt.entity';
+import { findConnectorAccessLoss } from '../connectors/connector-access-loss';
 import { Domain } from '../domains/entities/domain.entity';
 import { User } from '../users/entities/user.entity';
 
@@ -33,9 +34,15 @@ export class OrganizationImpactService {
       .filter((m) =>
         change === 'organization_deleted'
           ? m.role !== 'owner'
-          : m.id === userId,
+          : change === 'member_leaves' && m.id === userId,
       )
       .map((m) => m.id);
+    const losses = await findConnectorAccessLoss(
+      manager,
+      members,
+      change,
+      userId,
+    );
     const [domains, certificates] = moving.length
       ? await Promise.all([
           manager.find(Domain, {
@@ -48,6 +55,15 @@ export class OrganizationImpactService {
           }),
         ])
       : [[], 0];
-    return { change, domains: domains.map((d) => d.hostname), certificates };
+    return {
+      change,
+      domains: domains.map((d) => d.hostname),
+      certificates,
+      connectorCertificates: losses.map((l) => ({
+        certificateId: l.certificateId,
+        name: l.certificateName,
+        connectorName: l.connectorName,
+      })),
+    };
   }
 }

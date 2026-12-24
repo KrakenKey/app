@@ -11,10 +11,13 @@ import { GithubOidcTrust } from '../auth/entities/github-oidc-trust.entity';
 import { BillingService } from '../billing/billing.service';
 import { DissolutionRecoveryService } from '../billing/dissolution/dissolution-recovery.service';
 import { Subscription } from '../billing/entities/subscription.entity';
-import { Connector } from '../connectors/entities/connector.entity';
 import { DomainsService } from '../domains/domains.service';
 import { Domain } from '../domains/entities/domain.entity';
 import { TlsCrt } from '../certs/tls/entities/tls-crt.entity';
+import type { OrgChangeImpact } from '@krakenkey/shared';
+import { ConnectorDeployment } from '../connectors/entities/connector-deployment.entity';
+import { Connector } from '../connectors/entities/connector.entity';
+import type { ConnectorAccessLostContext } from '../notifications/email.service';
 import { OrganizationImpactService } from './organization-impact.service';
 import { User } from '../users/entities/user.entity';
 import { Organization } from './entities/organization.entity';
@@ -42,7 +45,10 @@ describeWithPostgres('organization changes on Postgres', () => {
   let recovery: DissolutionRecoveryService;
   let jobs: Map<string, FakeJob>;
   let domains: DomainsService;
-  let email: { sendDomainVerificationFailed: jest.Mock };
+  let email: {
+    sendDomainVerificationFailed: jest.Mock;
+    sendConnectorAccessLost: jest.Mock;
+  };
   let alerts: { emit: jest.Mock };
 
   const repo = <T extends ObjectLiteral>(entity: EntityTarget<T>) =>
@@ -57,7 +63,10 @@ describeWithPostgres('organization changes on Postgres', () => {
   beforeEach(() => {
     // Like BullMQ: add() is ignored while a job with the id exists
     jobs = new Map();
-    email = { sendDomainVerificationFailed: jest.fn() };
+    email = {
+      sendDomainVerificationFailed: jest.fn(),
+      sendConnectorAccessLost: jest.fn(),
+    };
     alerts = { emit: jest.fn() };
     const queue = {
       getJob: (id: string) => {
@@ -83,7 +92,7 @@ describeWithPostgres('organization changes on Postgres', () => {
       repo(Organization),
       queue as never,
       { get: (_: string, fallback?: string) => fallback } as never,
-      {} as never,
+      email as never,
     );
     recovery = new DissolutionRecoveryService(
       repo(Organization),
@@ -194,15 +203,15 @@ describeWithPostgres('organization changes on Postgres', () => {
     });
   });
 
-  describe('a member leaving', () => {
-    const addCert = (userId: string, columns: Partial<TlsCrt> = {}) =>
-      repo(TlsCrt).save({
-        userId,
-        status: 'issued',
-        requestedNames: [`www.${userId}.example`],
-        ...columns,
-      } as TlsCrt);
+  const addCert = (userId: string, columns: Partial<TlsCrt> = {}) =>
+    repo(TlsCrt).save({
+      userId,
+      status: 'issued',
+      requestedNames: [`www.${userId}.example`],
+      ...columns,
+    } as TlsCrt);
 
+  describe('a member leaving', () => {
     it('keeps their domains, which have to be verified again with a new code', async () => {
       const org = await addOrg('owner', 'ann');
       const domain = await addDomain('ann', 'a.example', { isVerified: true });
@@ -281,6 +290,7 @@ describeWithPostgres('organization changes on Postgres', () => {
         change: 'member_leaves',
         domains: ['a.example', 'b.example'],
         certificates: 1,
+        connectorCertificates: [],
       });
       await expect(
         orgs.changeImpact(org.id, 'owner', 'organization_deleted'),
@@ -288,7 +298,144 @@ describeWithPostgres('organization changes on Postgres', () => {
         change: 'organization_deleted',
         domains: ['a.example', 'b.example', 'c.example'],
         certificates: 1,
+        connectorCertificates: [],
       });
+    });
+  });
+
+  describe('certificates renewed by a connector', () => {
+    /** A connector of the user that installs these certificates. */
+    const addConnector = async (
+      userId: string,
+      certificates: TlsCrt[],
+      columns: Partial<Connector> = {},
+    ) => {
+      const connector = await repo(Connector).save({
+        userId,
+        name: `${userId}-connector`,
+        scopes: ['certs:read', 'certs:renew'],
+        ...columns,
+      } as Connector);
+      for (const { id } of certificates) {
+        for (const label of ['web', 'db']) {
+          await repo(ConnectorDeployment).insert({
+            connectorId: connector.id,
+            certificateId: id,
+            label,
+            state: 'deployed' as ConnectorDeployment['state'],
+            updatedAt: new Date(),
+            reportedAt: new Date(),
+          });
+        }
+      }
+    };
+    const managed = (userId: string, name: string) =>
+      addCert(userId, { managedBy: 'connector', requestedNames: [name] });
+    const names = (impact: OrgChangeImpact) =>
+      impact.connectorCertificates.map((c) => [c.connectorName, c.name]);
+    const emails = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return email.sendConnectorAccessLost.mock.calls
+        .map(
+          ([ctx]: [ConnectorAccessLostContext]) =>
+            [
+              ctx.email,
+              ctx.reason,
+              ctx.certificates.map(
+                (c) => `${c.certificateName}: ${c.connectors.join(', ')}`,
+              ),
+            ] as const,
+        )
+        .sort((a, b) => a[0].localeCompare(b[0]));
+    };
+
+    /** Ann's connector renews for Ann and the owner, Bob's for Ann. */
+    const setUp = async () => {
+      const org = await addOrg('owner', 'ann', 'bob');
+      const anns = await managed('ann', 'ann.example');
+      const owners = await managed('owner', 'owner.example');
+      const other = await addCert('owner', { requestedNames: ['x.example'] });
+      await addConnector('ann', [anns, owners, other]);
+      await addConnector('bob', [anns]);
+      await addConnector('bob', [owners], { revokedAt: new Date() });
+      return org;
+    };
+
+    it('names them and tells their owners when a member leaves', async () => {
+      const org = await setUp();
+
+      expect(
+        names(await orgs.changeImpact(org.id, 'ann', 'member_leaves', 'ann')),
+      ).toEqual([
+        ['ann-connector', 'owner.example'],
+        ['bob-connector', 'ann.example'],
+      ]);
+      await orgs.removeMember(org.id, 'ann', 'ann');
+
+      expect(await emails()).toEqual([
+        [
+          'ann@example.com',
+          'you are no longer a member of Org of owner',
+          ['ann.example: bob-connector'],
+        ],
+        [
+          'owner@example.com',
+          'someone is no longer a member of Org of owner',
+          ['owner.example: ann-connector'],
+        ],
+      ]);
+    });
+
+    it('does the same when a member becomes a viewer, once', async () => {
+      const org = await setUp();
+
+      expect(
+        names(
+          await orgs.changeImpact(
+            org.id,
+            'owner',
+            'member_becomes_viewer',
+            'ann',
+          ),
+        ),
+      ).toEqual([
+        ['ann-connector', 'ann.example'],
+        ['ann-connector', 'owner.example'],
+      ]);
+      await orgs.updateMemberRole(org.id, 'owner', 'ann', 'admin');
+      expect(await emails()).toEqual([]);
+      await orgs.updateMemberRole(org.id, 'owner', 'ann', 'viewer');
+      await orgs.updateMemberRole(org.id, 'owner', 'ann', 'viewer');
+
+      expect((await emails()).map(([to, , certs]) => [to, certs])).toEqual([
+        ['ann@example.com', ['ann.example: ann-connector']],
+        ['owner@example.com', ['owner.example: ann-connector']],
+      ]);
+    });
+
+    it('tells the owner, who gets every certificate, when the organization is deleted', async () => {
+      const org = await setUp();
+
+      expect(
+        names(await orgs.changeImpact(org.id, 'owner', 'organization_deleted')),
+      ).toEqual([
+        ['ann-connector', 'ann.example'],
+        ['ann-connector', 'owner.example'],
+        ['bob-connector', 'ann.example'],
+      ]);
+      await orgs.delete(org.id, 'owner');
+      expect(await runJob(org.id)).toBe('completed');
+
+      expect(await emails()).toEqual([
+        [
+          'owner@example.com',
+          'the organization Org of owner was deleted',
+          [
+            'ann.example: ann-connector, bob-connector',
+            'owner.example: ann-connector',
+          ],
+        ],
+      ]);
     });
   });
 

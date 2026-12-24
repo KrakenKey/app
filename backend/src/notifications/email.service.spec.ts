@@ -587,6 +587,63 @@ describe('EmailService', () => {
     });
   });
 
+  it('lists the certificates a connector stopped renewing', async () => {
+    mockUserRepo.findOne.mockResolvedValue({ id: 'u1' });
+    const certificate = {
+      certificateName: 'www.example.com',
+      connectors: ['web-01', 'web-02'],
+    };
+    const ctx = {
+      userId: 'u1',
+      username: 'ann',
+      email: 'ann@example.com',
+      reason: 'you are no longer a member of Acme',
+      certificates: [certificate],
+    };
+    await service.sendConnectorAccessLost(ctx);
+    const [one] = mockSendMail.mock.calls[0] as [
+      { subject: string; text: string },
+    ];
+    expect(one.subject).toBe(
+      'No longer renewed by a connector: www.example.com',
+    );
+    expect(one.text).toContain(
+      'because you are no longer a member of Acme, this certificate can no longer be renewed',
+    );
+    expect(one.text).toContain('web-01, web-02');
+
+    mockSendMail.mockClear();
+    await service.sendConnectorAccessLost({
+      ...ctx,
+      certificates: Array.from({ length: 52 }, () => certificate),
+    });
+    const [many] = mockSendMail.mock.calls[0] as [
+      { subject: string; text: string },
+    ];
+    expect(many.subject).toBe(
+      '52 certificates are no longer renewed by a connector',
+    );
+    expect(many.text).toContain('And 2 more.');
+  });
+
+  it('asks a former member to verify a domain again, with the new code', async () => {
+    mockUserRepo.findOne.mockResolvedValue({ id: 'u1' });
+    await service.sendDomainVerificationFailed({
+      userId: 'u1',
+      username: 'ann',
+      email: 'ann@example.com',
+      hostname: 'example.com',
+      verificationCode: 'krakenkey-site-verification=new',
+      leftOrganization: 'Acme',
+    });
+    const [mail] = mockSendMail.mock.calls[0] as [
+      { subject: string; text: string },
+    ];
+    expect(mail.subject).toBe('Verify your domain again: example.com');
+    expect(mail.text).toContain('no longer a member of Acme');
+    expect(mail.text).toContain('krakenkey-site-verification=new');
+  });
+
   describe('content and branding', () => {
     const withConfig = (extra: Record<string, unknown>) => {
       const base = mockConfigService.get.getMockImplementation()!;

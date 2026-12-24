@@ -79,7 +79,8 @@ const NOTIFICATION_GROUPS: { topic: string; options: NotificationOption[] }[] =
         {
           type: 'connector_stale',
           label: 'Connector offline',
-          description: 'A connector has not checked in for 24 hours',
+          description:
+            'A connector has not checked in for 24 hours, or stops renewing certificates because an organization changed',
         },
       ],
     },
