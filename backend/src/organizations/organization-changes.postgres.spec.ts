@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import type { DataSource, EntityTarget, ObjectLiteral } from 'typeorm';
 import {
   clearTestDatabase,
@@ -13,6 +13,10 @@ import { DissolutionRecoveryService } from '../billing/dissolution/dissolution-r
 import { Subscription } from '../billing/entities/subscription.entity';
 import { DomainsService } from '../domains/domains.service';
 import { Domain } from '../domains/entities/domain.entity';
+import { TlsService } from '../certs/tls/tls.service';
+import { EndpointProbeAssignment } from '../endpoints/entities/endpoint-probe-assignment.entity';
+import { Endpoint } from '../endpoints/entities/endpoint.entity';
+import { Probe } from '../probes/entities/probe.entity';
 import { TlsCrt } from '../certs/tls/entities/tls-crt.entity';
 import type { OrgChangeImpact } from '@krakenkey/shared';
 import { ConnectorDeployment } from '../connectors/entities/connector-deployment.entity';
@@ -45,9 +49,11 @@ describeWithPostgres('organization changes on Postgres', () => {
   let recovery: DissolutionRecoveryService;
   let jobs: Map<string, FakeJob>;
   let domains: DomainsService;
+  let certs: TlsService;
   let email: {
     sendDomainVerificationFailed: jest.Mock;
     sendConnectorAccessLost: jest.Mock;
+    sendCertRevoked: jest.Mock;
   };
   let alerts: { emit: jest.Mock };
 
@@ -66,6 +72,7 @@ describeWithPostgres('organization changes on Postgres', () => {
     email = {
       sendDomainVerificationFailed: jest.fn(),
       sendConnectorAccessLost: jest.fn(),
+      sendCertRevoked: jest.fn(),
     };
     alerts = { emit: jest.fn() };
     const queue = {
@@ -117,6 +124,19 @@ describeWithPostgres('organization changes on Postgres', () => {
       { domainsVerifiedTotal: { inc: jest.fn() } } as never,
       billing,
       { markFirst: jest.fn(), record: jest.fn() } as never,
+    );
+    certs = new TlsService(
+      repo(TlsCrt),
+      repo(User),
+      {} as never,
+      {} as never,
+      {} as never,
+      domains,
+      { revoke: jest.fn() } as never,
+      email as never,
+      billing,
+      alerts as never,
+      {} as never,
     );
   });
 
@@ -339,6 +359,107 @@ describeWithPostgres('organization changes on Postgres', () => {
         certificates: 1,
         connectorCertificates: [],
       });
+    });
+  });
+
+  describe("revoking a colleague's certificate", () => {
+    it.each(['owner', 'admin'] as const)('is open to an %s', async (role) => {
+      const org = await addOrg('owner', 'ann', 'bob');
+      await repo(User).update('bob', { role: 'admin' });
+      const cert = await addCert('ann', { crtPem: 'PEM' });
+      const actor = role === 'owner' ? 'owner' : 'bob';
+
+      await certs.revoke(cert.id, actor, 1);
+
+      expect(await repo(TlsCrt).findOneBy({ id: cert.id })).toMatchObject({
+        userId: 'ann',
+        status: 'revoked',
+        revocationReason: 1,
+      });
+      expect(email.sendCertRevoked).toHaveBeenCalledWith(
+        expect.objectContaining({ email: 'ann@example.com' }),
+      );
+      expect(org.ownerId).toBe('owner');
+    });
+
+    it('is refused to members and outside the organization', async () => {
+      await addOrg('owner', 'ann', 'bob');
+      await addOrg('elsewhere');
+      const cert = await addCert('ann', { crtPem: 'PEM' });
+
+      for (const actor of ['bob', 'elsewhere']) {
+        await expect(certs.revoke(cert.id, actor)).rejects.toThrow(
+          NotFoundException,
+        );
+      }
+      await expect(certs.revoke(cert.id, 'ann')).resolves.toMatchObject({
+        status: 'revoked',
+      });
+    });
+  });
+
+  describe('probes shared between members', () => {
+    const assign = async (endpointOwner: string, probeOwner: string | null) => {
+      const probeId = `${probeOwner ?? 'hosted'}-probe`;
+      await repo(Probe).save({
+        id: probeId,
+        name: probeId,
+        version: '1',
+        mode: probeOwner ? 'connected' : 'hosted',
+        os: 'linux',
+        arch: 'amd64',
+        userId: probeOwner,
+      });
+      const endpoint = await repo(Endpoint).save({
+        userId: endpointOwner,
+        host: `${endpointOwner}-${probeId}.example`,
+        port: 443,
+      } as Endpoint);
+      await repo(EndpointProbeAssignment).insert({
+        endpointId: endpoint.id,
+        probeId,
+      });
+    };
+    const assigned = async () =>
+      (
+        await repo(EndpointProbeAssignment).find({
+          relations: { endpoint: true },
+        })
+      )
+        .map((a) => `${a.endpoint.userId} on ${a.probeId}`)
+        .sort();
+    const setUp = async () => {
+      const org = await addOrg('owner', 'ann', 'bob');
+      await assign('ann', 'ann');
+      await assign('ann', 'bob');
+      await assign('ann', null);
+      await assign('owner', 'ann');
+      await assign('owner', 'bob');
+      return org;
+    };
+
+    it('are unassigned when one of them leaves', async () => {
+      const org = await setUp();
+
+      await orgs.removeMember(org.id, 'ann', 'ann');
+
+      expect(await assigned()).toEqual([
+        'ann on ann-probe',
+        'ann on hosted-probe',
+        'owner on bob-probe',
+      ]);
+    });
+
+    it('are unassigned when the organization is deleted', async () => {
+      const org = await setUp();
+
+      await orgs.delete(org.id, 'owner');
+      expect(await runJob(org.id)).toBe('completed');
+
+      expect(await assigned()).toEqual([
+        'ann on ann-probe',
+        'ann on hosted-probe',
+      ]);
     });
   });
 

@@ -207,7 +207,7 @@ export class TlsController {
   @ApiOperation({
     summary: 'Revoke a certificate',
     description:
-      "Revokes an issued certificate. A certificate whose renewal is still waiting for a slot (status 'renewing', renewalQueuedAt set) can be revoked too; the waiting renewal is dropped.",
+      "Revokes an issued certificate. A certificate whose renewal is still waiting for a slot (status 'renewing', renewalQueuedAt set) can be revoked too; the waiting renewal is dropped. Organization owners and admins can revoke any certificate of their organization, other members their own.",
   })
   @ApiParam({ name: 'id', description: 'Certificate ID' })
   @ApiResponse({ status: 200, description: 'Certificate revocation initiated' })

@@ -24,6 +24,7 @@ const OPEN_TO_VIEWERS: Record<string, string> = {
   'DELETE /connectors/config': 'connector-issued keys only',
   'DELETE /organizations/:id/members/:userId':
     'leaving; OrganizationsService allows only owners and admins to remove others',
+  'DELETE /reports/:id/share': "takes back the caller's own share link",
   'DELETE /users/:id': "the caller's own account",
   'PATCH /auth/profile': "the caller's own profile",
   'PATCH /users/:id': "the caller's own account",
@@ -161,7 +162,6 @@ describe('@Roles coverage', () => {
       'POST /reports',
       'DELETE /reports/:id',
       'POST /reports/:id/share',
-      'DELETE /reports/:id/share',
       'POST /notifications/channels',
       'PATCH /notifications/channels/:id',
       'DELETE /notifications/channels/:id',

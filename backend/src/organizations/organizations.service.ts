@@ -21,6 +21,7 @@ import {
   findConnectorAccessLoss,
   type ConnectorAccessLoss,
 } from '../connectors/connector-access-loss';
+import { removeSharedProbeAssignments } from '../endpoints/shared-probe-assignments';
 import { Domain } from '../domains/entities/domain.entity';
 import { newVerificationCode } from '../domains/domains.service';
 import { OrganizationImpactService } from './organization-impact.service';
@@ -558,6 +559,8 @@ export class OrganizationsService {
    * Their domains and certificates stay with them, but the domains have to
    * be verified again with a new code: the old TXT record may have been
    * added by the organization, which stops sharing the domain here.
+   * Probes and endpoints of the member and of the others no longer go
+   * together.
    */
   async removeMember(
     orgId: string,
@@ -603,6 +606,7 @@ export class OrganizationsService {
           organizationId: null,
           role: null,
         });
+        await removeSharedProbeAssignments(manager, [targetUserId]);
         const org = await manager.findOne(Organization, {
           where: { id: orgId },
           select: { id: true, name: true },

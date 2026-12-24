@@ -49,7 +49,7 @@ import { AlertsService } from '../../notifications/channels/alerts.service';
 import { MetricsService } from '../../metrics/metrics.service';
 import { BillingService } from '../../billing/billing.service';
 import { PLAN_LIMITS } from '../../billing/constants/plan-limits';
-import type { SubscriptionPlan } from '@krakenkey/shared';
+import type { OrgRole, SubscriptionPlan } from '@krakenkey/shared';
 import {
   certRenewalWindowDays,
   daysUntilExpiry,
@@ -575,8 +575,11 @@ export class TlsService {
   }
 
   async revoke(id: number, userId: string, reason?: number) {
+    // Owners and admins can revoke for their whole organization, e.g. when
+    // a member's key has leaked and the member can't be reached
+    const adminOf = await this.getOrgMemberIds(userId, ['owner', 'admin']);
     const cert = await this.TlsCrtRepository.findOne({
-      where: { id, userId },
+      where: { id, userId: adminOf ? In(adminOf) : userId },
       relations: ['user'],
     });
     if (!cert) {
@@ -1766,12 +1769,16 @@ export class TlsService {
     }
   }
 
-  private async getOrgMemberIds(userId: string): Promise<string[] | null> {
+  private async getOrgMemberIds(
+    userId: string,
+    roles?: OrgRole[],
+  ): Promise<string[] | null> {
     const user = await this.userRepo.findOne({
       where: { id: userId },
-      select: { id: true, organizationId: true },
+      select: { id: true, organizationId: true, role: true },
     });
     if (!user?.organizationId) return null;
+    if (roles && (!user.role || !roles.includes(user.role))) return null;
     const members = await this.userRepo.find({
       where: { organizationId: user.organizationId },
       select: { id: true },

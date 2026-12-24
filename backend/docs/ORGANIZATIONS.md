@@ -21,7 +21,8 @@ Organizations allow teams to share domains, certificates, and endpoints under a 
 - Only owners can transfer ownership, delete the organization, or manage billing
 - Admins can invite/remove members and update settings but cannot change the owner or access billing
 - Members can create and manage resources (domains, certs, endpoints, portfolio reports, alert channels, connectors) but cannot manage the organization itself
-- Viewers have read-only access: they get `403` on every route that creates or changes those resources. They can still edit their own profile, manage their own API keys and GitHub trust policies, revoke their own connectors, and leave the organization
+- Viewers have read-only access: they get `403` on every route that creates or changes those resources. They can still edit their own profile, manage their own API keys and GitHub trust policies, revoke their own connectors, delete share links of their own reports, and leave the organization
+- Owners and admins can revoke any certificate of the organization. Members can revoke only their own
 
 ## API Endpoints
 
@@ -141,6 +142,7 @@ DELETE /organizations/:id/members/:userId
 - The owner cannot be removed — use ownership transfer instead
 - The member's domains and certificates stay with the member. Their domains become unverified and get a new verification code, so they have to prove control again; the member gets the domain verification email and the `domain.verification_failed` alert for each domain that was verified. Certificates stay valid, but they can't be renewed until the domain is verified again
 - If the organization still needs a domain, add it to another member's account and verify it there before the member leaves
+- Assignments between the member's endpoints and other members' connected probes, and the other way round, are removed
 
 ### Preview a Change
 
@@ -191,7 +193,7 @@ DELETE /organizations/:id
 ```
 
 Owner only. Queues an asynchronous dissolution process:
-1. Non-owner member resources (domains, certificates) are transferred to the owner, and domains keep their verification. A hostname that several members added becomes one domain. Members' API keys are not: they stay with the member, who keeps holding them
+1. Non-owner member resources (domains, certificates) are transferred to the owner, and domains keep their verification. A hostname that several members added becomes one domain. Endpoints and probes stay with their owners; assignments between different members are removed. Members' API keys are not: they stay with the member, who keeps holding them
 2. Member associations are cleared
 3. The organization subscription reverts to a personal subscription
 4. The organization record is deleted

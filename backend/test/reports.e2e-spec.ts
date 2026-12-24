@@ -279,11 +279,14 @@ describe('Reports (e2e)', () => {
         .expect(403);
       await forRole('viewer').delete(`/reports/${ID}`).expect(403);
       await forRole('viewer').post(`/reports/${ID}/share`).expect(403);
-      await forRole('viewer').delete(`/reports/${ID}/share`).expect(403);
       expect(reportsService.create).not.toHaveBeenCalled();
       expect(reportsService.remove).not.toHaveBeenCalled();
       expect(reportsService.createShare).not.toHaveBeenCalled();
-      expect(reportsService.revokeShare).not.toHaveBeenCalled();
+    });
+
+    it('lets a viewer take back a share link of their own', async () => {
+      await forRole('viewer').delete(`/reports/${ID}/share`).expect(204);
+      expect(reportsService.revokeShare).toHaveBeenCalledTimes(1);
     });
 
     it.each(['owner', 'admin', 'member'])(

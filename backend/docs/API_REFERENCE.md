@@ -685,7 +685,7 @@ For an `issued` certificate whose last renewal failed (`renewalFailedAt` set), r
 
 ### POST /certs/tls/:id/revoke
 
-Revoke an issued certificate via ACME.
+Revoke an issued certificate via ACME. Organization owners and admins can revoke any certificate of their organization; everyone else only their own (`404` otherwise). The certificate's owner gets the `cert.revoked` email and alert.
 
 **Request:**
 ```json
@@ -1598,7 +1598,7 @@ The token is 32 random bytes, base64url encoded. Only its SHA-256 hash is stored
 
 ### DELETE /reports/:id/share
 
-Revoke the share link. Scope: `account:write`. Returns `204`.
+Revoke the share link of one of your reports. Open to organization viewers too. Scope: `account:write`. Returns `204`.
 
 ### GET /public/reports/:token
 

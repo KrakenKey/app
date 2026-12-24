@@ -23,6 +23,7 @@ import {
   emailConnectorAccessLoss,
   findConnectorAccessLoss,
 } from '../connectors/connector-access-loss';
+import { removeSharedProbeAssignments } from '../endpoints/shared-probe-assignments';
 import { moveDomainsToOwner } from './dissolution/move-domains';
 import type { OrgDissolutionJobPayload } from './processors/org-dissolution.processor';
 import { EmailService } from '../notifications/email.service';
@@ -1047,6 +1048,8 @@ export class BillingService {
               newOwnerId: org.ownerId,
             },
           );
+
+        await removeSharedProbeAssignments(manager, nonOwnerIds);
 
         // Transfer all non-owner resources to the org owner
         await moveDomainsToOwner(manager, org.ownerId, nonOwnerIds);
