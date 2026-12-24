@@ -7,6 +7,7 @@ import { ApiKeyStrategy } from './strategies/api-key.strategy';
 import { ServiceKeyStrategy } from './strategies/service-key.strategy';
 import { ApiKeyUserResolverService } from './services/api-key-user-resolver.service';
 import { SessionUserResolverService } from './services/session-user-resolver.service';
+import { SessionKeysService } from './services/session-keys.service';
 import { ApiKeySecurityService } from './services/api-key-security.service';
 import { DeviceAuthService } from './services/device-auth.service';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -48,6 +49,7 @@ import { GithubRepoLookup } from './oidc/github-repo-lookup';
     GithubOidcService,
     ApiKeyUserResolverService,
     SessionUserResolverService,
+    SessionKeysService,
   ],
   exports: [AuthService, ApiKeyUserResolverService, SessionUserResolverService],
 })

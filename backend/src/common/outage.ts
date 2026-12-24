@@ -30,11 +30,15 @@ const MESSAGES = [
   /^Connection is closed/,
   /^Command aborted due to connection close/,
 ];
-const NAMES = ['MaxRetriesPerRequestError', 'RedisUnavailableError'];
+const NAMES = [
+  'MaxRetriesPerRequestError',
+  'RedisUnavailableError',
+  'SignInUnavailableError',
+];
 
 /**
- * Whether an error means that Postgres or Redis can't be reached, rather
- * than that they refused a query or command.
+ * Whether an error means that Postgres, Redis or the sign-in service can't be
+ * reached, rather than that they refused a query, command or session.
  *
  * A bare socket error counts too. HTTP clients wrap theirs, so one that gets
  * here unwrapped comes from a database connection.

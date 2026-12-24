@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AuthGuard } from '@nestjs/passport';
+import { signInOutage } from '../services/session-keys.service';
 import { assertApiKeyScope } from '../decorators/require-scope.decorator';
 import { hasResourceRestrictions } from '../api-key-restrictions';
 
@@ -51,12 +52,12 @@ export class ServiceOrUserKeyGuard extends AuthGuard([
   handleRequest(
     err: any,
     user: any,
-    _info: any,
+    info: any,
     _context: ExecutionContext,
     _status?: any,
   ) {
     if (err || !user) {
-      throw err || new UnauthorizedException();
+      throw err || signInOutage(info) || new UnauthorizedException();
     }
     return user;
   }
