@@ -67,6 +67,9 @@ From 1.0.0 on, releases follow [Semantic Versioning](https://semver.org/) and ar
 - `DELETE /auth/api-keys/:id` revokes the key instead of deleting the row. A revoked key stops working immediately and frees its plan slot, and a revoked key presented for auth is logged. `GET /auth/api-keys?includeRevoked=true` lists keys revoked in the last 30 days (without the flag only active keys are returned, so existing clients are unaffected), and a daily job at 04:30 deletes older ones. The dashboard's Delete button is now Revoke, and revoked keys stay visible, dimmed, with the date. See [API_REFERENCE.md](../backend/docs/API_REFERENCE.md#delete-authapi-keysid).
 
 ### Fixed
+- Plan limits on domains, API keys, monitored endpoints and certificates hold for requests sent at the same time.
+- Deleting a certificate that was issued no longer frees a place in the monthly certificate limit. Migration `AddCertificateUsage` adds the `certificate_usage` table; it is additive.
+- `POST /endpoints` for an endpoint that already exists requests a new scan only when the plan's scan interval has passed since the last request.
 - Endpoints assigned to a connected probe of another organization member are scanned: `GET /probes/:probeId/config` lists them and `POST /probes/report` accepts their results.
 - Two requests to create an organization at the same moment no longer both succeed, which left the paid plan with an organization without members. The second gets `409`.
 - **An organization can be dissolved when members share a hostname.** When the owner and a member, or two members, had added the same domain, the dissolution failed and the organization stayed in `dissolving`. The duplicates are now merged into one domain (a verified one if there is any), and API keys, connectors and GitHub trust policies limited to the others follow it. An organization still being dissolved an hour after its job failed is queued again automatically.

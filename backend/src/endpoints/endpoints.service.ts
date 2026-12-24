@@ -14,6 +14,7 @@ import { ProbeScanResult } from '../probes/entities/probe-scan-result.entity';
 import { Probe } from '../probes/entities/probe.entity';
 import { User } from '../users/entities/user.entity';
 import { BillingService } from '../billing/billing.service';
+import { underAccountLock } from '../billing/limits/account-lock';
 import { PLAN_LIMITS } from '../billing/constants/plan-limits';
 import { CreateEndpointDto } from './dto/create-endpoint.dto';
 import { UpdateEndpointDto } from './dto/update-endpoint.dto';
@@ -103,8 +104,12 @@ export class EndpointsService {
     // If endpoint already exists, merge new probe/region assignments
     const existing = await this.endpointRepo.findOne({
       where: { userId, host: dto.host, port },
+      relations: { hostedRegions: true },
     });
     if (existing) {
+      // Scanned at once too, unless that was asked for recently
+      const { wait } = await this.scanCooldown(existing);
+      if (wait === 0) existing.lastScanRequestedAt = new Date();
       if (dto.probeIds?.length) {
         await this.assignProbes(existing.id, userId, dto.probeIds);
       }
@@ -116,8 +121,11 @@ export class EndpointsService {
       // Update label/sni if provided
       if (dto.label !== undefined) existing.label = dto.label;
       if (dto.sni !== undefined) existing.sni = dto.sni;
-      existing.lastScanRequestedAt = new Date();
-      await this.endpointRepo.save(existing);
+      await this.endpointRepo.update(existing.id, {
+        label: existing.label,
+        sni: existing.sni,
+        lastScanRequestedAt: existing.lastScanRequestedAt,
+      });
       return this.findOne(existing.id, userId);
     }
 
@@ -126,36 +134,40 @@ export class EndpointsService {
       userId,
     )) as SubscriptionPlan;
     const limits = PLAN_LIMITS[plan] ?? PLAN_LIMITS.free;
-    if (limits.monitoredEndpoints !== Infinity) {
-      const memberIds =
-        await this.billingService.getResourceCountUserIds(userId);
-      const count = await this.endpointRepo.count({
-        where: { userId: In(memberIds) },
-      });
-      if (count >= limits.monitoredEndpoints) {
-        throw new HttpException(
-          {
-            message: 'Endpoint limit reached',
-            code: 'plan_limit_exceeded',
-            limit: limits.monitoredEndpoints,
-            current: count,
-            plan,
-          },
-          403,
-        );
-      }
-    }
-
-    const endpoint = this.endpointRepo.create({
+    const saved = await underAccountLock(
+      this.endpointRepo.manager,
       userId,
-      host: dto.host,
-      port,
-      sni: dto.sni,
-      label: dto.label,
-      lastScanRequestedAt: new Date(), // trigger immediate scan
-    });
-
-    const saved = await this.endpointRepo.save(endpoint);
+      async (manager, memberIds) => {
+        const endpoints = manager.getRepository(Endpoint);
+        if (limits.monitoredEndpoints !== Infinity) {
+          const count = await endpoints.count({
+            where: { userId: In(memberIds) },
+          });
+          if (count >= limits.monitoredEndpoints) {
+            throw new HttpException(
+              {
+                message: 'Endpoint limit reached',
+                code: 'plan_limit_exceeded',
+                limit: limits.monitoredEndpoints,
+                current: count,
+                plan,
+              },
+              403,
+            );
+          }
+        }
+        return endpoints.save(
+          endpoints.create({
+            userId,
+            host: dto.host,
+            port,
+            sni: dto.sni,
+            label: dto.label,
+            lastScanRequestedAt: new Date(), // trigger immediate scan
+          }),
+        );
+      },
+    );
 
     // Assign connected probes if specified
     if (dto.probeIds?.length) {
@@ -252,26 +264,38 @@ export class EndpointsService {
    */
   async requestScan(id: string, userId: string): Promise<Endpoint> {
     const endpoint = await this.findOne(id, userId);
-    const plan = await this.billingService.resolveUserTier(endpoint.userId);
-    const limits = PLAN_LIMITS[plan];
-    const cooldownMinutes = endpoint.hostedRegions?.length
-      ? Math.max(limits.minScanInterval, limits.hostedScanInterval)
-      : limits.minScanInterval;
-    const now = Date.now();
-    const last = endpoint.lastScanRequestedAt?.getTime();
-    if (last !== undefined && now - last < cooldownMinutes * 60_000) {
-      const waitMinutes = Math.ceil(
-        (cooldownMinutes * 60_000 - (now - last)) / 60_000,
-      );
+    const { wait, minutes, plan } = await this.scanCooldown(endpoint);
+    if (wait > 0) {
+      const waitMinutes = Math.ceil(wait / 60_000);
       throw new HttpException(
         {
-          message: `A scan was already requested for this endpoint. The ${planLabel(plan)} plan allows one on-demand scan every ${cooldownMinutes} minute${cooldownMinutes === 1 ? '' : 's'}; try again in ${waitMinutes} minute${waitMinutes === 1 ? '' : 's'}.`,
+          message: `A scan was already requested for this endpoint. The ${planLabel(plan)} plan allows one on-demand scan every ${minutes} minute${minutes === 1 ? '' : 's'}; try again in ${waitMinutes} minute${waitMinutes === 1 ? '' : 's'}.`,
         },
         429,
       );
     }
-    endpoint.lastScanRequestedAt = new Date(now);
+    endpoint.lastScanRequestedAt = new Date();
     return this.endpointRepo.save(endpoint);
+  }
+
+  /**
+   * How often an on-demand scan of the endpoint may be requested on its
+   * owner's plan (`minutes`), and how long until the next one (`wait`, ms).
+   */
+  private async scanCooldown(
+    endpoint: Endpoint,
+  ): Promise<{ wait: number; minutes: number; plan: SubscriptionPlan }> {
+    const plan = await this.billingService.resolveUserTier(endpoint.userId);
+    const limits = PLAN_LIMITS[plan];
+    const minutes = endpoint.hostedRegions?.length
+      ? Math.max(limits.minScanInterval, limits.hostedScanInterval)
+      : limits.minScanInterval;
+    const last = endpoint.lastScanRequestedAt?.getTime() ?? 0;
+    return {
+      wait: Math.max(0, last + minutes * 60_000 - Date.now()),
+      minutes,
+      plan,
+    };
   }
 
   async findAll(userId: string): Promise<Endpoint[]> {

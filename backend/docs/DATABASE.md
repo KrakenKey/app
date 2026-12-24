@@ -166,6 +166,21 @@ CREATE INDEX "IDX_tls_crt_inFlight" ON tls_crt("inFlightSince") WHERE status IN 
 
 ---
 
+### CertificateUsage
+
+Certificates that were issued and then deleted, per user and month. They still count toward that month's plan limit.
+
+```sql
+CREATE TABLE "certificate_usage" (
+  "userId" TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  "month" DATE NOT NULL,                          -- first day of the month (UTC)
+  "deleted" INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY ("userId", "month")
+);
+```
+
+---
+
 ### UserApiKey
 
 API keys for programmatic access. Keys are hashed with scrypt using `KK_HMAC_SECRET` as salt.

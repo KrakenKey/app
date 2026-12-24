@@ -1,3 +1,5 @@
+import { mockManager } from '../billing/limits/account-lock.testing';
+import { UserApiKey } from './entities/user-api-key.entity';
 import { IsNull } from 'typeorm';
 import { createHmac, scryptSync } from 'crypto';
 import {
@@ -24,6 +26,7 @@ describe('AuthService API key scopes and restrictions', () => {
       update: jest.fn().mockResolvedValue({ affected: 1 }),
       count: jest.fn().mockResolvedValue(0),
     };
+    Object.assign(keyRepo, { manager: mockManager([UserApiKey, keyRepo]) });
     domainRepo = { find: jest.fn().mockResolvedValue([]) };
     certRepo = { find: jest.fn().mockResolvedValue([]) };
     const config = { get: jest.fn(() => HMAC_SECRET) };

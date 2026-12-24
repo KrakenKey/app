@@ -3,6 +3,7 @@
  * run against an in-memory tls_crt table instead of call-by-call mocks, so
  * concurrent callers really race for the same rows.
  */
+import { TlsCrt } from './entities/tls-crt.entity';
 import {
   ConflictException,
   HttpException,
@@ -154,7 +155,17 @@ class FakeCertTable {
     return { ...this.insert(entity) };
   }
 
+  /** The table itself, and no organizations or deleted certificates. */
+  private repository = (entity: unknown) =>
+    entity === TlsCrt
+      ? this
+      : {
+          findOne: () => Promise.resolve(null),
+          sum: () => Promise.resolve(null),
+        };
+
   manager = {
+    getRepository: this.repository,
     transaction: <T>(run: (m: unknown) => Promise<T>): Promise<T> => {
       const result = this.txQueue.then(async () => {
         const snapshot = new Map(
@@ -163,7 +174,7 @@ class FakeCertTable {
         try {
           return await run({
             query: () => Promise.resolve([]),
-            getRepository: () => this,
+            getRepository: this.repository,
           });
         } catch (err) {
           this.rows = snapshot;

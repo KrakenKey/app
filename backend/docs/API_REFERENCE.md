@@ -700,7 +700,7 @@ A certificate whose renewal is still waiting for a slot (status `renewing`, `ren
 
 ### DELETE /certs/tls/:id
 
-Delete a certificate record. Only `failed`, `revoked` or `awaiting_csr` certificates can be deleted.
+Delete a certificate record. Only `failed`, `revoked` or `awaiting_csr` certificates can be deleted. A deleted certificate that had been issued still counts toward that month's limit.
 
 ### Certificate Status Values
 
@@ -907,7 +907,7 @@ All endpoints require authentication.
 
 ### POST /endpoints
 
-Create a monitored endpoint.
+Create a monitored endpoint. For a host and port you already monitor, it updates that endpoint's label and SNI and adds the given probes and regions instead; a new scan is requested only when the last request is older than the plan's scan interval.
 
 **Request:**
 ```json

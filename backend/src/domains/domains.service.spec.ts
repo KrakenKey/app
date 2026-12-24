@@ -1,3 +1,4 @@
+import { mockManager } from '../billing/limits/account-lock.testing';
 import { FunnelService } from '../funnel/funnel.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -65,6 +66,9 @@ describe('DomainsService', () => {
       update: jest.fn().mockResolvedValue({ affected: 1 }),
       count: jest.fn().mockResolvedValue(0),
     };
+    Object.assign(mockRepository, {
+      manager: mockManager([Domain, mockRepository]),
+    });
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [

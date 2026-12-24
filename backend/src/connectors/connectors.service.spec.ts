@@ -160,6 +160,7 @@ describe('ConnectorsService', () => {
     const users = {
       findOne: jest.fn().mockResolvedValue({ id: 'u1', organizationId: null }),
       manager: {
+        getRepository: () => users,
         // The counted insert, through the same connector repo
         transaction: (cb: (m: unknown) => unknown) =>
           cb({ query: jest.fn(), getRepository: () => repo }),

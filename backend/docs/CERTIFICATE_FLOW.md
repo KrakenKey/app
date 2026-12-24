@@ -487,6 +487,8 @@ Certificate operations are subject to plan-based quotas:
 | Active certificates | 10 | 150 | 1,000 | Custom |
 | Concurrent pending | 2 | 10 | 50 | Custom |
 
+The monthly count takes every certificate created since the first of the month (UTC). Deleting one that was issued doesn't lower it (`certificate_usage` keeps the count); deleting a request that never got a certificate does.
+
 Active certificates are `issued` ones plus [pending certificates](#pending-certificates) still `awaiting_csr`.
 
 See [Billing](./BILLING.md) for full plan details.

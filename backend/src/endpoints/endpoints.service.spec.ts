@@ -1,3 +1,4 @@
+import { mockManager } from '../billing/limits/account-lock.testing';
 import { FunnelService } from '../funnel/funnel.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -51,6 +52,11 @@ describe('EndpointsService', () => {
         getCount: jest.fn().mockResolvedValue(0),
       }),
     };
+
+    Object.assign(endpointRepo, {
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      manager: mockManager([Endpoint, endpointRepo]),
+    });
 
     hostedRegionRepo = {
       findOne: jest.fn(),

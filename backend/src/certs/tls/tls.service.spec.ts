@@ -1,3 +1,5 @@
+import { mockManager } from '../../billing/limits/account-lock.testing';
+import { CertificateUsage } from './entities/certificate-usage.entity';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   NotFoundException,
@@ -29,6 +31,7 @@ describe('TlsService', () => {
   let certUtilService: CertUtilService;
   let domainsService: DomainsService;
   let mockAcme: Record<string, jest.Mock>;
+  let mockUsage: { sum: jest.Mock };
   let mockRepository: any;
   let mockQueue: any;
   let billingService: { resolveUserTier: jest.Mock };
@@ -91,13 +94,11 @@ describe('TlsService', () => {
       ({ where }: { where?: { renewalQueuedAt?: unknown } } = {}) =>
         Promise.resolve(where?.renewalQueuedAt ? claimed : []),
     );
-    const mockManager = {
-      query: jest.fn().mockResolvedValue([]),
-      getRepository: () => mockRepository,
-    };
-    mockRepository.manager = {
-      transaction: jest.fn((run: (m: unknown) => unknown) => run(mockManager)),
-    };
+    mockUsage = { sum: jest.fn().mockResolvedValue(null) };
+    mockRepository.manager = mockManager(
+      [TlsCrt, mockRepository],
+      [CertificateUsage, mockUsage],
+    );
 
     mockQueue = {
       add: jest.fn().mockResolvedValue({}),

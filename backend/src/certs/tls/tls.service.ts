@@ -24,6 +24,7 @@ import {
   MoreThanOrEqual,
   Not,
   Repository,
+  type EntityManager,
   type FindOptionsWhere,
 } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
@@ -49,6 +50,8 @@ import { AlertsService } from '../../notifications/channels/alerts.service';
 import { MetricsService } from '../../metrics/metrics.service';
 import { BillingService } from '../../billing/billing.service';
 import { PLAN_LIMITS } from '../../billing/constants/plan-limits';
+import { underAccountLock } from '../../billing/limits/account-lock';
+import { CertificateUsage } from './entities/certificate-usage.entity';
 import type { OrgRole, SubscriptionPlan } from '@krakenkey/shared';
 import {
   certRenewalWindowDays,
@@ -88,6 +91,15 @@ export type TlsCrtResponse = TlsCrt & {
 const IDEMPOTENCY_TTL_SECONDS = 15 * 60;
 /** Placeholder stored while the original request is still being processed. */
 const IDEMPOTENCY_PENDING = '__pending__';
+
+/** Which plan limits apply to a request; see TlsService.enforceCertLimits. */
+interface CertLimitOptions {
+  concurrentPending?: boolean;
+  excludeCertId?: number;
+}
+
+/** The first day of the month (UTC) a date is in, as YYYY-MM-DD. */
+const monthOf = (date: Date) => `${date.toISOString().slice(0, 7)}-01`;
 
 const RENEWAL_IN_PROGRESS =
   'A renewal of this certificate is already in progress';
@@ -221,16 +233,16 @@ export class TlsService {
       userId,
       async () => {
         // Plan-based limit checks
-        await this.enforceCertLimits(userId);
-
         const inFlightSince = new Date();
-        const savedCsr = await this.TlsCrtRepository.save({
-          rawCsr: csr.raw,
-          parsedCsr: csr.parsed,
-          status: CertStatus.PENDING,
-          inFlightSince,
-          userId,
-        });
+        const savedCsr = await this.withinCertLimits(userId, {}, (certs) =>
+          certs.save({
+            rawCsr: csr.raw,
+            parsedCsr: csr.parsed,
+            status: CertStatus.PENDING,
+            inFlightSince,
+            userId,
+          }),
+        );
         // Queue background job for ACME issuance
         await this.queueIssuance(savedCsr.id, inFlightSince);
         return savedCsr;
@@ -260,18 +272,18 @@ export class TlsService {
     return this.createOnce(
       `tls:idem:${userId}:names:${namesHash}`,
       userId,
-      async () => {
-        await this.enforceCertLimits(userId, { concurrentPending: false });
-        return this.TlsCrtRepository.save({
-          rawCsr: null,
-          parsedCsr: null,
-          requestedNames,
-          status: CertStatus.AWAITING_CSR,
-          managedBy: 'connector',
-          autoRenew: false,
-          userId,
-        });
-      },
+      () =>
+        this.withinCertLimits(userId, { concurrentPending: false }, (certs) =>
+          certs.save({
+            rawCsr: null,
+            parsedCsr: null,
+            requestedNames,
+            status: CertStatus.AWAITING_CSR,
+            managedBy: 'connector',
+            autoRenew: false,
+            userId,
+          }),
+        ),
     );
   }
 
@@ -699,7 +711,18 @@ export class TlsService {
       );
     }
 
-    await this.TlsCrtRepository.delete(cert.id);
+    await this.TlsCrtRepository.manager.transaction(async (manager) => {
+      const { affected } = await manager.getRepository(TlsCrt).delete(cert.id);
+      // One that was issued still counts toward its month's limit
+      if (affected && cert.crtPem) {
+        await manager.query(
+          `INSERT INTO "certificate_usage" AS u ("userId", "month", "deleted")
+           VALUES ($1, $2, 1)
+           ON CONFLICT ("userId", "month") DO UPDATE SET "deleted" = u."deleted" + 1`,
+          [cert.userId, monthOf(cert.createdAt)],
+        );
+      }
+    });
     return { id: cert.id };
   }
 
@@ -854,20 +877,23 @@ export class TlsService {
     // A domain may have lost its verification since the certificate was created
     await this.authorizeNames(userId, csr.domains);
 
-    await this.enforceCertLimits(userId, { excludeCertId: cert.id });
-
     // Only one CSR can complete it, even if two arrive at once
     const inFlightSince = new Date();
-    const result = await this.TlsCrtRepository.update(
-      { id: cert.id, status: CertStatus.AWAITING_CSR },
-      {
-        rawCsr: csr.raw,
-        // ParsedCsr has `unknown` values, which QueryDeepPartialEntity rejects
-        parsedCsr: csr.parsed as QueryDeepPartialEntity<ParsedCsr>,
-        status: CertStatus.PENDING,
-        failureReason: null,
-        inFlightSince,
-      },
+    const result = await this.withinCertLimits(
+      userId,
+      { excludeCertId: cert.id },
+      (certs) =>
+        certs.update(
+          { id: cert.id, status: CertStatus.AWAITING_CSR },
+          {
+            rawCsr: csr.raw,
+            // ParsedCsr has `unknown` values, which QueryDeepPartialEntity rejects
+            parsedCsr: csr.parsed as QueryDeepPartialEntity<ParsedCsr>,
+            status: CertStatus.PENDING,
+            failureReason: null,
+            inFlightSince,
+          },
+        ),
     );
     if (result?.affected === 0) {
       throw new ConflictException(
@@ -999,14 +1025,14 @@ export class TlsService {
     await this.assertCsrAuthorized(cert.userId, cert.rawCsr);
 
     // Plan-based limit checks (retries consume the same quota as new certs)
-    await this.enforceCertLimits(userId);
-
     const inFlightSince = new Date();
-    await this.TlsCrtRepository.update(cert.id, {
-      status: CertStatus.PENDING,
-      inFlightSince,
-      recoveryCount: 0,
-    });
+    await this.withinCertLimits(userId, {}, (certs) =>
+      certs.update(cert.id, {
+        status: CertStatus.PENDING,
+        inFlightSince,
+        recoveryCount: 0,
+      }),
+    );
 
     await this.queueIssuance(cert.id, inFlightSince);
 
@@ -1675,6 +1701,28 @@ export class TlsService {
   // --- Plan Limit Helpers ---
 
   /**
+   * Runs `save` only while the user's account is within its certificate
+   * limits. Counted and saved under the account's lock, so requests at the
+   * same time can't both take the last place; `save` must write through the
+   * repository it is given and not wait for anything else.
+   */
+  private async withinCertLimits<T>(
+    userId: string,
+    opts: CertLimitOptions,
+    save: (certs: Repository<TlsCrt>) => Promise<T>,
+  ): Promise<T> {
+    const plan = await this.billingService.resolveUserTier(userId);
+    return underAccountLock(
+      this.TlsCrtRepository.manager,
+      userId,
+      async (manager, memberIds) => {
+        await this.enforceCertLimits(manager, plan, memberIds, opts);
+        return save(manager.getRepository(TlsCrt));
+      },
+    );
+  }
+
+  /**
    * Enforces all cert-related plan limits for a user.
    * Counts are pooled across org members when applicable.
    * Throws HttpException(402) if any limit is exceeded.
@@ -1687,17 +1735,13 @@ export class TlsService {
    * startQueuedRenewals).
    */
   private async enforceCertLimits(
-    userId: string,
-    opts: {
-      concurrentPending?: boolean;
-      excludeCertId?: number;
-    } = {},
+    manager: EntityManager,
+    plan: SubscriptionPlan,
+    memberIds: string[],
+    opts: CertLimitOptions,
   ): Promise<void> {
-    const plan = (await this.billingService.resolveUserTier(
-      userId,
-    )) as SubscriptionPlan;
     const limits = PLAN_LIMITS[plan] ?? PLAN_LIMITS.free;
-    const memberIds = await this.billingService.getResourceCountUserIds(userId);
+    const certs = manager.getRepository(TlsCrt);
 
     // Concurrent pending check (awaiting_csr and queued renewals are not in
     // flight, so not counted)
@@ -1705,7 +1749,7 @@ export class TlsService {
       opts.concurrentPending !== false &&
       limits.concurrentPending !== Infinity
     ) {
-      const pendingCount = await this.TlsCrtRepository.count({
+      const pendingCount = await certs.count({
         where: inFlight(memberIds),
       });
       if (pendingCount >= limits.concurrentPending) {
@@ -1725,7 +1769,7 @@ export class TlsService {
     // Total active certs check: issued, plus awaiting_csr, which hold a
     // place until the connector completes or the user deletes them
     if (limits.totalActiveCerts !== Infinity) {
-      const activeCount = await this.TlsCrtRepository.count({
+      const activeCount = await certs.count({
         where: {
           userId: In(memberIds),
           status: In([CertStatus.ISSUED, CertStatus.AWAITING_CSR]),
@@ -1751,6 +1795,7 @@ export class TlsService {
     // Monthly cert count check (new certificates only)
     if (limits.certsPerMonth !== Infinity) {
       const monthlyCount = await this.countCertsThisMonth(
+        manager,
         memberIds,
         opts.excludeCertId,
       );
@@ -1786,21 +1831,24 @@ export class TlsService {
     return members.map((m) => m.id);
   }
 
+  /** Certificates created this month, including issued ones deleted since. */
   private async countCertsThisMonth(
+    manager: EntityManager,
     userIds: string[],
     excludeCertId?: number,
   ): Promise<number> {
-    const startOfMonth = new Date();
-    startOfMonth.setUTCDate(1);
-    startOfMonth.setUTCHours(0, 0, 0, 0);
-
-    return this.TlsCrtRepository.count({
+    const month = monthOf(new Date());
+    const existing = await manager.getRepository(TlsCrt).count({
       where: {
         userId: In(userIds),
-        createdAt: MoreThanOrEqual(startOfMonth),
+        createdAt: MoreThanOrEqual(new Date(month)),
         ...(excludeCertId !== undefined ? { id: Not(excludeCertId) } : {}),
       },
     });
+    const deleted = await manager
+      .getRepository(CertificateUsage)
+      .sum('deleted', { userId: In(userIds), month });
+    return existing + (deleted ?? 0);
   }
 }
 

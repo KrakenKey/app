@@ -30,6 +30,8 @@ Plan ids are `free`, `pro`, `business` and `enterprise`. The free plan is called
 
 ### Per-plan feature limits
 
+Domains, API keys, monitored endpoints and certificates are counted and created by their own services; each does it in `underAccountLock()` (`src/billing/limits/account-lock.ts`), a transaction holding a per-account advisory lock, so requests at the same time can't go past a limit. `PlanLimitsService` uses the same lock.
+
 Connectors (active, not revoked), alert channels, GitHub OIDC trust policies and organization members are limited by plan (`connectors`, `alertChannels`, `githubOidcTrusts` and `orgMembers` in `PLAN_LIMITS`). `PlanLimitsService` (`src/billing/limits/`) checks them:
 
 - **Pooled like domains.** Connectors, channels and trust policies are counted across every member of the user's organization (`getResourceCountUserIds`), or the user alone. Members are counted per organization, owner included.
