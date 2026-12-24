@@ -208,10 +208,10 @@ describe('MarketplaceService', () => {
       );
       expect(off.enabled).toBe(false);
       expect(() =>
-        off.assertEnabled('POST', '/billing/marketplace/webhook'),
+        off.assertEnabled('POST', '/billing/marketplace/activate'),
       ).toThrow(NotFoundException);
       expect(() =>
-        service.assertEnabled('POST', '/billing/marketplace/webhook'),
+        service.assertEnabled('POST', '/billing/marketplace/activate'),
       ).not.toThrow();
     });
   });

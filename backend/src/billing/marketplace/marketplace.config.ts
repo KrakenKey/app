@@ -73,8 +73,8 @@ function parseList(raw: string | undefined): string[] {
 /**
  * Microsoft Marketplace settings, read once from the environment. Selling
  * through the Marketplace is off unless KK_MARKETPLACE_ENABLED is "true";
- * while it is off the landing page says the offer isn't available and the
- * webhook answers 404.
+ * while it is off the landing page says the offer isn't available. The
+ * webhook doesn't depend on it (see webhookEnabled).
  */
 @Injectable()
 export class MarketplaceConfig {
@@ -114,6 +114,15 @@ export class MarketplaceConfig {
         `KK_MARKETPLACE_ENABLED is true but these settings are empty: ${missing.join(', ')}. Marketplace purchases and webhooks fail until they are set`,
       );
     }
+  }
+
+  /**
+   * True while Microsoft's webhook calls can be verified. Separate from
+   * `enabled`, so that subscriptions sold before selling was switched off
+   * keep following suspensions, plan changes and cancellations.
+   */
+  get webhookEnabled(): boolean {
+    return !!this.tenantId && !!this.clientId;
   }
 
   /** Required settings that are empty. Never includes values. */
