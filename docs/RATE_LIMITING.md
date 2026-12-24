@@ -115,7 +115,15 @@ Counters live in Redis via `@nest-lab/throttler-storage-redis`, under the key pr
 
 Windows are **fixed**, not sliding: the hit counter's expiry is set on the first request of a window and is not extended by later ones. Once a caller exceeds the limit, a separate block key is set for `blockDuration`, counted from that moment. The guard passes the category TTL as `blockDuration` (which is also the library default), so a caller who goes over a limit is blocked for one full window from the request that exceeded it, regardless of how much of the original window was left.
 
-Because the guard is global and runs before every controller, a Redis outage fails every throttled request, including `GET /metrics`.
+### Without Redis
+
+While Redis doesn't answer, `FallbackThrottlerStorage` (`backend/src/throttler/fallback-throttler.storage.ts`) counts in the memory of the API process, with the same limits, windows and blocks, so requests that don't need Redis keep working. What differs during an outage:
+
+- Counts start from zero, and each API process counts for itself. With two replicas a caller can get up to twice the limit.
+- At most 50,000 keys are counted (about 10 MB). Past that, the key whose window started first is forgotten.
+- API key lockouts are counted in memory too (`ApiKeySecurityService`), with the same threshold and duration, for up to 10,000 client addresses. A lockout that starts there lasts its full 15 minutes, also when Redis is back sooner. One that was stored in Redis doesn't apply until Redis is back.
+
+A request that catches Redis failing waits at most about a second (`REDIS_TIMEOUT_MS`). After that the connection counts as down, and requests go straight to memory until it has reconnected, which it tries at least every two seconds. The API logs one warning when Redis goes away and one line when it is back.
 
 ---
 

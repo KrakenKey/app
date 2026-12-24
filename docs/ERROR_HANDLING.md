@@ -41,10 +41,26 @@ We've implemented comprehensive error handling across the frontend and backend t
      }
      ```
    - Logs errors with appropriate levels (warn for 4xx, error for 5xx)
+   - Answers `503` with a `Retry-After` header when Postgres or Redis can't be reached, see [Outages](#outages)
 
 2. **Request Logging** (Development only)
    - Logs all incoming requests: `GET /api/users`
    - Helps with debugging API calls
+
+## Outages
+
+`isOutageError` ([outage.ts](../backend/src/common/outage.ts)) tells an unreachable Postgres or Redis from a query or command that failed for another reason. The filter turns the first into `503 Service Unavailable` with `Retry-After: 5` and logs one line without a stack; the second stays a `500`. An outage is never answered with `401` or `403`, and doesn't count as a failed login or API key.
+
+| Down | Keeps working | Answers `503` |
+|------|---------------|---------------|
+| Redis | `/health`, `/metrics`, sign-in checks, and everything that only needs Postgres. [Rate limits](RATE_LIMITING.md#without-redis) are counted in memory. A renewal is accepted with `202` and `"queued": true`, and starts within about a minute of Redis coming back | `/health/readiness`; new certificates, retries and reports; connector tokens and key rotation; CLI browser login; deleting an account or organization. Nothing is changed, so the request can be sent again |
+| Postgres | `/health`, `/metrics` | `/health/readiness`, and every route that needs the database. That is at once when connections fail. When Postgres hangs instead, each wait for a connection ends after 5 seconds (two waits for most routes), but a query already sent waits until Postgres answers or the connection breaks |
+
+Stripe webhooks whose effect couldn't be stored or queued get an error too, so Stripe sends them again.
+
+Queues fail at once while Redis is down (`FailFastQueue` in [fail-fast-queue.ts](../backend/src/common/redis/fail-fast-queue.ts)); their workers wait for it. Create queues with `registerQueue` from that file, and other Redis clients with `createRedis` ([redis-client.ts](../backend/src/common/redis/redis-client.ts)): they set the time limits, and log an outage once instead of once per connection and attempt.
+
+---
 
 ## Usage
 
