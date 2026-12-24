@@ -282,7 +282,7 @@ No authentication. Rate-limited as a public route.
 { "token": "<GitHub Actions OIDC JWT>", "trustId": "optional uuid" }
 ```
 
-The token must be signed by GitHub (`https://token.actions.githubusercontent.com`, keys from its JWKS, RS256 only), unexpired, and issued for the audience `https://api.krakenkey.io` (`KK_GITHUB_OIDC_AUDIENCE` on other environments). Then it must match exactly one trust policy:
+The token must be signed by GitHub (`https://token.actions.githubusercontent.com`, keys from its JWKS, RS256 only), unexpired, and issued for the audience `https://api.krakenkey.io` (`KK_GITHUB_OIDC_AUDIENCE` on other environments). `trustId` names the trust policy to use. Always send it: another account can have a policy for the same repository, and without `trustId` the policies of all accounts are considered. Then the token must match exactly one trust policy:
 
 - `repository` equals the token's `repository` (case-insensitive), and its numeric `repository_id` equals the one pinned on the policy. The id is pinned when the policy is created (see below) or else from the first token, so a repository deleted and re-created under the same name is refused.
 - If the policy has `allowedRefs`, the token's `ref` equals one of them, or starts with an entry ending in `*` (`refs/tags/v*`).
@@ -300,7 +300,7 @@ The token must be signed by GitHub (`https://token.actions.githubusercontent.com
 }
 ```
 
-`401` for an invalid, expired or wrong-audience token; `403` when no policy matches (the message names the token's event); `409` with `trustIds` when several do (pass `trustId`). These keys are not listed under `GET /auth/api-keys`, don't count toward the plan's key limit, and are deleted an hour after they expire. Every exchange is logged with the repository, ref, event, workflow, commit, run id and actor; the policy records when it was last used and from which ref.
+`401` for an invalid, expired or wrong-audience token; `403` when no policy matches (the message names the token's event); `409` when several do, possibly of other accounts (pass `trustId`; the response doesn't list their ids). These keys are not listed under `GET /auth/api-keys`, don't count toward the plan's key limit, and are deleted an hour after they expire. Every exchange is logged with the repository, ref, event, workflow, commit, run id and actor; the policy records when it was last used and from which ref.
 
 #### GET /auth/github-oidc/trusts
 

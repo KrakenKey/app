@@ -133,7 +133,7 @@ describe('GithubOidcTrusts', () => {
     const snippet = await screen.findByLabelText('Workflow snippet');
     expect(snippet).toHaveTextContent('id-token: write');
     expect(snippet).toHaveTextContent('uses: krakenkey/cert-action@v1');
-    expect(snippet.textContent).not.toContain('trust-id');
+    expect(snippet).toHaveTextContent('trust-id: new-trust-id');
     expect(
       await screen.findByText('Trust Policies (3 of 50)'),
     ).toBeInTheDocument();
@@ -291,13 +291,22 @@ describe('GithubOidcTrusts', () => {
     expect(posted).toBeNull();
   });
 
-  it('adds trust-id to the snippet when the repository already has a policy', async () => {
-    const user = await fillForm('Octo/Website');
+  it('shows the workflow, with its trust-id, for an existing policy', async () => {
+    const user = userEvent.setup();
+    render(<GithubOidcTrusts />);
+    await screen.findByText('docs renewal');
 
-    await submit(user);
+    await user.click(
+      screen.getByRole('button', { name: 'More actions for docs renewal' }),
+    );
+    await user.click(screen.getByRole('menuitem', { name: 'Show workflow' }));
 
-    const snippet = await screen.findByLabelText('Workflow snippet');
-    expect(snippet).toHaveTextContent('trust-id: new-trust-id');
+    expect(
+      screen.getByRole('status', { name: 'Workflow for docs renewal' }),
+    ).toHaveTextContent('octo/docs');
+    expect(screen.getByLabelText('Workflow snippet')).toHaveTextContent(
+      'trust-id: t2',
+    );
   });
 
   it('deletes a policy after confirming', async () => {

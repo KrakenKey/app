@@ -36,8 +36,6 @@ import { Textarea } from './ui/Textarea';
 import { Table, TableHeader, TableRow, TableHead, TableCell } from './ui/Table';
 import { EmptyState } from './ui/EmptyState';
 
-const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
 export default function GithubOidcTrusts() {
   const [trusts, setTrusts] = useState<GithubOidcTrust[]>([]);
   const [loading, setLoading] = useState(true);
@@ -58,10 +56,10 @@ export default function GithubOidcTrusts() {
   const [eventsError, setEventsError] = useState<string | null>(null);
   const [repositoryId, setRepositoryId] = useState('');
   const [repoIdError, setRepoIdError] = useState<string | null>(null);
-  const [snippet, setSnippet] = useState<{
-    trust: GithubOidcTrust;
-    text: string;
-  } | null>(null);
+  // The policy whose workflow snippet is shown
+  const [snippetTrust, setSnippetTrust] = useState<GithubOidcTrust | null>(
+    null,
+  );
 
   const accessForm = useAccessForm();
   const { loadDomains, domainNames } = accessForm;
@@ -191,15 +189,7 @@ export default function GithubOidcTrusts() {
         allowedDomainIds: accessForm.domainIds,
         allowedCertIds: accessForm.certIds,
       });
-      // With more than one policy for a repository, the action has to say
-      // which one to use.
-      const shared = trusts.some((t) =>
-        sameRepo(t.repository, trust.repository),
-      );
-      setSnippet({
-        trust,
-        text: workflowSnippet(shared ? trust.id : undefined),
-      });
+      setSnippetTrust(trust);
       toast.success(`Trust policy "${trimmedName}" created!`);
       if (!trust.repositoryId) {
         toast.info(
@@ -237,7 +227,7 @@ export default function GithubOidcTrusts() {
       await githubOidcService.deleteGithubOidcTrust(trust.id);
       toast.success(`Trust policy "${trust.name}" deleted.`);
       setTrusts((prev) => prev.filter((t) => t.id !== trust.id));
-      setSnippet((prev) => (prev?.trust.id === trust.id ? null : prev));
+      setSnippetTrust((prev) => (prev?.id === trust.id ? null : prev));
     } catch (error) {
       console.error('Failed to delete GitHub trust policy:', error);
     } finally {
@@ -434,21 +424,21 @@ export default function GithubOidcTrusts() {
         </form>
       </Modal>
 
-      {snippet && (
+      {snippetTrust && (
         <Card
           role="status"
-          aria-label="New trust policy"
+          aria-label={`Workflow for ${snippetTrust.name}`}
           className="mb-6 border-emerald-400/25 bg-emerald-400/[0.04]"
         >
           <div className="flex items-start justify-between gap-3">
             <p className="text-sm font-semibold text-text">
               Add this to a workflow in{' '}
-              <span className="font-mono">{snippet.trust.repository}</span>:
+              <span className="font-mono">{snippetTrust.repository}</span>:
             </p>
             <button
               type="button"
               aria-label="Dismiss"
-              onClick={() => setSnippet(null)}
+              onClick={() => setSnippetTrust(null)}
               className="text-text-muted hover:text-text p-1 -mr-1 -mt-1 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -458,13 +448,13 @@ export default function GithubOidcTrusts() {
             aria-label="Workflow snippet"
             className="mt-3 rounded-lg border border-border-subtle bg-bg px-3.5 py-3 font-mono text-xs text-text overflow-x-auto"
           >
-            {snippet.text}
+            {workflowSnippet(snippetTrust.id)}
           </pre>
           <div className="mt-3">
             <Button
               variant="secondary"
               icon={<Copy className="w-3.5 h-3.5" />}
-              onClick={() => copyToClipboard(snippet.text)}
+              onClick={() => copyToClipboard(workflowSnippet(snippetTrust.id))}
             >
               Copy snippet
             </Button>
@@ -581,6 +571,11 @@ export default function GithubOidcTrusts() {
                         <RowMenu
                           label={`More actions for ${trust.name}`}
                           items={[
+                            {
+                              label: 'Show workflow',
+                              icon: <Workflow className="w-3.5 h-3.5" />,
+                              onClick: () => setSnippetTrust(trust),
+                            },
                             {
                               label: deleting ? 'Deleting...' : 'Delete',
                               icon: <Trash2 className="w-3.5 h-3.5" />,
