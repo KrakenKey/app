@@ -37,7 +37,10 @@ export class ApiKeyStrategy extends PassportStrategy(Strategy, 'api-key') {
       throw apiKeyLockoutError();
     }
 
-    const record = await this.authService.validateApiKey(apiKey, { ip });
+    const record = await this.authService.validateApiKey(apiKey, {
+      ip,
+      hash: this.apiKeySecurity.keyHash(req),
+    });
     if (!record) {
       await this.apiKeySecurity.recordFailure(ip, req);
       throw new UnauthorizedException('Invalid API key');

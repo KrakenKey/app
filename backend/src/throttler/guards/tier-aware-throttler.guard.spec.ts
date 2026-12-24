@@ -40,8 +40,11 @@ describe('TierAwareThrottlerGuard', () => {
     isLockedOut = jest.fn().mockResolvedValue(false);
     recordFailure = jest.fn().mockResolvedValue(undefined);
     const apiKeyUserResolver = new ApiKeyUserResolverService(
-      { findApiKeyOwner } as any,
-      { isLockedOut, recordFailure } as any,
+      {
+        hashApiKey: (key: string) => Promise.resolve(key),
+        findApiKeyOwner,
+      } as any,
+      { isLockedOut, recordFailure, setKeyHash: jest.fn() } as any,
     );
 
     guard = new TierAwareThrottlerGuard(

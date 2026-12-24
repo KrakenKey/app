@@ -42,6 +42,8 @@ export class ApiKeySecurityService implements OnModuleInit, OnModuleDestroy {
   private redisWarned = false;
   /** Requests whose failed key is already counted. */
   private readonly countedRequests = new WeakSet<object>();
+  /** The hash of the API key each request carries, once the limiter has it. */
+  private readonly requestKeyHashes = new WeakMap<object, string>();
 
   constructor(config: ConfigService) {
     this.failureThreshold = parseInt(
@@ -145,6 +147,16 @@ export class ApiKeySecurityService implements OnModuleInit, OnModuleDestroy {
   /** True when recordFailure() already counted this request. */
   failureCounted(request: object): boolean {
     return this.countedRequests.has(request);
+  }
+
+  /** Hands the hash of a request's API key from the rate limiter to the guard. */
+  setKeyHash(request: object, hash: string): void {
+    this.requestKeyHashes.set(request, hash);
+  }
+
+  /** The hash of this request's API key, if the rate limiter looked it up. */
+  keyHash(request: object): string | undefined {
+    return this.requestKeyHashes.get(request);
   }
 
   /**

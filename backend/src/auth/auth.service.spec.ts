@@ -621,8 +621,16 @@ describe('AuthService', () => {
   // ---------------------------------------------------------------------------
   // validateApiKey
   // ---------------------------------------------------------------------------
+  describe('hashApiKey', () => {
+    it('gives the scrypt hash that is stored', async () => {
+      expect(await service.hashApiKey('kk_raw')).toBe(
+        scryptSync('kk_raw', HMAC_SECRET, 64).toString('hex'),
+      );
+    });
+  });
+
   describe('findApiKeyOwner', () => {
-    it('looks up the scrypt hash and returns the owner', async () => {
+    it('looks up the hash and returns the owner', async () => {
       mockUserApiKeyRepo.findOne.mockResolvedValue({
         id: 'key-1',
         userId: 'user-1',
@@ -631,13 +639,10 @@ describe('AuthService', () => {
         allowedIps: [],
       });
 
-      const owner = await service.findApiKeyOwner('kk_raw');
+      const owner = await service.findApiKeyOwner('hash-of-kk_raw');
 
-      const expectedHash = scryptSync('kk_raw', HMAC_SECRET, 64).toString(
-        'hex',
-      );
       expect(mockUserApiKeyRepo.findOne).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { hash: expectedHash } }),
+        expect.objectContaining({ where: { hash: 'hash-of-kk_raw' } }),
       );
       expect(owner).toEqual({
         userId: 'user-1',
@@ -655,7 +660,7 @@ describe('AuthService', () => {
         revokedAt: null,
         connectorId: 'c1',
       });
-      expect(await service.findApiKeyOwner('kk_raw')).toMatchObject({
+      expect(await service.findApiKeyOwner('hash-of-kk_raw')).toMatchObject({
         userId: 'user-1',
         connectorId: 'c1',
       });
@@ -663,21 +668,21 @@ describe('AuthService', () => {
 
     it('returns null for unknown, revoked and expired keys', async () => {
       mockUserApiKeyRepo.findOne.mockResolvedValueOnce(null);
-      expect(await service.findApiKeyOwner('kk_unknown')).toBeNull();
+      expect(await service.findApiKeyOwner('hash-of-kk_unknown')).toBeNull();
 
       mockUserApiKeyRepo.findOne.mockResolvedValueOnce({
         id: 'key-1',
         userId: 'user-1',
         revokedAt: new Date(Date.now() - 1000),
       });
-      expect(await service.findApiKeyOwner('kk_revoked')).toBeNull();
+      expect(await service.findApiKeyOwner('hash-of-kk_revoked')).toBeNull();
 
       mockUserApiKeyRepo.findOne.mockResolvedValueOnce({
         id: 'key-1',
         userId: 'user-1',
         expiresAt: new Date(Date.now() - 1000),
       });
-      expect(await service.findApiKeyOwner('kk_expired')).toBeNull();
+      expect(await service.findApiKeyOwner('hash-of-kk_expired')).toBeNull();
     });
 
     it('has no side effects', async () => {
@@ -689,7 +694,7 @@ describe('AuthService', () => {
         user: { id: 'user-1', email: 'a@example.com' },
       });
 
-      await service.findApiKeyOwner('kk_expired');
+      await service.findApiKeyOwner('hash-of-kk_expired');
 
       expect(mockUserApiKeyRepo.update).not.toHaveBeenCalled();
       expect(mockEmailService.sendApiKeyExpiredUse).not.toHaveBeenCalled();
@@ -697,6 +702,14 @@ describe('AuthService', () => {
   });
 
   describe('validateApiKey', () => {
+    it('uses the hash it is given', async () => {
+      mockUserApiKeyRepo.findOne.mockResolvedValue(null);
+      await service.validateApiKey('kk_raw', { hash: 'known-hash' });
+      expect(mockUserApiKeyRepo.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { hash: 'known-hash' } }),
+      );
+    });
+
     it('looks up the scrypt hash of the raw key', async () => {
       mockUserApiKeyRepo.findOne.mockResolvedValue(null);
       const rawKey = 'kk_test_raw_key';

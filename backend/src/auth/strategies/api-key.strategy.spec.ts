@@ -13,6 +13,7 @@ describe('ApiKeyStrategy', () => {
     mockSecurity = {
       isLockedOut: jest.fn().mockResolvedValue(false),
       failureCounted: jest.fn().mockReturnValue(false),
+      keyHash: jest.fn().mockReturnValue('hash-from-limiter'),
       recordFailure: jest.fn().mockResolvedValue(undefined),
     };
     strategy = new ApiKeyStrategy(mockAuthService as any, mockSecurity as any);
@@ -42,6 +43,7 @@ describe('ApiKeyStrategy', () => {
       });
       expect(mockAuthService.validateApiKey).toHaveBeenCalledWith('kk_abc123', {
         ip: '10.0.0.1',
+        hash: 'hash-from-limiter',
       });
       expect(mockSecurity.recordFailure).not.toHaveBeenCalled();
     });

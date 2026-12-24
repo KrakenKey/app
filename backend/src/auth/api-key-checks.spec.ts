@@ -19,7 +19,11 @@ import { AuthService } from './auth.service';
 import { RequireScope } from './decorators/require-scope.decorator';
 import { JwtOrApiKeyGuard } from './guards/jwt-or-api-key.guard';
 import { ApiKeySecurityService } from './services/api-key-security.service';
-import { ApiKeyUserResolverService } from './services/api-key-user-resolver.service';
+import { KEY_HASH_MAX_WAITING } from './key-hasher';
+import {
+  API_KEY_USER_CACHE_TTL_MS,
+  ApiKeyUserResolverService,
+} from './services/api-key-user-resolver.service';
 import {
   TEST_SESSION_ISSUER,
   createTestSessionUserResolver,
@@ -259,6 +263,38 @@ describe('API key checks on a request', () => {
     expect(hashes()).toBe(1);
     expect(redis.store.size).toBe(0);
   });
+
+  it('answers a key in use while the queue for unknown keys is full', async () => {
+    const valid = `Bearer ${VALID_KEY}`;
+    expect((await get('198.51.100.7', valid)).status).toBe(200);
+
+    // Hold the hash that runs, and fill the queue behind it
+    const hold: (() => void)[] = [];
+    const real = jest.requireActual<typeof import('crypto')>('crypto').scrypt;
+    (scrypt as unknown as jest.Mock).mockImplementationOnce(
+      (raw: string, salt: string, length: number, done: () => void) =>
+        hold.push(() => real(raw, salt, length, done)),
+    );
+    const others = Array.from({ length: KEY_HASH_MAX_WAITING + 5 }, (_, i) =>
+      get(`203.0.113.${i + 1}`, unknownKey()).then((r) => r.status),
+    );
+    await new Promise<void>((full) => {
+      for (const other of others) {
+        void other.then((status) => status === 503 && full());
+      }
+    });
+
+    // Also when the limiter has to look the owner up again
+    const later = Date.now() + API_KEY_USER_CACHE_TTL_MS + 1;
+    const now = jest.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      expect((await get('198.51.100.7', valid)).status).toBe(200);
+    } finally {
+      now.mockRestore();
+      hold[0]();
+    }
+    expect(new Set(await Promise.all(others))).toEqual(new Set([401, 503]));
+  }, 30_000);
 
   it("doesn't count a connector's expired key", async () => {
     for (let i = 0; i < THRESHOLD + 2; i++) {

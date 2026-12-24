@@ -61,17 +61,6 @@ describe('KeyHasher', () => {
     await pending;
   });
 
-  it('hashes a key once, also for concurrent requests', async () => {
-    const all = await Promise.all([
-      hasher.hash('kk_a'),
-      hasher.hash('kk_a'),
-      hasher.hash('kk_a'),
-    ]);
-    expect(new Set(all).size).toBe(1);
-    await hasher.hash('kk_a');
-    expect(scrypt).toHaveBeenCalledTimes(1);
-  });
-
   it('runs one at a time and limits how many wait', async () => {
     holdHashes();
     const running = hasher.hash('kk_running');
@@ -98,34 +87,6 @@ describe('KeyHasher', () => {
     await settle();
     finish.shift()!();
     expect(await later).toBe(hex('kk_extra'));
-  });
-
-  it('answers at once for a known key while the queue is full', async () => {
-    holdHashes();
-    hasher.remember('kk_known', 'stored');
-    const others = Array.from({ length: KEY_HASH_MAX_WAITING + 1 }, (_, i) =>
-      hasher.hash(`kk_${i}`),
-    );
-    await settle();
-    expect(await hasher.hash('kk_known')).toBe('stored');
-
-    for (let i = 0; i <= KEY_HASH_MAX_WAITING; i++) {
-      finish.shift()!();
-      await settle();
-    }
-    await Promise.all(others);
-  });
-
-  it('keeps known keys however many unknown ones follow', async () => {
-    scrypt.mockImplementation(((
-      raw: string,
-      _salt: string,
-      _length: number,
-      done: (err: Error | null, key: Buffer) => void,
-    ) => done(null, Buffer.from(raw))) as any);
-    hasher.remember('kk_known', 'stored');
-    for (let i = 0; i < 2000; i++) await hasher.hash(`kk_${i}`);
-    expect(await hasher.hash('kk_known')).toBe('stored');
   });
 
   it("takes the API's own new keys first, also when the queue is full", async () => {

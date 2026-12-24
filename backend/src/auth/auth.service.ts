@@ -150,10 +150,11 @@ export class AuthService implements OnModuleInit {
   });
 
   /**
-   * Hashes a user API key someone presented. If it had to wait its turn, the
-   * client may have been locked out meanwhile; then it isn't hashed.
+   * Hashes a user API key someone presented, for findApiKeyOwner and
+   * validateApiKey. If it had to wait its turn, the client may have been
+   * locked out meanwhile; then it isn't hashed.
    */
-  private hashPresentedKey(rawKey: string, ip?: string): Promise<string> {
+  hashApiKey(rawKey: string, ip?: string): Promise<string> {
     return this.keyHasher.hash(rawKey, {
       beforeHash: async () => {
         if (ip && (await this.apiKeySecurity.isLockedOut(ip))) {
@@ -163,11 +164,9 @@ export class AuthService implements OnModuleInit {
     });
   }
 
-  /** Hashes a key the API is creating, ahead of its first use. */
-  private async hashNewKey(rawKey: string): Promise<string> {
-    const hash = await this.keyHasher.hash(rawKey, { own: true });
-    this.keyHasher.remember(rawKey, hash);
-    return hash;
+  /** Hashes a key the API is creating. */
+  private hashNewKey(rawKey: string): Promise<string> {
+    return this.keyHasher.hash(rawKey, { own: true });
   }
 
   /**
@@ -721,9 +720,11 @@ export class AuthService implements OnModuleInit {
    * Returns the UserApiKey record with user relation if valid, null otherwise.
    * Use of a correct-but-expired key triggers an owner notification (the only
    * failure mode attributable to a specific key), rate-limited per key.
+   *
+   * `meta.hash` is the key's hash if the rate limiter already has it.
    */
-  async validateApiKey(rawKey: string, meta?: { ip?: string }) {
-    const hash = await this.hashPresentedKey(rawKey, meta?.ip);
+  async validateApiKey(rawKey: string, meta?: { ip?: string; hash?: string }) {
+    const hash = meta?.hash ?? (await this.hashApiKey(rawKey, meta?.ip));
     const record = await this.userApiKeyRepo.findOne({
       where: { hash },
       relations: ['user'],
@@ -760,13 +761,13 @@ export class AuthService implements OnModuleInit {
         'This API key cannot be used from this IP address.',
       );
     }
-    this.keyHasher.remember(rawKey, hash);
     await this.recordKeyUse(record, meta?.ip);
     return record;
   }
 
   /**
-   * Looks up the owner of a user API key without any side effects: no
+   * Looks up the owner of a user API key, by its hash from hashApiKey(),
+   * without any side effects: no
    * last-used update, no expiry notification, no logging. Returns null for
    * unknown, revoked or expired keys, which count as a failed attempt, and
    * 'ended' for a revoked or expired short-lived key, which doesn't (see
@@ -776,11 +777,7 @@ export class AuthService implements OnModuleInit {
    * Used by the rate limiter, which runs before authentication; the auth
    * guard still makes the real decision via validateApiKey.
    */
-  async findApiKeyOwner(
-    rawKey: string,
-    ip?: string,
-  ): Promise<ApiKeyOwner | 'ended' | null> {
-    const hash = await this.hashPresentedKey(rawKey, ip);
+  async findApiKeyOwner(hash: string): Promise<ApiKeyOwner | 'ended' | null> {
     const record = await this.userApiKeyRepo.findOne({
       where: { hash },
       select: [
@@ -800,7 +797,6 @@ export class AuthService implements OnModuleInit {
     ) {
       return record.source ? 'ended' : null;
     }
-    this.keyHasher.remember(rawKey, hash);
     return {
       userId: record.userId,
       expiresAt: record.expiresAt ?? null,
@@ -997,7 +993,6 @@ export class AuthService implements OnModuleInit {
     if (!record) return null;
     if (record.revokedAt) return null;
     if (record.expiresAt && record.expiresAt < new Date()) return null;
-    this.keyHasher.remember(rawKey, hash);
     return record;
   }
 
