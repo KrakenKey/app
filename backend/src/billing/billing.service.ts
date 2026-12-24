@@ -144,6 +144,15 @@ function addInterval(from: Date, interval: BillingInterval): Date {
   return d;
 }
 
+/** What applying a completed checkout to its owner's row came to. */
+type CheckoutResult =
+  | { outcome: 'saved' }
+  | { outcome: 'already-applied' }
+  /** The row tracks another Stripe subscription that was live when saved. */
+  | { outcome: 'tracks-other'; subscriptionId: string }
+  /** Something else bills the owner; the checkout is a duplicate. */
+  | { outcome: 'keep-other'; subscriptionId: string };
+
 const ENDED_STRIPE_STATUSES = new Set(['canceled', 'incomplete_expired']);
 
 /**
@@ -1329,46 +1338,13 @@ export class BillingService {
       return;
     }
 
-    // Find existing sub or create a new one.
-    // We can't use TypeORM upsert here because userId/organizationId use
-    // partial unique indexes which aren't compatible with conflictPaths.
-    const where = organizationId ? { organizationId } : { userId: userId! };
     const owner = organizationId ? `org=${organizationId}` : `user=${userId}`;
-
-    let sub = await this.subscriptionRepository.findOne({ where });
-
-    if (sub?.stripeSubscriptionId === stripeSubscriptionId) {
-      // Stripe redelivered an event we already applied. Applying it again
-      // could roll back a plan change made since, so do nothing.
+    const applied = () =>
       this.logger.log(
         `Checkout already applied: ${owner} subscription=${stripeSubscriptionId}`,
       );
-      return;
-    }
-
-    if (sub && liveMarketplaceBiller(sub)) {
-      // Microsoft or AWS started billing this account (Marketplace) after
-      // the checkout was opened. Keep the Marketplace subscription.
-      await this.cancelDuplicateSubscription(
-        owner,
-        `${sub.source}:${sub.marketplaceSubscriptionId}`,
-        stripeSubscriptionId,
-        session.id,
-      );
-      return;
-    }
-
-    if (
-      sub &&
-      hasLiveStripeSubscription(sub) &&
-      (await this.isStripeSubscriptionLive(sub.stripeSubscriptionId!))
-    ) {
-      await this.cancelDuplicateSubscription(
-        owner,
-        sub.stripeSubscriptionId!,
-        stripeSubscriptionId,
-        session.id,
-      );
+    if (await this.subscriptionRepository.existsBy({ stripeSubscriptionId })) {
+      applied();
       return;
     }
 
@@ -1382,7 +1358,7 @@ export class BillingService {
         ? session.customer
         : (session.customer?.id ?? '');
 
-    const shared = {
+    const fields = {
       stripeCustomerId,
       stripeSubscriptionId,
       // A previous Marketplace subscription has ended; Stripe bills now.
@@ -1407,35 +1383,113 @@ export class BillingService {
       cancelAtPeriodEnd: isCancellationPending(stripeSub),
     };
 
-    if (sub) {
-      // Microsoft may have started billing this account while Stripe was
-      // being asked about the subscription above.
-      const latest = await this.subscriptionRepository.findOne({
-        where: { id: sub.id },
-      });
-      if (liveMarketplaceBiller(latest)) {
-        await this.cancelDuplicateSubscription(
-          owner,
-          `${latest!.source}:${latest!.marketplaceSubscriptionId}`,
-          stripeSubscriptionId,
-          session.id,
-        );
+    // Whether the row's own subscription still runs is a question for Stripe,
+    // which is asked between two attempts rather than while the owner is
+    // locked. `ended` is the one Stripe said is over.
+    let ended: string | null = null;
+    for (;;) {
+      const result = await this.applyCheckout(
+        organizationId ? { organizationId } : { userId: userId! },
+        fields,
+        ended,
+      );
+      if (result.outcome === 'saved') break;
+      if (result.outcome === 'already-applied') {
+        applied();
         return;
       }
-      Object.assign(sub, shared);
-    } else {
-      sub = this.subscriptionRepository.create({
-        ...shared,
-        userId: organizationId ? null : userId!,
-        organizationId: organizationId ?? null,
-      });
+      if (
+        result.outcome === 'tracks-other' &&
+        !(await this.isStripeSubscriptionLive(result.subscriptionId))
+      ) {
+        ended = result.subscriptionId;
+        continue;
+      }
+      await this.cancelDuplicateSubscription(
+        owner,
+        result.subscriptionId,
+        stripeSubscriptionId,
+        session.id,
+      );
+      return;
     }
-
-    await this.subscriptionRepository.save(sub);
 
     this.logger.log(
       `Checkout completed: ${owner} plan=${plan} status=${stripeSub.status}`,
     );
+  }
+
+  /**
+   * Writes a completed checkout to its owner's row, unless the owner has
+   * another subscription. The owner is locked meanwhile, so that of two
+   * checkouts completing at once the second sees what the first one saved,
+   * whichever API process handles it.
+   */
+  private applyCheckout(
+    owner: { organizationId: string } | { userId: string },
+    fields: Partial<Subscription> & { stripeSubscriptionId: string },
+    ended: string | null,
+  ): Promise<CheckoutResult> {
+    return this.subscriptionRepository.manager.transaction(async (manager) => {
+      // The lock an update of the owner takes. It doesn't block rows that
+      // refer to the owner (new domains, certificates) from being added.
+      const lock = { mode: 'for_no_key_update' } as const;
+      if ('organizationId' in owner) {
+        await manager.getRepository(Organization).findOne({
+          where: { id: owner.organizationId },
+          select: { id: true },
+          lock,
+        });
+      } else {
+        await manager.getRepository(User).findOne({
+          where: { id: owner.userId },
+          select: { id: true },
+          lock,
+        });
+      }
+
+      const repo = manager.getRepository(Subscription);
+      const { stripeSubscriptionId } = fields;
+      // Stripe redelivered an event we already applied. Applying it again
+      // could roll back a plan change made since, so do nothing.
+      if (await repo.existsBy({ stripeSubscriptionId })) {
+        return { outcome: 'already-applied' };
+      }
+
+      // We can't use TypeORM upsert here because userId/organizationId use
+      // partial unique indexes which aren't compatible with conflictPaths.
+      // The marketplaces write this row without locking the owner.
+      const sub = await repo.findOne({ where: owner, lock });
+      if (sub && liveMarketplaceBiller(sub)) {
+        // Microsoft or AWS started billing this account (Marketplace) after
+        // the checkout was opened. Keep the Marketplace subscription.
+        return {
+          outcome: 'keep-other',
+          subscriptionId: `${sub.source}:${sub.marketplaceSubscriptionId}`,
+        };
+      }
+      if (
+        sub &&
+        hasLiveStripeSubscription(sub) &&
+        sub.stripeSubscriptionId !== ended
+      ) {
+        return {
+          outcome: 'tracks-other',
+          subscriptionId: sub.stripeSubscriptionId!,
+        };
+      }
+      await repo.save(
+        sub
+          ? Object.assign(sub, fields)
+          : repo.create({
+              userId: null,
+              organizationId: null,
+              ...owner,
+              ...fields,
+            }),
+      );
+      return { outcome: 'saved' };
+    });
   }
 
   /**

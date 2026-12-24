@@ -43,7 +43,7 @@ jest.mock('stripe', () => {
 
 describe('BillingService', () => {
   let service: BillingService;
-  let mockRepository: Record<string, jest.Mock>;
+  let mockRepository: Record<string, any>;
   let mockUserRepo: Record<string, jest.Mock>;
   let mockOrgRepo: Record<string, any>;
   let mockEmailService: {
@@ -73,6 +73,23 @@ describe('BillingService', () => {
       save: jest.fn(),
       upsert: jest.fn(),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
+      // Only ever asked whether a Stripe subscription is already stored
+      existsBy: jest.fn(
+        async (where: Partial<Subscription>) =>
+          (await mockRepository.findOne())?.stripeSubscriptionId ===
+          where.stripeSubscriptionId,
+      ),
+      manager: {
+        transaction: (work: (manager: unknown) => unknown) =>
+          work({
+            getRepository: (entity: unknown) =>
+              entity === Subscription
+                ? mockRepository
+                : entity === User
+                  ? mockUserRepo
+                  : mockOrgRepo,
+          }),
+      },
     };
     mockEmailService = {
       sendPaymentFailed: jest.fn(),
@@ -2466,19 +2483,22 @@ describe('BillingService', () => {
     });
 
     it('cancels the Stripe subscription when Microsoft started billing while checkout completed', async () => {
-      mockRepository.findOne
-        .mockResolvedValueOnce({
-          ...mockSubscription,
-          stripeSubscriptionId: null,
-          plan: 'free',
-        })
-        .mockResolvedValueOnce(marketplaceSub('active'));
-      mockStripe.subscriptions.retrieve.mockResolvedValue({
-        id: 'sub_new',
-        status: 'active',
-        current_period_end: Math.floor(Date.now() / 1000) + 86400 * 30,
-        cancel_at_period_end: false,
-        cancel_at: null,
+      let row = {
+        ...mockSubscription,
+        stripeSubscriptionId: null,
+        plan: 'free',
+      } as Partial<Subscription>;
+      mockRepository.findOne.mockImplementation(() => Promise.resolve(row));
+      // Microsoft's activation lands while Stripe is being asked
+      mockStripe.subscriptions.retrieve.mockImplementation(() => {
+        row = marketplaceSub('active');
+        return Promise.resolve({
+          id: 'sub_new',
+          status: 'active',
+          current_period_end: Math.floor(Date.now() / 1000) + 86400 * 30,
+          cancel_at_period_end: false,
+          cancel_at: null,
+        });
       });
       jest
         .spyOn((service as any).logger, 'error')
