@@ -227,6 +227,12 @@ describe('Request bodies (e2e)', () => {
       },
     );
 
+    it('takes the scheme in any case, like authentication does', async () => {
+      await post('/probes/report', full, {
+        Authorization: 'bearer kk_test',
+      }).expect(404);
+    });
+
     it('answers 413 past 2 MB, and past 100 kB without a key', async () => {
       const tooLarge = await post(
         '/probes/report',

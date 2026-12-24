@@ -1,4 +1,5 @@
 import type { INestApplication, NestApplicationOptions } from '@nestjs/common';
+import { bearerToken, isServiceKey, isUserApiKey } from '../auth/bearer-token';
 import { json, type NextFunction, type Request, type Response } from 'express';
 
 /**
@@ -51,11 +52,10 @@ export function useReportBodyParser(app: INestApplication): void {
         res: Response,
         next: NextFunction,
       ) {
-        const auth = req.headers.authorization;
+        const token = bearerToken(req.headers.authorization);
         if (
           req.method !== method ||
-          !auth?.startsWith('Bearer kk_') ||
-          (!serviceKey && auth.startsWith('Bearer kk_svc_'))
+          !(isUserApiKey(token) || (serviceKey && isServiceKey(token)))
         ) {
           next();
           return;
