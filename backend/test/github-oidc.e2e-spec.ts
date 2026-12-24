@@ -3,12 +3,12 @@ import { ConfigService } from '@nestjs/config';
 import { PassportModule } from '@nestjs/passport';
 import request from 'supertest';
 import { AuthService } from '../src/auth/auth.service';
-import { ApiKeySecurityService } from '../src/auth/services/api-key-security.service';
 import { ApiKeyStrategy } from '../src/auth/strategies/api-key.strategy';
 import { JwtStrategy } from '../src/auth/strategies/jwt.strategy';
 import { MetricsService } from '../src/metrics/metrics.service';
 import { GithubOidcController } from '../src/auth/oidc/github-oidc.controller';
 import { GithubOidcService } from '../src/auth/oidc/github-oidc.service';
+import { mockApiKeySecurity } from './helpers/api-key-security';
 import { createTestApp } from './helpers/create-test-app';
 import { MOCK_USER } from './helpers/mock-data';
 
@@ -45,13 +45,7 @@ describe('GitHub OIDC routes (e2e)', () => {
         JwtStrategy,
         { provide: AuthService, useValue: authService },
         { provide: GithubOidcService, useValue: oidc },
-        {
-          provide: ApiKeySecurityService,
-          useValue: {
-            isLockedOut: jest.fn().mockResolvedValue(false),
-            recordFailure: jest.fn(),
-          },
-        },
+        mockApiKeySecurity(),
         {
           provide: ConfigService,
           useValue: { get: () => 'https://auth.example.com/application/o/kk/' },

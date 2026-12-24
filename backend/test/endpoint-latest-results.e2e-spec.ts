@@ -5,7 +5,6 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import request from 'supertest';
 import { FindOperator } from 'typeorm';
 import { AuthService } from '../src/auth/auth.service';
-import { ApiKeySecurityService } from '../src/auth/services/api-key-security.service';
 import { ApiKeyStrategy } from '../src/auth/strategies/api-key.strategy';
 import { JwtStrategy } from '../src/auth/strategies/jwt.strategy';
 import { BillingService } from '../src/billing/billing.service';
@@ -23,6 +22,7 @@ import { MetricsService } from '../src/metrics/metrics.service';
 import { ProbeScanResult } from '../src/probes/entities/probe-scan-result.entity';
 import { Probe } from '../src/probes/entities/probe.entity';
 import { User } from '../src/users/entities/user.entity';
+import { mockApiKeySecurity } from './helpers/api-key-security';
 import { createTestApp } from './helpers/create-test-app';
 
 // Real passport strategies, guards, controller and EndpointsService over
@@ -145,13 +145,7 @@ describe('GET /endpoints/results/latest (e2e)', () => {
         { provide: BillingService, useValue: {} },
         { provide: FunnelService, useValue: {} },
         { provide: AuthService, useValue: authService },
-        {
-          provide: ApiKeySecurityService,
-          useValue: {
-            isLockedOut: jest.fn().mockResolvedValue(false),
-            recordFailure: jest.fn(),
-          },
-        },
+        mockApiKeySecurity(),
         {
           provide: ConfigService,
           useValue: { get: () => 'https://auth.example.com/application/o/kk/' },

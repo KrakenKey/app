@@ -4,13 +4,13 @@ import { PassportModule } from '@nestjs/passport';
 import request from 'supertest';
 import { API_KEY_PRESETS } from '@krakenkey/shared';
 import { AuthService } from '../src/auth/auth.service';
-import { ApiKeySecurityService } from '../src/auth/services/api-key-security.service';
 import { ApiKeyStrategy } from '../src/auth/strategies/api-key.strategy';
 import { JwtStrategy } from '../src/auth/strategies/jwt.strategy';
 import { MetricsService } from '../src/metrics/metrics.service';
 import { ReportsController } from '../src/reports/reports.controller';
 import { PublicReportsController } from '../src/reports/public-reports.controller';
 import { ReportsService } from '../src/reports/reports.service';
+import { mockApiKeySecurity } from './helpers/api-key-security';
 import { createTestApp } from './helpers/create-test-app';
 import { MOCK_USER } from './helpers/mock-data';
 
@@ -69,13 +69,7 @@ describe('Reports (e2e)', () => {
         JwtStrategy,
         { provide: AuthService, useValue: authService },
         { provide: ReportsService, useValue: reportsService },
-        {
-          provide: ApiKeySecurityService,
-          useValue: {
-            isLockedOut: jest.fn().mockResolvedValue(false),
-            recordFailure: jest.fn(),
-          },
-        },
+        mockApiKeySecurity(),
         {
           provide: ConfigService,
           useValue: { get: () => 'https://auth.example.com/application/o/kk/' },

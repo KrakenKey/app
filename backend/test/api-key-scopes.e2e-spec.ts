@@ -4,7 +4,6 @@ import { PassportModule } from '@nestjs/passport';
 import request from 'supertest';
 import { API_KEY_PRESETS } from '@krakenkey/shared';
 import { AuthService } from '../src/auth/auth.service';
-import { ApiKeySecurityService } from '../src/auth/services/api-key-security.service';
 import { ApiKeyStrategy } from '../src/auth/strategies/api-key.strategy';
 import { JwtStrategy } from '../src/auth/strategies/jwt.strategy';
 import { MetricsService } from '../src/metrics/metrics.service';
@@ -12,6 +11,7 @@ import { TlsController } from '../src/certs/tls/tls.controller';
 import { TlsService } from '../src/certs/tls/tls.service';
 import { DomainsController } from '../src/domains/domains.controller';
 import { DomainsService } from '../src/domains/domains.service';
+import { mockApiKeySecurity } from './helpers/api-key-security';
 import { createTestApp } from './helpers/create-test-app';
 import { MOCK_CSR_PEM, MOCK_USER } from './helpers/mock-data';
 
@@ -102,13 +102,7 @@ describe('Scoped API keys (e2e)', () => {
         { provide: AuthService, useValue: authService },
         { provide: TlsService, useValue: tlsService },
         { provide: DomainsService, useValue: domainsService },
-        {
-          provide: ApiKeySecurityService,
-          useValue: {
-            isLockedOut: jest.fn().mockResolvedValue(false),
-            recordFailure: jest.fn(),
-          },
-        },
+        mockApiKeySecurity(),
         {
           provide: ConfigService,
           useValue: { get: () => 'https://auth.example.com/application/o/kk/' },
