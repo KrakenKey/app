@@ -55,7 +55,7 @@
     "class-validator": "^0.15.1",
     "cloudflare": "^7.5.0",
     "cookie-parser": "^1.4.7",
-    "helmet": "^8.3.1",
+    "helmet": "^9.0.0",
     "ioredis": "^5.10.0",
     "jwks-rsa": "^4.1.0",
     "nodemailer": "^10.6.8",
