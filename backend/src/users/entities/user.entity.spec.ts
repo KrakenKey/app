@@ -28,7 +28,7 @@ describe('User entity', () => {
     for (const sql of [user, org]) {
       expect(sql).toContain('"firstCertIssuedAt"');
       expect(sql).not.toMatch(
-        /firstDomainVerifiedAt|firstCertRenewedAt|firstPaidAt|isInternal/,
+        /firstDomainVerifiedAt|firstCertRenewedAt|firstPaidAt|isInternal|signupSource/,
       );
     }
   });

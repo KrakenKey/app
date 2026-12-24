@@ -6,6 +6,7 @@ import {
   ForbiddenException,
   HttpException,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -36,6 +37,7 @@ import {
   entitlementSqlParams,
   graceEndsAt,
 } from './entitlement';
+import { createStripeClient } from './stripe-client';
 import { StripePriceMap, type PlanPrice } from './stripe-prices';
 import {
   AWAITING_AWS_MESSAGE,
@@ -71,13 +73,20 @@ interface UpgradeChange {
  * Stripe proration settings for an upgrade: always invoice the prorated
  * amount now, and start a new period when the interval changes.
  */
-function upgradeProration(change: UpgradeChange): {
-  proration_behavior: 'always_invoice';
-  billing_cycle_anchor?: 'now';
-} {
-  return change.intervalChanges
-    ? { proration_behavior: 'always_invoice', billing_cycle_anchor: 'now' }
-    : { proration_behavior: 'always_invoice' };
+function upgradeProration(
+  change: UpgradeChange,
+): Pick<
+  Stripe.SubscriptionUpdateParams,
+  'proration_behavior' | 'billing_cycle_anchor'
+> {
+  if (!change.intervalChanges) return { proration_behavior: 'always_invoice' };
+  return {
+    proration_behavior: 'always_invoice',
+    // A string in the API version we use (STRIPE_API_VERSION). The types
+    // describe 2026-09-30 and later, where it is an object: { type: 'now' }.
+    billing_cycle_anchor:
+      'now' as unknown as Stripe.SubscriptionUpdateParams.BillingCycleAnchor,
+  };
 }
 
 /**
@@ -143,7 +152,7 @@ const CHECKOUT_IDEMPOTENCY_WINDOW_MS = 60_000;
 function isStripeError(
   err: unknown,
   type: string,
-): err is { type: string; code?: string } {
+): err is { type: string; code?: string; param?: string } {
   return (
     typeof err === 'object' &&
     err !== null &&
@@ -193,6 +202,8 @@ function marketplaceBilledError(
 export class BillingService {
   private readonly logger = new Logger(BillingService.name);
   private readonly stripe: Stripe;
+  /** The last webhook handler started for each Stripe subscription. */
+  private readonly webhookQueue = new Map<string, Promise<void>>();
   private readonly prices: StripePriceMap;
   private readonly webhookSecret: string;
 
@@ -222,7 +233,9 @@ export class BillingService {
         'KK_STRIPE_SECRET_KEY is not set — billing operations will fail until it is configured',
       );
     }
-    this.stripe = new Stripe(stripeKey || 'sk_placeholder_billing_disabled');
+    this.stripe = createStripeClient(
+      stripeKey || 'sk_placeholder_billing_disabled',
+    );
 
     this.webhookSecret = this.configService.get<string>(
       'KK_STRIPE_WEBHOOK_SECRET',
@@ -1096,6 +1109,82 @@ export class BillingService {
   }
 
   // ---------------------------------------------------------------------------
+  // Account deletion
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Stops everything that bills the user personally, before the account and
+   * its subscription row are deleted. Throws when that isn't certain, so the
+   * account is kept: 409 for a marketplace subscription, which only the
+   * customer can cancel, and 503 when Stripe can't be reached.
+   */
+  async endBillingForAccountDeletion(userId: string): Promise<void> {
+    const sub = await this.subscriptionRepository.findOne({
+      where: { userId },
+    });
+    if (!sub) return;
+
+    if (
+      hasLiveMarketplaceSubscription(sub) ||
+      isActivatingMarketplacePurchase(sub)
+    ) {
+      throw new ConflictException(
+        'Your subscription is billed through Microsoft. Cancel it in the Azure portal, then delete your account.',
+      );
+    }
+    if (hasLiveAwsMarketplaceSubscription(sub)) {
+      throw new ConflictException(
+        'Your subscription is billed through AWS Marketplace. Cancel it in the AWS Marketplace console, then delete your account.',
+      );
+    }
+    if (isAwaitingAwsEntitlement(sub)) {
+      throw new ConflictException(
+        'An AWS Marketplace purchase is linked to this account and waiting for AWS to confirm it. Remove the pending purchase on the billing page, then delete your account.',
+      );
+    }
+
+    const customer = sub.stripeCustomerId;
+    if (!customer) return;
+    try {
+      // Checkouts first: one that is still open could start a subscription
+      // after the list below was read.
+      for await (const session of this.stripe.checkout.sessions.list({
+        customer,
+        status: 'open',
+      })) {
+        await this.stripe.checkout.sessions.expire(session.id);
+      }
+      // Ask Stripe for the customer's subscriptions rather than trusting the
+      // row, which can lag behind the webhooks.
+      for await (const stripeSub of this.stripe.subscriptions.list({
+        customer,
+        status: 'all',
+      })) {
+        if (ENDED_STRIPE_STATUSES.has(stripeSub.status)) continue;
+        await this.stripe.subscriptions.cancel(stripeSub.id);
+        this.logger.log(
+          `Canceled Stripe subscription for account deletion: user=${userId} sub=${stripeSub.id}`,
+        );
+      }
+    } catch (err) {
+      // The customer was deleted in Stripe, which also ended its billing.
+      if (
+        isStripeError(err, 'StripeInvalidRequestError') &&
+        err.code === 'resource_missing' &&
+        err.param === 'customer'
+      ) {
+        return;
+      }
+      this.logger.error(
+        `Could not end billing for account deletion: user=${userId} customer=${customer}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      throw new ServiceUnavailableException(
+        'Your subscription could not be canceled right now, so your account was not deleted. Try again in a few minutes.',
+      );
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Webhooks
   // ---------------------------------------------------------------------------
 
@@ -1121,8 +1210,9 @@ export class BillingService {
         );
         break;
       case 'customer.subscription.updated':
-        await this.handleSubscriptionUpdated(
-          event.data.object as Stripe.Subscription,
+        await this.withCurrentSubscription(
+          (event.data.object as Stripe.Subscription).id,
+          (current) => this.handleSubscriptionUpdated(current),
         );
         break;
       case 'customer.subscription.deleted':
@@ -1131,15 +1221,47 @@ export class BillingService {
         );
         break;
       case 'invoice.payment_failed':
-        await this.handleInvoicePaymentFailed(
-          event.data.object as Stripe.Invoice,
+      case 'invoice.paid': {
+        const id = invoiceSubscriptionId(event.data.object as Stripe.Invoice);
+        // One-off invoices have no subscription.
+        if (!id) break;
+        await this.withCurrentSubscription(id, (current) =>
+          event.type === 'invoice.paid'
+            ? this.handleInvoicePaid(current)
+            : this.handleInvoicePaymentFailed(current),
         );
         break;
-      case 'invoice.paid':
-        await this.handleInvoicePaid(event.data.object as Stripe.Invoice);
-        break;
+      }
       default:
         this.logger.debug(`Unhandled Stripe event: ${event.type}`);
+    }
+  }
+
+  /**
+   * Runs a webhook handler with the subscription as it is in Stripe now.
+   * Stripe doesn't deliver events in order, so an event's own copy can be out
+   * of date: a late "past_due" would undo a payment that came after it.
+   *
+   * Handlers for the same subscription run one after the other, so that the
+   * one that read Stripe last also saves last.
+   */
+  private async withCurrentSubscription(
+    stripeSubscriptionId: string,
+    handle: (current: Stripe.Subscription) => Promise<void>,
+  ): Promise<void> {
+    const work = async () =>
+      handle(await this.stripe.subscriptions.retrieve(stripeSubscriptionId));
+
+    const previous =
+      this.webhookQueue.get(stripeSubscriptionId) ?? Promise.resolve();
+    const run = previous.then(work, work);
+    this.webhookQueue.set(stripeSubscriptionId, run);
+    try {
+      await run;
+    } finally {
+      if (this.webhookQueue.get(stripeSubscriptionId) === run) {
+        this.webhookQueue.delete(stripeSubscriptionId);
+      }
     }
   }
 
@@ -1478,21 +1600,15 @@ export class BillingService {
     this.logger.log(`Subscription canceled: user=${sub.userId}`);
   }
 
-  /** Our subscription row for an invoice, or null for one-off invoices. */
-  private async findInvoiceSubscription(
-    invoice: Stripe.Invoice,
-  ): Promise<Subscription | null> {
-    const stripeSubscriptionId = invoiceSubscriptionId(invoice);
-    if (!stripeSubscriptionId) return null;
-    return this.subscriptionRepository.findOne({
-      where: { stripeSubscriptionId },
-    });
-  }
-
   private async handleInvoicePaymentFailed(
-    invoice: Stripe.Invoice,
+    current: Stripe.Subscription,
   ): Promise<void> {
-    const sub = await this.findInvoiceSubscription(invoice);
+    // Paid in the meantime, or an invoice that doesn't affect the plan.
+    if (current.status !== 'past_due') return;
+
+    const sub = await this.subscriptionRepository.findOne({
+      where: { stripeSubscriptionId: current.id },
+    });
     if (!sub) return;
 
     const ownerLabel = sub.organizationId
@@ -1518,8 +1634,13 @@ export class BillingService {
     if (graceStarted) await this.notifyPaymentFailed(sub);
   }
 
-  private async handleInvoicePaid(invoice: Stripe.Invoice): Promise<void> {
-    const sub = await this.findInvoiceSubscription(invoice);
+  private async handleInvoicePaid(current: Stripe.Subscription): Promise<void> {
+    // Another invoice can still be open.
+    if (current.status !== 'active') return;
+
+    const sub = await this.subscriptionRepository.findOne({
+      where: { stripeSubscriptionId: current.id },
+    });
     if (!sub) return;
     if (sub.status !== 'past_due' && sub.status !== 'unpaid') return;
 

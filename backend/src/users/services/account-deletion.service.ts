@@ -1,5 +1,10 @@
 import { FunnelService } from '../../funnel/funnel.service';
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { User } from '../entities/user.entity';
@@ -8,7 +13,13 @@ import { Domain } from '../../domains/entities/domain.entity';
 import { UserApiKey } from '../../auth/entities/user-api-key.entity';
 import { Feedback } from '../../feedback/entities/feedback.entity';
 import { AcmeIssuerStrategy } from '../../certs/tls/strategies/acme-issuer.strategy';
+import { Organization } from '../../organizations/entities/organization.entity';
+import { BillingService } from '../../billing/billing.service';
+import { SignInAccountService } from './sign-in-account.service';
 import { CertStatus } from '@krakenkey/shared';
+
+/** RFC 5280 cessationOfOperation: the certificate is no longer used. */
+const REASON_CESSATION_OF_OPERATION = 5;
 
 @Injectable()
 export class AccountDeletionService {
@@ -25,8 +36,12 @@ export class AccountDeletionService {
     private readonly apiKeysRepo: Repository<UserApiKey>,
     @InjectRepository(Feedback)
     private readonly feedbackRepo: Repository<Feedback>,
+    @InjectRepository(Organization)
+    private readonly orgsRepo: Repository<Organization>,
     private readonly acmeIssuer: AcmeIssuerStrategy,
+    private readonly billing: BillingService,
     private readonly funnel: FunnelService,
+    private readonly signInAccounts: SignInAccountService,
   ) {}
 
   async deleteAccount(userId: string) {
@@ -34,11 +49,28 @@ export class AccountDeletionService {
     // the row is gone by the time the event is recorded.
     const user = await this.usersRepo.findOne({
       where: { id: userId },
-      select: { id: true, isInternal: true },
+      select: { id: true, email: true, isInternal: true },
     });
     if (!user) {
       throw new NotFoundException(`User #${userId} not found`);
     }
+
+    // Members would lose the organization and its plan, so the owner has to
+    // hand it over or dissolve it first.
+    const org = await this.orgsRepo.findOne({
+      where: { ownerId: userId },
+      select: { id: true, name: true, status: true },
+    });
+    if (org) {
+      throw new ConflictException(
+        org.status === 'dissolving'
+          ? `The organization "${org.name}" is still being dissolved. Try again in a few minutes.`
+          : `You own the organization "${org.name}". Transfer its ownership or dissolve it on the Organizations page, then delete your account.`,
+      );
+    }
+
+    // Before anything is deleted: this fails when the billing can't be ended.
+    await this.billing.endBillingForAccountDeletion(userId);
 
     // 1. Revoke issued certs via ACME (best-effort)
     const issuedCerts = await this.tlsCrtRepo.find({
@@ -49,7 +81,10 @@ export class AccountDeletionService {
     for (const cert of issuedCerts) {
       if (cert.crtPem) {
         try {
-          await this.acmeIssuer.revoke(cert.crtPem, 1); // reason 1 = keyCompromise
+          await this.acmeIssuer.revoke(
+            cert.crtPem,
+            REASON_CESSATION_OF_OPERATION,
+          );
           certsRevoked++;
         } catch (err) {
           this.logger.warn(
@@ -71,7 +106,11 @@ export class AccountDeletionService {
     // 5. Delete API keys (also handled by DB CASCADE, but explicit for clarity)
     await this.apiKeysRepo.delete({ userId });
 
-    // 6. Delete user
+    // 6. Queue the deletion of the sign-in account. Before the user goes: if
+    // this fails, they can still sign in and try again.
+    await this.signInAccounts.queueDeletion(userId, user.email);
+
+    // 7. Delete user
     await this.usersRepo.delete(userId);
 
     // Only once the account is really gone, and not awaited: a slow mail

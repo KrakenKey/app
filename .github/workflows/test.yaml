@@ -7,12 +7,18 @@ on:
       - 'backend/**'
       - 'frontend/**'
       - 'shared/**'
+      - '.github/workflows/test.yaml'
+      - '.github/scripts/install-playwright.sh'
+      - '.github/scripts/retry.sh'
   pull_request:
     branches: [main]
     paths:
       - 'backend/**'
       - 'frontend/**'
       - 'shared/**'
+      - '.github/workflows/test.yaml'
+      - '.github/scripts/install-playwright.sh'
+      - '.github/scripts/retry.sh'
 
 permissions:
   contents: read
@@ -39,6 +45,42 @@ jobs:
       - name: Run unit tests
         working-directory: backend
         run: yarn test
+
+  backend-postgres:
+    name: Backend tests on Postgres
+    runs-on: ubuntu-latest
+    # A fresh database: the tests run every migration from the start.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: kk_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d kk_test"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.24.0'
+          cache: yarn
+          cache-dependency-path: backend/yarn.lock
+      - name: Install and build shared
+        working-directory: shared
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/retry.sh" yarn install --frozen-lockfile --non-interactive && yarn build
+      - name: Install backend dependencies
+        working-directory: backend
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/retry.sh" yarn install --frozen-lockfile --non-interactive
+      - name: Run the Postgres tests
+        working-directory: backend
+        env:
+          KK_TEST_DATABASE_URL: postgres://postgres@localhost:5432/kk_test
+        # One file at a time: they share the database.
+        run: yarn test --runInBand postgres
 
   backend-e2e:
     name: Backend e2e tests
@@ -106,7 +148,8 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/retry.sh" yarn install --frozen-lockfile --non-interactive
       - name: Install Playwright browsers
         working-directory: frontend
-        run: npx playwright install --with-deps chromium
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/install-playwright.sh" chromium
       - name: Run Playwright tests
         working-directory: frontend
         run: yarn test:e2e
@@ -115,5 +158,49 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: playwright-report
+          path: frontend/playwright-report/
+          retention-days: 7
+
+  # The same tests in the engines of Firefox and Safari.
+  frontend-e2e-browsers:
+    name: Frontend e2e tests (${{ matrix.browser }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - browser: firefox
+            projects: --project=firefox
+          - browser: webkit
+            projects: --project=webkit --project=mobile-webkit
+    # ubuntu-latest moved to 26.04, where the pinned Playwright can't
+    # install Chromium. Back to ubuntu-latest once Playwright supports it.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.24.0'
+          cache: yarn
+          cache-dependency-path: frontend/yarn.lock
+      - name: Install and build shared
+        working-directory: shared
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/retry.sh" yarn install --frozen-lockfile --non-interactive && yarn build
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/retry.sh" yarn install --frozen-lockfile --non-interactive
+      - name: Install Playwright browsers
+        working-directory: frontend
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/install-playwright.sh" ${{ matrix.browser }}
+      - name: Run Playwright tests
+        working-directory: frontend
+        run: npx playwright test ${{ matrix.projects }}
+      - name: Upload report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report-${{ matrix.browser }}
           path: frontend/playwright-report/
           retention-days: 7

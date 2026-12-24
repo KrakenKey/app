@@ -35,6 +35,13 @@ const cert = (over: Partial<TlsCert>): TlsCert => ({
   ...over,
 });
 
+const assignment = (probeId: string) => ({
+  id: `a-${probeId}`,
+  endpointId: 'ep1',
+  probeId,
+  createdAt: inDays(-10),
+});
+
 const endpoint = (over: Partial<Endpoint>): Endpoint => ({
   id: 'ep1',
   userId: 'u',
@@ -294,7 +301,12 @@ describe('ordering and actions', () => {
   it('offers a scan for unreachable endpoints and names stale probes', () => {
     const items = computeAttention({
       ...empty,
-      endpoints: [endpoint({ port: 8443 })],
+      endpoints: [
+        endpoint({
+          port: 8443,
+          probeAssignments: [assignment('p1')],
+        }),
+      ],
       latestResults: {
         ep1: [scan({ connectionSuccess: false, connectionError: 'timeout' })],
       },
@@ -319,6 +331,27 @@ describe('ordering and actions', () => {
       area: 'endpoints',
       summary: 'Offline, last reported 1 day ago',
     });
+  });
+
+  it('leaves out stale probes that no active endpoint uses', () => {
+    const probe = (id: string) => ({
+      id,
+      name: id,
+      mode: 'connected' as const,
+      status: 'stale' as const,
+      lastSeenAt: inDays(-90),
+    });
+    const items = computeAttention({
+      ...empty,
+      endpoints: [
+        endpoint({
+          isActive: false,
+          probeAssignments: [assignment('on-disabled')],
+        }),
+      ],
+      probes: [probe('on-disabled'), probe('unassigned')],
+    });
+    expect(items).toEqual([]);
   });
 });
 

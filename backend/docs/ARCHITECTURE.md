@@ -98,6 +98,7 @@ Approve, deny and lookup require a dashboard (JWT) session; an API key gets 403,
 **Providers**:
 - `UsersService` — CRUD operations
 - `AccountDeletionService` — Cascading account deletion (revokes certs, deletes domains, anonymizes feedback)
+- `SignInAccountService`, `SignInDeletionProcessor` — Delete the Authentik user afterwards, through the `signInDeletion` queue (retried for about four hours; a final failure is logged and sent to `KK_OPS_NOTIFY_EMAIL`)
 
 ---
 

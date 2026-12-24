@@ -409,7 +409,7 @@ function DnsRecord({
   kind: string;
   title: string;
   description: string;
-  rows: { label: string; value: string; note?: string; copy?: boolean }[];
+  rows: { label: string; value: string; copy?: boolean }[];
   onCopy: (text: string) => void;
 }) {
   return (
@@ -431,9 +431,6 @@ function DnsRecord({
               <code className="min-w-0 break-all font-mono text-[13px] text-text">
                 {row.value}
               </code>
-              {row.note && (
-                <span className="text-xs text-text-faint">{row.note}</span>
-              )}
               {row.copy && (
                 <button
                   type="button"
@@ -471,21 +468,22 @@ function DnsInstructions({
       <p className="text-sm text-text-secondary">
         Add the following two DNS records to your domain. Both are{' '}
         <strong className="text-text">persistent</strong>: add them once and
-        leave them in place.
+        leave them in place. The names below are complete. If your DNS provider
+        adds your domain to the name itself, leave that part out: enter{' '}
+        <code className="font-mono text-text-secondary">app</code> for
+        app.example.com, or{' '}
+        <code className="font-mono text-text-secondary">@</code> for
+        example.com.
       </p>
 
       <DnsRecord
         title="Record 1: TXT, domain ownership verification"
-        description="This proves you own the domain. Add this TXT record to the root of your domain."
+        description="This proves you own the domain."
         onCopy={onCopy}
         kind="TXT"
         rows={[
           { label: 'Type', value: 'TXT' },
-          {
-            label: 'Name',
-            value: '@',
-            note: '(or leave blank for apex domain)',
-          },
+          { label: 'Name', value: domain.hostname, copy: true },
           { label: 'Value', value: domain.verificationCode, copy: true },
         ]}
       />
@@ -531,12 +529,10 @@ function DnsInstructions({
               <li>Go to DNS settings for your domain</li>
               <li>Click "Add record"</li>
               <li>
-                Add TXT record (Type: TXT, Name: @, Content: verification code)
+                Add the TXT record with the name and value shown above, as
+                Content
               </li>
-              <li>
-                Add CNAME record (Name: _acme-challenge, Target: value shown
-                above)
-              </li>
+              <li>Add the CNAME record with the name and target shown above</li>
               <li>
                 Make sure CNAME proxy status is{' '}
                 <strong className="text-text-secondary">DNS only</strong> (grey
@@ -551,11 +547,8 @@ function DnsInstructions({
             <ol className="list-decimal list-inside mt-1 space-y-0.5">
               <li>Go to your DNS provider's control panel</li>
               <li>Find DNS/Zone records section</li>
-              <li>Add TXT record (Host: @, Value: verification code)</li>
-              <li>
-                Add CNAME record (Host: _acme-challenge, Value: target shown
-                above)
-              </li>
+              <li>Add the TXT record with the name and value shown above</li>
+              <li>Add the CNAME record with the name and target shown above</li>
             </ol>
           </div>
         </div>

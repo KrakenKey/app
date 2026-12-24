@@ -22,6 +22,9 @@ const mockResolveTxt = jest.fn();
 jest.mock('dns/promises', () => ({
   resolveTxt: (...args: unknown[]) => mockResolveTxt(...args) as unknown,
 }));
+jest.mock('../../common/net/authoritative-dns', () => ({
+  resolveTxtAuthoritative: () => Promise.resolve(null),
+}));
 
 function dnsError(code: string): NodeJS.ErrnoException {
   const err: NodeJS.ErrnoException = new Error(`queryTxt ${code} example.com`);
@@ -68,6 +71,7 @@ describe('DomainMonitorService', () => {
       firstCertRenewedAt: null,
       firstPaidAt: null,
       isInternal: false,
+      signupSource: null,
       role: null,
       organizationId: null,
       organization: null as any,

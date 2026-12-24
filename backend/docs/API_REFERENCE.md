@@ -126,13 +126,15 @@ Returns API status, version and the commit the running image was built from (`un
 
 Redirects to Authentik enrollment flow for new user registration.
 
+**Query Parameters**: `ref` (optional): where the visitor came from, for example `reddit/my-post`. Kept with the account if this sign-in creates one. It is lowercased, characters outside `a-z0-9._/-` become `-`, and it is cut to 64 characters; it is never refused.
+
 **Authentication**: None
 
 ### GET /auth/login
 
 Redirects to Authentik OIDC login page.
 
-**Query Parameters**: `source` (optional): `microsoft` skips the login page and goes straight to Microsoft (work, school or personal accounts). A first Microsoft sign-in creates the KrakenKey account. A Microsoft account whose email already belongs to a KrakenKey account is refused; connect it with `GET /auth/connect` instead. Any other value returns `400`.
+**Query Parameters**: `source` (optional): `microsoft` skips the login page and goes straight to Microsoft (work, school or personal accounts). A first Microsoft sign-in creates the KrakenKey account. A Microsoft account whose email already belongs to a KrakenKey account is refused; connect it with `GET /auth/connect` instead. Any other value returns `400`. `ref` (optional): as for `GET /auth/register`.
 
 **Authentication**: None
 
@@ -1613,7 +1615,7 @@ Update a user. Accessible to the user themselves or admins. Only an admin can ch
 
 ### DELETE /users/:id
 
-Delete a user account. Cascades: revokes all certificates, deletes domains, anonymizes feedback, deletes API keys.
+Delete a user account. Cascades: revokes all certificates, deletes domains, anonymizes feedback, deletes API keys. The sign-in account (email address, password, authenticators) is deleted shortly after.
 
 Accessible to the user themselves or admins.
 

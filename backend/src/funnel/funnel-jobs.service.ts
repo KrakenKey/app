@@ -211,7 +211,7 @@ export function weeklyDigestText(users: User[], now: Date): string {
       now.getTime() - u.createdAt.getTime() > STALLED_AFTER_DAYS * DAY_MS;
     return [
       `${stalled ? 'STALLED ' : ''}${u.username} <${u.email}> (id ${u.id})`,
-      `  signed up ${stamp(u.createdAt)} | domain added ${stamp(u.firstDomainAddedAt)} | verified ${stamp(u.firstDomainVerifiedAt)} | cert ${stamp(u.firstCertIssuedAt)} | renewed ${stamp(u.firstCertRenewedAt)} | paid ${stamp(u.firstPaidAt)}`,
+      `  signed up ${stamp(u.createdAt)} | source ${u.signupSource ?? 'unknown'} | domain added ${stamp(u.firstDomainAddedAt)} | verified ${stamp(u.firstDomainVerifiedAt)} | cert ${stamp(u.firstCertIssuedAt)} | renewed ${stamp(u.firstCertRenewedAt)} | paid ${stamp(u.firstPaidAt)}`,
     ].join('\n');
   });
   return [...header, ...lines].join('\n');

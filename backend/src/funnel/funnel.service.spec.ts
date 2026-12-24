@@ -265,5 +265,13 @@ describe('opsNotificationText', () => {
     expect(text).toContain('user id:          u1');
     expect(text).toContain('domain added:     2027-01-05T11:00:00.000Z');
     expect(text).toContain('domain verified:  no');
+    expect(text).toContain('source:           unknown');
+    expect(
+      opsNotificationText(
+        'account.signed_up',
+        {},
+        makeUser({ signupSource: 'reddit/my-post' }),
+      ),
+    ).toContain('source:           reddit/my-post');
   });
 });

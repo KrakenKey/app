@@ -2,6 +2,7 @@ import React, { createContext, useState, useEffect } from 'react';
 import api from '../services/api';
 import axios from 'axios';
 import { API_ROUTES } from '@krakenkey/shared';
+import { withSignupSource } from '../utils/signupSource';
 import type {
   User,
   AuthCallbackResponse,
@@ -96,14 +97,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
    * Redirects user to the backend login endpoint to start the SSO flow.
    */
   const login = () => {
-    window.location.href = `${api.defaults.baseURL}/auth/login`;
+    window.location.href = withSignupSource(
+      `${api.defaults.baseURL}/auth/login`,
+    );
   };
 
   /**
    * Redirects user to the backend registration endpoint to start the SSO flow.
    */
   const register = () => {
-    window.location.href = `${api.defaults.baseURL}/auth/register`;
+    window.location.href = withSignupSource(
+      `${api.defaults.baseURL}/auth/register`,
+    );
   };
 
   /**
@@ -111,7 +116,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
    * Microsoft instead of the login page, then back through /callback.
    */
   const loginWithMicrosoft = () => {
-    window.location.href = `${api.defaults.baseURL}${API_ROUTES.AUTH.LOGIN}?source=microsoft`;
+    window.location.href = withSignupSource(
+      `${api.defaults.baseURL}${API_ROUTES.AUTH.LOGIN}?source=microsoft`,
+    );
   };
 
   /**

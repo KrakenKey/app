@@ -95,6 +95,7 @@ Set `KK_DNS_PROVIDER` to select which provider handles DNS-01 ACME challenges. O
 | `KK_AUTHENTIK_HEALTH_URL` | No | — | URL the `/health/readiness` Authentik check fetches instead of the issuer's OIDC discovery document, for example `http://authentik-server:9000/-/health/ready/` when the API and Authentik share a private network. Any 2xx response counts as up. Keeps readiness checks off the public hostname; login and token validation still use `KK_AUTHENTIK_ISSUER_URL` |
 | `KK_AUTHENTIK_CLIENT_ID` | Yes | — | OAuth2 client ID from Authentik provider configuration |
 | `KK_AUTHENTIK_CLIENT_SECRET` | Yes | — | OAuth2 client secret from Authentik provider configuration |
+| `KK_AUTHENTIK_ACCOUNT_DELETION_CLIENT_ID` | No | — | Client ID of the Authentik provider that may delete customers' sign-in accounts (`krakenkey-account-deletion`). It uses the client credentials grant with `KK_AUTHENTIK_CLIENT_SECRET` and the scope `goauthentik.io/api`. When unset, deleting a KrakenKey account keeps the Authentik user |
 | `KK_AUTHENTIK_REDIRECT_URI` | Yes | — | OAuth2 callback URL pointing to your API (e.g. `https://api-dev.krakenkey.io/auth/callback`) |
 | `KK_AUTHENTIK_POST_ENROLLMENT_REDIRECT` | Yes | — | Where to redirect after user enrollment (e.g. `https://api-dev.krakenkey.io/auth/login`) |
 | `KK_GITHUB_OIDC_AUDIENCE` | No | `https://api.krakenkey.io` | Audience GitHub OIDC tokens must be issued for. Set it to this environment's API URL on dev and self-hosted installs, and use the same value as the Action's `oidc-audience` input |

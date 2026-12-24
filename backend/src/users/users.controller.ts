@@ -100,10 +100,21 @@ export class UsersController {
   @ApiParam({ name: 'id', description: 'User ID' })
   @ApiResponse({
     status: 200,
-    description: 'User and all associated data deleted',
+    description:
+      'User and all associated data deleted. The sign-in account is deleted shortly after.',
   })
   @ApiResponse({ status: 403, description: 'Access denied' })
   @ApiResponse({ status: 404, description: 'User not found' })
+  @ApiResponse({
+    status: 409,
+    description:
+      'The user owns an organization, or a marketplace bills the subscription',
+  })
+  @ApiResponse({
+    status: 503,
+    description:
+      'The Stripe subscription could not be canceled; nothing was deleted',
+  })
   @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_WRITE)
   remove(@Param('id') id: string, @Request() req: RequestWithUser) {
     if (req.user.userId !== id && !isAdmin(req.user)) {

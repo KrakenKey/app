@@ -40,7 +40,7 @@ export class ProbeScanResult {
   @Column()
   probeId: string;
 
-  @ManyToOne(() => Probe)
+  @ManyToOne(() => Probe, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'probeId' })
   probe: Probe;
 

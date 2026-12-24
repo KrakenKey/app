@@ -466,7 +466,8 @@ test.describe('Organizations — invitations', () => {
 
     await page.goto(`/invitation#token=${TOKEN}`);
     // The API client sends an expired session to the home page
-    await page.waitForURL(/localhost:\d+\/$/);
+    await expect(page).toHaveURL(/localhost:\d+\/$/);
+    await expect(page.getByRole('button', { name: 'Login' })).toBeVisible();
     // Authentik sends the browser back here after the sign-in
     await page.goto('/auth/callback?code=test_auth_code');
 

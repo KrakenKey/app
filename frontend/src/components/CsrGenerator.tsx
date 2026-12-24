@@ -29,6 +29,7 @@ import {
   validateEmail,
   validateDomainAuthorization,
 } from '../utils/csrValidation';
+import { copyToClipboard } from '../utils/clipboard';
 import { toast } from '../utils/toast';
 import { Card } from './ui/Card';
 import { Button } from './ui/Button';
@@ -212,11 +213,15 @@ export default function CsrGenerator({
     toast.success('Private key downloaded');
   };
 
-  const handleCopyPrivateKey = () => {
+  const handleCopyPrivateKey = async () => {
     if (!privateKeyPem) return;
-    navigator.clipboard.writeText(privateKeyPem);
-    toast.success('Private key copied to clipboard');
-    toast.info('Remember to securely delete from clipboard history');
+    const copied = await copyToClipboard(
+      privateKeyPem,
+      'Private key copied to clipboard',
+    );
+    if (copied) {
+      toast.info('Remember to securely delete from clipboard history');
+    }
   };
 
   const handleContinue = () => {

@@ -23,6 +23,23 @@ export default defineConfig({
       use: { ...devices['Pixel 7'] },
       testMatch: /mobile\.spec/,
     },
+    // Run with `yarn test:e2e:browsers`; install them first with
+    // `npx playwright install firefox webkit`.
+    {
+      name: 'firefox',
+      use: { ...devices['Desktop Firefox'] },
+      testIgnore: /mobile\.spec/,
+    },
+    {
+      name: 'webkit',
+      use: { ...devices['Desktop Safari'] },
+      testIgnore: /mobile\.spec/,
+    },
+    {
+      name: 'mobile-webkit',
+      use: { ...devices['iPhone 15'] },
+      testMatch: /mobile\.spec/,
+    },
   ],
   webServer: {
     command: 'yarn dev',

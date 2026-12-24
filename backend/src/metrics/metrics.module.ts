@@ -14,6 +14,7 @@ import { QueueMetricsService } from './queue-metrics.service';
       { name: 'orgDissolution' },
       { name: 'notifications' },
       { name: 'reportScan' },
+      { name: 'signInDeletion' },
     ),
   ],
   controllers: [MetricsController],

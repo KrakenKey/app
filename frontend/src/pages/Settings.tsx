@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { isAxiosError } from 'axios';
 import { Settings as SettingsIcon, AlertTriangle, Pencil } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import api from '../services/api';
@@ -178,8 +179,14 @@ const Settings: React.FC = () => {
     setDeleting(true);
     try {
       await deleteAccount();
-    } catch {
-      toast.error('Failed to delete account');
+    } catch (err) {
+      // The API says what to do first, e.g. for an organization's owner
+      const message: unknown = isAxiosError(err)
+        ? err.response?.data?.message
+        : undefined;
+      toast.error(
+        typeof message === 'string' ? message : 'Failed to delete account',
+      );
       setDeleting(false);
     }
   };
@@ -381,7 +388,9 @@ const Settings: React.FC = () => {
           <p className="text-sm text-text-muted mb-4">
             Deleting your account is permanent. All certificates will be
             revoked, and all domains, API keys, and associated data will be
-            removed.
+            removed, along with the email address and password you sign in with.
+            A paid plan is canceled right away, without a refund for the rest of
+            the billing period.
           </p>
           {!showDeleteConfirm ? (
             <Button variant="danger" onClick={() => setShowDeleteConfirm(true)}>

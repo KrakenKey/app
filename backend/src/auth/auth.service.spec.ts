@@ -401,6 +401,81 @@ describe('AuthService', () => {
       );
     });
 
+    describe('signup source', () => {
+      const login = async (state: string, cookie: string) => {
+        global.fetch = jest.fn().mockResolvedValue({
+          ok: true,
+          json: async () => ({
+            access_token: 'at',
+            id_token: buildIdToken({
+              sub: 'sub-123',
+              preferred_username: 'alice',
+              email: 'alice@example.com',
+            }),
+          }),
+        });
+        mockUserRepo.findOne.mockResolvedValue(null);
+        mockUserRepo.create.mockImplementation((u: object) => u);
+        await service.handleCallback('code', state, cookie);
+      };
+
+      it.each(['register', 'login', 'microsoft'])(
+        'carries ref through the OAuth state to the new account (%s)',
+        async (via) => {
+          const { url, state: cookie } =
+            via === 'register'
+              ? service.getRegisterRedirect('Reddit/SC081 post')
+              : service.getLoginRedirect(
+                  via === 'microsoft' ? 'microsoft' : undefined,
+                  'Reddit/SC081 post',
+                );
+          // Authentik follows `next`, then returns the state unchanged
+          const next = new URL(url).searchParams.get('next');
+          const returned = new URL(
+            next ?? url,
+            'https://auth.example.com',
+          ).searchParams.get('state')!;
+
+          expect(cookie).toHaveLength(64); // the cookie holds no source
+          expect(returned).toBe(`${cookie}.reddit/sc081-post`);
+
+          await login(returned, cookie);
+          expect(mockUserRepo.create).toHaveBeenCalledWith(
+            expect.objectContaining({ signupSource: 'reddit/sc081-post' }),
+          );
+        },
+      );
+
+      it('is null without a ref', async () => {
+        await login(validState, validState);
+        expect(mockUserRepo.create).toHaveBeenCalledWith(
+          expect.objectContaining({ signupSource: null }),
+        );
+      });
+
+      it('cleans a source edited on the way back', async () => {
+        await login(`${validState}.<b>X</b>${'y'.repeat(300)}`, validState);
+        const { signupSource } = mockUserRepo.create.mock.calls.at(-1)[0];
+        expect(signupSource).toMatch(/^[a-z0-9._/-]{1,64}$/);
+      });
+
+      it('still refuses a state whose nonce does not match', async () => {
+        for (const state of [`${'b'.repeat(64)}.reddit`, '.reddit', '.']) {
+          await expect(
+            service.handleCallback('code', state, validState),
+          ).rejects.toThrow(UnauthorizedException);
+        }
+        // ?state=a&state=b arrives as an array
+        await expect(
+          service.handleCallback(
+            'code',
+            [validState] as unknown as string,
+            validState,
+          ),
+        ).rejects.toThrow(UnauthorizedException);
+      });
+    });
+
     it('skips user creation when the user already exists', async () => {
       const payload = {
         sub: 'sub-123',
