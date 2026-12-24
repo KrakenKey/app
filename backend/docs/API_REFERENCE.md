@@ -615,6 +615,8 @@ Scope (`certs:renew`), roles, API key limits and rate limit category are the sam
 }
 ```
 
+**Restarting a failed certificate.** A `failed` certificate with `managedBy: "connector"` is issued again when `csrPem` is sent. The response is the one above, and the checks and plan limits are those of [retry](#post-certstlsidretry), but the new CSR is used: the connector no longer has the key of the one that failed. The names must equal the certificate's. `certs:renew` is enough. This works once an hour for each certificate; sooner gets `409` with the time from which it works again. While it keeps failing, the owner gets at most one failure email a day.
+
 **Query parameters:**
 
 | Name | Type | Default | Description |
@@ -672,7 +674,7 @@ After a failed renewal, `ifDue=true` also skips as `not_due` until the next auto
 }
 ```
 
-**Errors:** `400` when the certificate is `pending`, `issuing`, `failed`, `revoking` or `revoked`, has no stored CSR and none was sent, or the CSR is invalid or has other names; `404` when it doesn't exist or the API key can't see it; `409` when a renewal of it is already running or waiting (status `renewing`, without `ifDue`), when another request started one at the same moment, or when another request completed the `awaiting_csr` certificate; `402` only when completing an `awaiting_csr` certificate; `429` past the `renewal` rate limit.
+**Errors:** `400` when the certificate is `pending`, `issuing`, `failed` (unless a connector restarts it, see above), `revoking` or `revoked`, has no stored CSR and none was sent, or the CSR is invalid or has other names; `404` when it doesn't exist or the API key can't see it; `409` when a renewal of it is already running or waiting (status `renewing`, without `ifDue`), when another request started one at the same moment, or when another request completed the `awaiting_csr` certificate, or when a connector restarted the `failed` certificate less than an hour ago; `402` only when completing an `awaiting_csr` certificate or restarting a `failed` one; `429` past the `renewal` rate limit.
 
 A request whose job is lost (for example Redis lost its data, or the job stalled more often than the worker allows) doesn't stay in flight for good. After 30 minutes with no waiting, active or delayed job, a renewal is queued again, keeping its current certificate meanwhile, at most twice; the third time it loses its job it is stopped and recorded as a failed renewal (`issued` with `renewalFailedAt`, or `failed` once the certificate has expired). A new certificate goes to `failed` with a `failureReason` saying it was interrupted and the usual failure email, so `POST /certs/tls/:id/retry` works.
 

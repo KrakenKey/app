@@ -107,6 +107,8 @@ export const QUEUE_ADD_TIMEOUT_MS = 10_000;
 export const STUCK_AFTER_MS = 30 * 60_000;
 /** A renewal recovered this many times is marked failed, not re-queued. */
 export const MAX_RECOVERIES = 3;
+/** How often a connector may restart a failed certificate. */
+export const CONNECTOR_RESTART_INTERVAL_MS = 60 * 60_000;
 /** At most one renewal-failed email per certificate in this interval. */
 export const RENEWAL_FAILED_EMAIL_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const IN_FLIGHT_STATUSES: CertStatus[] = [
@@ -759,7 +761,8 @@ export class TlsService {
    * renew from a daily timer without re-issuing every day.
    *
    * An awaiting_csr certificate is issued for the first time instead; see
-   * completeAwaitingCsr.
+   * completeAwaitingCsr. A failed connector-managed certificate is issued
+   * again; see restartFailed.
    */
   async renew(
     id: number,
@@ -786,6 +789,14 @@ export class TlsService {
         };
       }
       throw new ConflictException(RENEWAL_IN_PROGRESS);
+    }
+
+    if (
+      cert.status === CertStatus.FAILED &&
+      cert.managedBy === 'connector' &&
+      options.csrPem
+    ) {
+      return this.restartFailed(cert, userId, options.csrPem);
     }
 
     if (cert.status !== CertStatus.ISSUED) {
@@ -881,21 +892,73 @@ export class TlsService {
       throw new BadRequestException('This certificate is waiting for a CSR');
     }
 
+    return this.issueWithCsr(cert, userId, csrPem, {
+      limits: { excludeCertId: cert.id },
+      conflict: 'This certificate is no longer waiting for a CSR',
+    });
+  }
+
+  /**
+   * Issues a failed connector-managed certificate again with the CSR its
+   * connector sends. A retry can't do that: it uses the stored CSR, and the
+   * connector throws the key away once the issuance has failed. The names
+   * must equal the certificate's, and the checks and plan limits are those
+   * of a retry.
+   *
+   * A connector tries on every check, which can be every minute, while the
+   * cause (a missing CNAME, a CAA record) may take someone days to fix. So
+   * it gets 409 until CONNECTOR_RESTART_INTERVAL_MS after its last restart.
+   */
+  private async restartFailed(
+    cert: TlsCrt,
+    userId: string,
+    csrPem: string,
+  ): Promise<RenewTlsCertResponse> {
+    const now = new Date();
+    const allowedAt =
+      (cert.lastRenewalAttemptAt?.getTime() ?? 0) +
+      CONNECTOR_RESTART_INTERVAL_MS;
+    if (allowedAt > now.getTime()) {
+      throw new ConflictException(
+        `This certificate failed a short time ago; its connector can request it again after ${new Date(allowedAt).toISOString()}`,
+      );
+    }
+    return this.issueWithCsr(cert, userId, csrPem, {
+      changes: { lastRenewalAttemptAt: now, recoveryCount: 0 },
+      conflict: 'This certificate changed state meanwhile; check its status',
+    });
+  }
+
+  /**
+   * Checks a connector's CSR like that of a new request, stores it and queues
+   * the issuance. Only while the certificate is still in the status it was
+   * read with, so one of two CSRs arriving at once wins.
+   */
+  private async issueWithCsr(
+    cert: TlsCrt,
+    userId: string,
+    csrPem: string,
+    opts: {
+      limits?: { excludeCertId?: number };
+      changes?: QueryDeepPartialEntity<TlsCrt>;
+      conflict: string;
+    },
+  ): Promise<RenewTlsCertResponse> {
     const csr = await this.csrUtilService.validateAndParse(csrPem);
-    if (!sameNames(certDnsNames(csr.parsed), cert.requestedNames ?? [])) {
+    if (!sameNames(certDnsNames(csr.parsed), certNames(cert))) {
       throw new BadRequestException('CSR names must match the certificate');
     }
 
     // A domain may have lost its verification since the certificate was created
-    await this.authorizeNames(userId, csr.domains);
+    await this.authorizeNames(cert.userId, csr.domains);
 
-    await this.enforceCertLimits(userId, { excludeCertId: cert.id });
+    await this.enforceCertLimits(userId, opts.limits);
 
-    // Only one CSR can complete it, even if two arrive at once
     const inFlightSince = new Date();
     const result = await this.TlsCrtRepository.update(
-      { id: cert.id, status: CertStatus.AWAITING_CSR },
+      { id: cert.id, status: cert.status },
       {
+        ...opts.changes,
         rawCsr: csr.raw,
         // ParsedCsr has `unknown` values, which QueryDeepPartialEntity rejects
         parsedCsr: csr.parsed as QueryDeepPartialEntity<ParsedCsr>,
@@ -904,11 +967,7 @@ export class TlsService {
         inFlightSince,
       },
     );
-    if (result?.affected === 0) {
-      throw new ConflictException(
-        'This certificate is no longer waiting for a CSR',
-      );
-    }
+    if (result?.affected === 0) throw new ConflictException(opts.conflict);
 
     await this.queueIssuance(cert.id, inFlightSince);
 
@@ -1764,7 +1823,8 @@ export class TlsService {
    * in place until then; that email goes out at most once per certificate
    * per day (claimRenewalFailedEmail), while the cert.failed alert goes to
    * opted-in channels on every failure. A failure that ends 'failed' is
-   * always emailed. Emails never throw (EmailService logs delivery
+   * always emailed, except that repeated failures of a connector's requests
+   * for one certificate share the same daily limit. Emails never throw (EmailService logs delivery
    * errors); an alert queuing error is passed on to the caller.
    */
   async notifyFailure(
@@ -1816,8 +1876,17 @@ export class TlsService {
             }),
           });
         }
-      } else {
+      } else if (cert.managedBy !== 'connector' || failure.renewal) {
         await this.emailService.sendCertFailed(ctx);
+      } else if (
+        // Its connector keeps requesting it until the cause is fixed: at
+        // most one email a day, as for a failing renewal
+        await this.claimRenewalFailedEmail(cert.id, failure.failedAt)
+      ) {
+        await this.emailService.sendCertFailed({
+          ...ctx,
+          retryBy: 'connector',
+        });
       }
     }
     await this.alerts.emit(owner?.id ?? cert.userId, 'cert.failed', {

@@ -322,6 +322,14 @@ describe('EmailService', () => {
       );
     });
 
+    it('sendCertFailed leaves the retry to the connector when there is one', async () => {
+      await service.sendCertFailed({ ...certCtx, retryBy: 'connector' });
+
+      const { text } = mockSendMail.mock.calls[0][0];
+      expect(text).toMatch(/Your connector requests the certificate again/);
+      expect(text).not.toMatch(/cert retry/);
+    });
+
     it.each([
       [undefined, /KrakenKey renews this certificate before then/],
       ['krakenkey', /KrakenKey renews this certificate before then/],

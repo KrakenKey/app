@@ -398,6 +398,8 @@ A customer-hosted connector can renew a certificate itself, so the private key n
 - For certificates KrakenKey renews, `renewAfter` is `expiresAt` minus the plan window, and only moves to `ariWindowStart` once `ariReplacementRequestedAt` is set, matching when the server actually renews.
 - The connector renews with `POST /certs/tls/:id/renew` and a body of `{"csrPem": "..."}` holding a CSR for a new key with the same names. The new CSR replaces the stored one. `?ifDue=true` treats the certificate as due once `renewAfter` has passed.
 
+- A certificate that ends `failed` (a first issuance that failed, or a renewal that failed after the certificate had expired) is requested again by the connector: `POST /certs/tls/:id/renew` with a new CSR issues it like a retry would, once an hour at most. So fixing the cause, such as a missing CNAME, is enough.
+
 `{"managedBy": null}` hands renewal back to KrakenKey, which then renews with the last CSR it stored.
 
 ### Pending Certificates
@@ -407,7 +409,7 @@ A connector can also issue a certificate the first time, so even the first key n
 1. `POST /certs/tls` with `{"names": ["example.com", "www.example.com"], "managedBy": "connector"}` (instead of `csrPem`). The names get the same checks a CSR's names get: verified domains, and the domain limits of the API key used. The certificate is created with status `awaiting_csr`, no CSR (`rawCsr` and `parsedCsr` are `null`), `requestedNames` set, `managedBy: "connector"` and `autoRenew: false`. Nothing is queued and nothing goes to the CA.
 2. The connector is given access to that certificate, for example with an API key limited to it (`allowedCertIds`, scopes `certs:read` and `certs:renew`). It sees the certificate as due: `renewAfter` is the creation time.
 3. The connector generates a key, builds a CSR for exactly the `requestedNames` (CN plus DNS SANs, any order and case) and sends it to `POST /certs/tls/:id/renew` as `{"csrPem": "..."}`. Without a CSR the response is `400` `This certificate is waiting for a CSR`; with different names it is `400` `CSR names must match the certificate`. The names are checked against the verified domains again, in case one lost its verification meanwhile.
-4. The CSR is stored and the certificate is issued like a new request: `pending` -> `issuing` -> `issued` through the issuance queue, with the usual `cert.issued` email and alert, or `failed` with a `failureReason` (and [retry](#retrying-failed-certificates) uses the connector's CSR). From then on it is an ordinary [connector-managed certificate](#connector-managed-certificates).
+4. The CSR is stored and the certificate is issued like a new request: `pending` -> `issuing` -> `issued` through the issuance queue, with the usual `cert.issued` email and alert, or `failed` with a `failureReason` (and the connector requests it again with a new CSR). From then on it is an ordinary [connector-managed certificate](#connector-managed-certificates).
 
 Limits: an `awaiting_csr` certificate counts toward the total active certificate limit and, since it is created that month, the monthly limit. It does not count toward concurrent pending requests, because nothing is in flight. When the connector completes it, the concurrent pending limit applies, and the certificate is not counted twice for the other two.
 
@@ -490,7 +492,7 @@ curl -X POST https://api.example.com/certs/tls/42/retry \
   -H "Authorization: Bearer $API_KEY"
 ```
 
-This re-queues the original CSR for another issuance attempt. For a [pending certificate](#pending-certificates) that failed, that is the CSR the connector sent.
+This re-queues the original CSR for another issuance attempt. For a [pending certificate](#pending-certificates) that failed, that is the CSR the connector sent, whose key the connector may have thrown away; leave the retry to the connector if one runs for it.
 
 On an `issued` certificate whose last renewal failed (`renewalFailedAt` set), retry renews it again instead, exactly like `POST /certs/tls/:id/renew`: status `renewing`, no plan limits, and `202` with `"queued": true` when it waits for a concurrent pending slot. A scoped API key needs `certs:issue` to retry a failed issuance and `certs:renew` to retry a failed renewal.
 

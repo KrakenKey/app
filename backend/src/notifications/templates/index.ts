@@ -370,12 +370,15 @@ export function certFailedTemplate(
   ctx: CertEmailContext,
   brand: EmailBranding,
 ): EmailContent {
+  const connector = ctx.retryBy === 'connector';
   return render(
     {
       tone: 'danger',
       label: 'Issuance failed',
       title: `We couldn't issue a certificate for ${ctx.commonName}`,
-      preheader: 'Automatic retries didn’t succeed. Check DNS, then retry.',
+      preheader: connector
+        ? 'Automatic retries didn’t succeed. Check DNS.'
+        : 'Automatic retries didn’t succeed. Check DNS, then retry.',
       blocks: [
         para(
           `Hi ${ctx.username}, we tried several times to issue your TLS certificate and each attempt failed.`,
@@ -386,10 +389,12 @@ export function certFailedTemplate(
           ['Error', ctx.errorMessage, true],
         ),
         para(
-          `Check that the \`_acme-challenge\` CNAME record for this domain is still in place, then retry from the dashboard or run \`krakenkey cert retry ${ctx.certId}\`.`,
+          connector
+            ? 'Check that the `_acme-challenge` CNAME record for this domain is still in place. Your connector requests the certificate again on its own, on one of its next checks.'
+            : `Check that the \`_acme-challenge\` CNAME record for this domain is still in place, then retry from the dashboard or run \`krakenkey cert retry ${ctx.certId}\`.`,
         ),
         button(
-          'Retry from dashboard',
+          connector ? 'Review certificate' : 'Retry from dashboard',
           `${brand.appUrl}/dashboard/certificates`,
         ),
       ],

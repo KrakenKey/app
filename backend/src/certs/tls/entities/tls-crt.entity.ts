@@ -132,7 +132,7 @@ export class TlsCrt {
 
   /**
    * When the owner was last emailed about a failed renewal that kept the
-   * certificate; at most one such email per day. Never returned by the API.
+   * certificate, or a connector's failed request; at most one per day. Never returned by the API.
    */
   @ApiHideProperty()
   @Column({ type: 'timestamp', nullable: true })
