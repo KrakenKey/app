@@ -269,6 +269,48 @@ export function certRenewal(
   };
 }
 
+/** The last scan KrakenKey's hosted probe made for you in one region. */
+export interface HostedCheckIn {
+  region: string;
+  /** Null when it has not scanned any of your endpoints yet. */
+  lastScanAt: string | null;
+}
+
+/**
+ * Hosted regions in use, for the probe check-ins. The API lists only the
+ * account's own probes, so these come from the latest scans. A region whose
+ * scans could not be loaded is left out: it isn't known when it last ran.
+ */
+export function hostedCheckIns(
+  input: Pick<
+    HealthInput,
+    'endpoints' | 'latestResults' | 'resultsUnavailable'
+  >,
+): HostedCheckIn[] {
+  const unavailable = new Set(input.resultsUnavailable);
+  const lastScans = new Map<string, string | null>();
+  const unknown = new Set<string>();
+  for (const ep of input.endpoints) {
+    if (!ep.isActive) continue;
+    for (const { region } of ep.hostedRegions ?? []) {
+      if (unavailable.has(ep.id)) {
+        unknown.add(region);
+        continue;
+      }
+      let last = lastScans.get(region) ?? null;
+      for (const r of input.latestResults[ep.id] ?? []) {
+        if (r.probeMode !== 'hosted' || r.probeRegion !== region) continue;
+        if (!last || new Date(r.scannedAt) > new Date(last)) last = r.scannedAt;
+      }
+      lastScans.set(region, last);
+    }
+  }
+  return [...lastScans]
+    .filter(([region, last]) => last || !unknown.has(region))
+    .map(([region, lastScanAt]) => ({ region, lastScanAt }))
+    .sort((a, b) => a.region.localeCompare(b.region));
+}
+
 /* ── The list ──────────────────────────────────────────────────────────── */
 
 export interface HealthInput {
@@ -292,9 +334,15 @@ export function computeAttention(input: HealthInput): AttentionItem[] {
   const now = input.now ?? Date.now();
   const window = renewalWindowDays(input.plan);
   const items: AttentionItem[] = [];
-  const certLink = '/dashboard/certificates';
-  const endpointLink = '/dashboard/endpoints';
-  const connectorsLink = '/dashboard/connectors';
+  // The connector limited to a certificate, or the list when none is.
+  const connectorLink = (certId: number) => {
+    const connector = input.connectors.find(
+      (c) => !c.revokedAt && c.allowedCertIds?.includes(certId),
+    );
+    return connector
+      ? { to: `/dashboard/connectors/${connector.id}`, linkLabel: 'Connector' }
+      : { to: '/dashboard/connectors', linkLabel: 'Connectors' };
+  };
 
   // Hosts covered by a live certificate: an expiring endpoint on one of
   // these is the certificate's problem and is listed once, there.
@@ -310,7 +358,7 @@ export function computeAttention(input: HealthInput): AttentionItem[] {
       kind: 'Certificate' as const,
       title: name,
       ref: `#${cert.id}`,
-      to: certLink,
+      to: `/dashboard/certificates?cert=${cert.id}`,
       linkLabel: 'View',
     };
 
@@ -361,13 +409,12 @@ export function computeAttention(input: HealthInput): AttentionItem[] {
           severity: 'notice',
           summary: "Waiting for its connector's CSR",
           detail: 'Add its id to the connector config to issue it',
-          to: connectorsLink,
-          linkLabel: 'Connectors',
+          ...connectorLink(cert.id),
         });
         break;
       case CertStatus.ISSUED: {
         const target = managed
-          ? { to: connectorsLink, linkLabel: 'Connectors' }
+          ? connectorLink(cert.id)
           : { action: { kind: 'renew' as const, certId: cert.id } };
         if (renewalFailed(cert)) {
           items.push({
@@ -427,7 +474,7 @@ export function computeAttention(input: HealthInput): AttentionItem[] {
       area: 'endpoints' as const,
       kind: 'Endpoint' as const,
       title: ep.port === 443 ? ep.host : `${ep.host}:${ep.port}`,
-      to: endpointLink,
+      to: `/dashboard/endpoints?endpoint=${ep.id}`,
       linkLabel: 'View',
     };
     if (s.state === 'unreachable') {
@@ -481,7 +528,7 @@ export function computeAttention(input: HealthInput): AttentionItem[] {
         ? `Offline, last reported ${formatRelative(probe.lastSeenAt, now)}`
         : 'Offline',
       detail: 'Endpoints it scans are not checked from its network',
-      to: endpointLink,
+      to: '/dashboard/endpoints',
       linkLabel: 'Endpoints',
     });
   }
@@ -552,7 +599,7 @@ export function computeAttention(input: HealthInput): AttentionItem[] {
       title: d.hostname,
       summary: 'DNS verification pending',
       detail: 'Add the TXT and CNAME records, then verify',
-      to: '/dashboard/domains',
+      to: `/dashboard/domains?domain=${d.id}`,
       linkLabel: 'Verify',
     });
   }

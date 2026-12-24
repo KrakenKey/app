@@ -75,6 +75,23 @@ describe('ToastManager', () => {
     vi.useRealTimers();
   });
 
+  it('shows the same message once, for as long as the newest one', () => {
+    vi.useFakeTimers();
+    toast.error('Bad gateway', 1000);
+    vi.advanceTimersByTime(900);
+    toast.error('Bad gateway', 1000);
+    toast.info('Bad gateway', 1000);
+    const container = document.getElementById('toast-container');
+    expect(container?.children.length).toBe(2);
+
+    // The first one's timer doesn't take the second one down.
+    vi.advanceTimersByTime(500);
+    expect(container?.children.length).toBe(2);
+    vi.advanceTimersByTime(800);
+    expect(container?.children.length).toBe(0);
+    vi.useRealTimers();
+  });
+
   it('reuses existing container for multiple toasts', () => {
     toast.info('First');
     toast.info('Second');

@@ -11,6 +11,7 @@ import {
   balancePanels,
   certRenewal,
   computeAttention,
+  hostedCheckIns,
   countByArea,
   estimatePanelHeight,
   fleetCounts,
@@ -274,6 +275,40 @@ describe('renewal window', () => {
     );
     expect(item.action).toBeUndefined();
     expect(item.to).toBe('/dashboard/connectors');
+  });
+
+  it('links each item to its own row or page', () => {
+    const items = computeAttention({
+      ...empty,
+      certs: [
+        cert({ id: 5, status: 'failed' }),
+        cert({ id: 7, status: 'awaiting_csr', managedBy: 'connector' }),
+      ],
+      endpoints: [{ id: 'e1', host: 'x.example', port: 443, isActive: true }],
+      latestResults: { e1: [{ connectionSuccess: false }] },
+      connectors: [
+        // A revoked connector no longer looks after the certificate.
+        {
+          id: 'old',
+          revokedAt: inDays(-1),
+          allowedCertIds: [7],
+        },
+        {
+          id: 'c1',
+          name: 'web-1',
+          enrolledAt: inDays(-9),
+          lastSeenAt: inDays(0),
+          allowedCertIds: [7],
+        },
+      ],
+      domains: [{ id: 'd1', hostname: 'a.example', isVerified: false }],
+    } as unknown as Parameters<typeof computeAttention>[0]);
+    expect(Object.fromEntries(items.map((i) => [i.id, i.to]))).toEqual({
+      'cert-5': '/dashboard/certificates?cert=5',
+      'cert-7': '/dashboard/connectors/c1',
+      'ep-e1': '/dashboard/endpoints?endpoint=e1',
+      'dom-d1': '/dashboard/domains?domain=d1',
+    });
   });
 });
 
@@ -864,5 +899,46 @@ describe('balancePanels', () => {
       left: ['attention', 'endpoints'],
       right: ['schedule', 'connectors'],
     });
+  });
+});
+
+describe('hostedCheckIns', () => {
+  const ep = (id: string, regions: string[], isActive = true) =>
+    ({
+      id,
+      isActive,
+      hostedRegions: regions.map((region) => ({ id: region, region })),
+    }) as unknown as Endpoint;
+  const scan = (probeRegion: string, days: number, probeMode = 'hosted') =>
+    ({ probeMode, probeRegion, scannedAt: inDays(days) }) as ProbeScanResult;
+
+  it('gives each region in use its newest hosted scan', () => {
+    expect(
+      hostedCheckIns({
+        endpoints: [
+          ep('a', ['us-east-1']),
+          ep('b', ['us-east-1', 'eu-west-1']),
+          ep('off', ['ap-south-1'], false),
+        ],
+        latestResults: {
+          a: [scan('us-east-1', -2), scan('us-east-1', -0.1, 'connected')],
+          b: [scan('us-east-1', -1)],
+          off: [scan('ap-south-1', -1)],
+        },
+      }),
+    ).toEqual([
+      { region: 'eu-west-1', lastScanAt: null },
+      { region: 'us-east-1', lastScanAt: inDays(-1) },
+    ]);
+  });
+
+  it('leaves out a region whose scans could not be loaded', () => {
+    expect(
+      hostedCheckIns({
+        endpoints: [ep('a', ['us-east-1'])],
+        latestResults: {},
+        resultsUnavailable: ['a'],
+      }),
+    ).toEqual([]);
   });
 });

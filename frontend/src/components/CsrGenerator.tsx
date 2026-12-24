@@ -13,7 +13,8 @@ import type {
   CsrSanFields,
   CsrPreviewData,
 } from '@krakenkey/shared';
-import { useDomains } from '../hooks/useDomains';
+import { useAsyncData } from '../hooks/useAsyncData';
+import { fetchDomains } from '../services/domainService';
 import {
   DEFAULT_KEY_TYPE,
   KEY_TYPE_OPTIONS,
@@ -46,7 +47,7 @@ export default function CsrGenerator({
   onCsrGenerated,
   onCancel,
 }: CsrGeneratorProps) {
-  const [compatible, setCompatible] = useState(true);
+  const [compatible] = useState(isBrowserCompatible);
 
   // Form state
   const [commonName, setCommonName] = useState('');
@@ -77,29 +78,16 @@ export default function CsrGenerator({
   const [privateKeySaved, setPrivateKeySaved] = useState(false);
 
   const {
-    verifiedDomains,
+    data: domains,
     loading: domainsLoading,
-    fetchDomains,
-  } = useDomains();
+    reload: reloadDomains,
+  } = useAsyncData(fetchDomains);
 
+  // Give the warning a moment before the "I saved it" checkbox appears.
   useEffect(() => {
-    if (!isBrowserCompatible()) {
-      setCompatible(false);
-      setError(
-        'Your browser does not support cryptographic operations. ' +
-          'Please upgrade to the latest version of Chrome, Firefox, Safari, or Edge.',
-      );
-    }
-    fetchDomains();
-  }, [fetchDomains]);
-
-  useEffect(() => {
-    if (showPrivateKeyModal) {
-      setShowSaveCheckbox(false);
-      setPrivateKeySaved(false);
-      const timer = setTimeout(() => setShowSaveCheckbox(true), 3000);
-      return () => clearTimeout(timer);
-    }
+    if (!showPrivateKeyModal) return;
+    const timer = setTimeout(() => setShowSaveCheckbox(true), 3000);
+    return () => clearTimeout(timer);
   }, [showPrivateKeyModal]);
 
   const handleGenerate = async () => {
@@ -157,7 +145,14 @@ export default function CsrGenerator({
       commonName.trim(),
       ...sanDnsNames.filter((d) => d.trim()),
     ];
-    const verifiedDomainNames = verifiedDomains.map((d) => d.hostname);
+    if (!domains) {
+      setError("Couldn't load your verified domains. Try again.");
+      void reloadDomains();
+      return;
+    }
+    const verifiedDomainNames = domains
+      .filter((d) => d.isVerified)
+      .map((d) => d.hostname);
     const authError = validateDomainAuthorization(
       allDomains,
       verifiedDomainNames,
@@ -189,6 +184,8 @@ export default function CsrGenerator({
       };
       setCsrPreview(preview);
       setPrivateKeyPem(result.privateKeyPem);
+      setShowSaveCheckbox(false);
+      setPrivateKeySaved(false);
       setShowPrivateKeyModal(true);
       toast.success('CSR generated successfully!');
     } catch (err) {
@@ -236,7 +233,8 @@ export default function CsrGenerator({
     return (
       <div className="max-w-3xl mx-auto">
         <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-4 mb-4 text-red-400">
-          {error}
+          Your browser does not support cryptographic operations. Please upgrade
+          to the latest version of Chrome, Firefox, Safari, or Edge.
         </div>
         <Button variant="secondary" onClick={onCancel}>
           Close

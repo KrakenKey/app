@@ -1,4 +1,4 @@
-import React, { createContext, useState, useEffect } from 'react';
+import React, { createContext, useState, useEffect, useCallback } from 'react';
 import api from '../services/api';
 import axios from 'axios';
 import { API_ROUTES } from '@krakenkey/shared';
@@ -70,6 +70,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
+  /**
+   * Forgets the token and user locally. Does not touch the Authentik session.
+   */
+  const clearSession = useCallback(() => {
+    localStorage.removeItem('access_token');
+    setUser(null);
+  }, []);
+
   // Auto-login: check if token exists and is still valid
   useEffect(() => {
     const checkAuth = async () => {
@@ -91,7 +99,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       setIsLoading(false);
     };
     checkAuth();
-  }, []);
+  }, [clearSession]);
 
   /**
    * Redirects user to the backend login endpoint to start the SSO flow.
@@ -191,14 +199,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     } finally {
       setIsLoading(false);
     }
-  };
-
-  /**
-   * Forgets the token and user locally. Does not touch the Authentik session.
-   */
-  const clearSession = () => {
-    localStorage.removeItem('access_token');
-    setUser(null);
   };
 
   /**

@@ -42,6 +42,7 @@ import {
   estimatePanelHeight,
   fleetCounts,
   greetingName,
+  hostedCheckIns,
   joinWords,
   loadFailures,
   renewalSchedule,
@@ -50,6 +51,7 @@ import {
   type FleetCounts,
   type HealthArea,
   type HealthSeverity,
+  type HostedCheckIn,
   type LoadState,
   type OverviewPanel,
   type RenewalSchedule,
@@ -851,7 +853,7 @@ function RenewalSchedulePanel({
                         }`}
                       />
                       <Link
-                        to="/dashboard/certificates"
+                        to={`/dashboard/certificates?cert=${r.id}`}
                         className="min-w-0 truncate text-[13px] text-text-secondary transition-colors hover:text-cyan-300"
                         title={r.name}
                       >
@@ -1048,11 +1050,13 @@ function ConnectorsPanel({
 function EndpointsPanel({
   counts,
   probes,
+  hosted,
   probesFailed,
   load,
 }: {
   counts: FleetCounts['endpoints'];
   probes: ProbeOption[];
+  hosted: HostedCheckIn[];
   probesFailed: boolean;
   load: PanelLoad;
 }) {
@@ -1147,7 +1151,7 @@ function EndpointsPanel({
           </p>
         </section>
       )}
-      {ready && probes.length > 0 && (
+      {ready && !probesFailed && probes.length + hosted.length > 0 && (
         <section aria-label="Probes">
           <h3 className="border-t border-border-subtle px-5 pt-3 pb-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-text-faint">
             Probe check-ins
@@ -1181,6 +1185,26 @@ function EndpointsPanel({
                 </li>
               );
             })}
+            {hosted.map((h) => (
+              <li
+                key={h.region}
+                className="flex items-center justify-between gap-3 px-5 py-2.5"
+              >
+                <span className="flex min-w-0 items-center gap-3">
+                  {/* Neutral: a last scan alone doesn't say it is healthy */}
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-slate-500" />
+                  <span className="truncate text-sm font-medium text-text">
+                    KrakenKey hosted
+                  </span>
+                  <span className="truncate text-xs text-text-muted">
+                    {h.region}
+                  </span>
+                </span>
+                <span className="shrink-0 text-xs text-text-secondary">
+                  {h.lastScanAt ? formatRelative(h.lastScanAt) : 'No scan yet'}
+                </span>
+              </li>
+            ))}
           </ul>
         </section>
       )}
@@ -1242,6 +1266,7 @@ export default function Overview() {
   const plan = (user as { plan?: string } | null)?.plan;
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [openedAt] = useState(() => Date.now());
 
   const fleet = useMemo(() => (data ? fleetCounts(data) : null), [data]);
   const kpis = useMemo(
@@ -1257,6 +1282,7 @@ export default function Overview() {
         : null,
     [fleet, counts, areas],
   );
+  const hosted = useMemo(() => (data ? hostedCheckIns(data) : []), [data]);
   const schedule = useMemo(
     () =>
       data
@@ -1280,17 +1306,19 @@ export default function Overview() {
       }),
       endpoints: estimatePanelHeight('endpoints', {
         rows: fleet.endpoints.total,
-        extra: data.probes.length,
+        extra: data.probes.length + hosted.length,
       }),
     });
-  }, [data, fleet, items, schedule]);
+  }, [data, fleet, hosted, items, schedule]);
 
   // Free-tier auto-renewal confirmation banner
   const autoRenewalConfirmedAt = (
     user as { autoRenewalConfirmedAt?: string | null } | null
   )?.autoRenewalConfirmedAt;
   const isPaidPlan = !!plan && plan !== 'free';
-  const sixMonthsAgo = new Date();
+  // Moves on with every check, so an open page doesn't show an old count.
+  const now = checkedAt?.getTime() ?? openedAt;
+  const sixMonthsAgo = new Date(now);
   sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
   const fourteenDaysFromLapse = autoRenewalConfirmedAt
     ? new Date(
@@ -1302,7 +1330,7 @@ export default function Overview() {
     !isPaidPlan &&
     (!autoRenewalConfirmedAt ||
       new Date(autoRenewalConfirmedAt) < sixMonthsAgo ||
-      (fourteenDaysFromLapse && fourteenDaysFromLapse <= new Date()));
+      (fourteenDaysFromLapse && fourteenDaysFromLapse.getTime() <= now));
 
   const daysUntilLapse = autoRenewalConfirmedAt
     ? Math.max(
@@ -1310,7 +1338,7 @@ export default function Overview() {
         Math.ceil(
           (new Date(autoRenewalConfirmedAt).getTime() +
             6 * 30 * 86_400_000 -
-            Date.now()) /
+            now) /
             86_400_000,
         ),
       )
@@ -1519,6 +1547,7 @@ export default function Overview() {
                       <EndpointsPanel
                         counts={fleet.endpoints}
                         probes={data.probes}
+                        hosted={hosted}
                         probesFailed={status.probes === 'failed'}
                         load={panelLoad('endpoints')}
                       />

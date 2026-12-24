@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../test/mocks/server';
@@ -20,6 +21,7 @@ function renderPage() {
 
 describe('SharedReport', () => {
   beforeEach(() => localStorage.clear());
+  afterEach(() => void vi.useRealTimers());
 
   it('renders the report read-only without a login', async () => {
     let auth: string | null = 'unset';
@@ -87,5 +89,65 @@ describe('SharedReport', () => {
     expect(
       await screen.findByText('This link has expired or was revoked'),
     ).toBeInTheDocument();
+  });
+
+  it('keeps a running report through a failed check, until it is revoked', async () => {
+    // The mocked API answers in real time, whatever the page's clock says.
+    const realTimeout = globalThis.setTimeout;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const passTimeUntil = async (done: () => boolean) => {
+      for (let i = 0; i < 50 && !done(); i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(500);
+          await new Promise((resolve) => realTimeout(resolve, 5));
+        });
+      }
+      expect(done()).toBe(true);
+    };
+    let status = 200;
+    let calls = 0;
+    server.use(
+      http.get(`${API_URL}/public/reports/:token`, () => {
+        calls++;
+        return status === 200
+          ? HttpResponse.json({ ...mockPublicReport, status: 'running' })
+          : HttpResponse.json({ statusCode: status }, { status });
+      }),
+    );
+    renderPage();
+    await screen.findByText('Client sites');
+
+    status = 502;
+    // Past the failed check, and the one after it
+    await passTimeUntil(() => calls > 2);
+    expect(screen.getByText('Client sites')).toBeInTheDocument();
+
+    status = 404;
+    await passTimeUntil(
+      () => !!screen.queryByText('This link has expired or was revoked'),
+    );
+    const before = calls;
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(calls).toBe(before);
+  });
+
+  it('does not call a link revoked because a request failed', async () => {
+    let down = true;
+    server.use(
+      http.get(`${API_URL}/public/reports/:token`, () =>
+        down
+          ? HttpResponse.json({ statusCode: 502 }, { status: 502 })
+          : HttpResponse.json(mockPublicReport),
+      ),
+    );
+    renderPage();
+    expect(
+      await screen.findByText("Couldn't load this report"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/expired or was revoked/)).toBeNull();
+
+    down = false;
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Client sites')).toBeInTheDocument();
   });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { FileBarChart, Play } from 'lucide-react';
 import axios from 'axios';
@@ -8,6 +8,7 @@ import {
   normalizePlan,
   type ReportListItem,
 } from '@krakenkey/shared';
+import { useAsyncData, useReloadWhile } from '../hooks/useAsyncData';
 import { useAuth } from '../hooks/useAuth';
 import {
   countDistinctHosts,
@@ -20,6 +21,7 @@ import {
   Card,
   EmptyState,
   Input,
+  LoadError,
   PageHeader,
   Textarea,
 } from '../components/ui';
@@ -54,7 +56,8 @@ export function ReportCounts({ report }: { report: ReportListItem }) {
 export default function Reports() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const [reports, setReports] = useState<ReportListItem[] | null>(null);
+  const loadState = useAsyncData(fetchReports);
+  const { data: reports, loading, error: loadError, reload } = loadState;
   const [hostsText, setHostsText] = useState('');
   const [name, setName] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -65,26 +68,10 @@ export default function Reports() {
   const count = countDistinctHosts(lines);
   const overLimit = count > limit;
 
-  const load = useCallback(async () => {
-    try {
-      setReports(await fetchReports());
-    } catch {
-      setReports((prev) => prev ?? []);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const anyRunning = reports?.some(
+  const anyRunning = !!reports?.some(
     (r) => r.status === 'pending' || r.status === 'running',
   );
-  useEffect(() => {
-    if (!anyRunning) return;
-    const timer = setInterval(() => void load(), POLL_MS);
-    return () => clearInterval(timer);
-  }, [anyRunning, load]);
+  useReloadWhile(anyRunning, loadState, POLL_MS);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -119,7 +106,6 @@ export default function Reports() {
       <PageHeader
         title="Reports"
         description="Check TLS health across a list of sites: expiry, issuer, hostname coverage, chain problems and reachability."
-        icon={<FileBarChart className="w-6 h-6" />}
       />
 
       <Card className="mb-8">
@@ -171,7 +157,15 @@ export default function Reports() {
       </Card>
 
       <h2 className="text-sm font-medium text-zinc-400 mb-3">Past reports</h2>
-      {reports === null ? (
+      {!reports && loadError ? (
+        <Card>
+          <LoadError
+            what="your reports"
+            onRetry={() => void reload()}
+            loading={loading}
+          />
+        </Card>
+      ) : !reports ? (
         <div className="text-sm text-zinc-500">Loading reports...</div>
       ) : reports.length === 0 ? (
         <Card>

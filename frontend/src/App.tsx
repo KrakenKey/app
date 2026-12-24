@@ -1,15 +1,8 @@
-import {
-  BrowserRouter,
-  Routes,
-  Route,
-  Navigate,
-  Outlet,
-} from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { AuthProvider } from './context/AuthContext';
 import { ConfirmProvider } from './context/ConfirmContext';
 import { useAuth } from './hooks/useAuth';
-import { DomainsProvider } from './context/DomainsContext';
 import { DashboardLayout } from './layouts/DashboardLayout';
 import { PageBoundary } from './components/PageBoundary';
 import { lazyPage } from './utils/lazyPage';
@@ -81,14 +74,7 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       >
-        <Route
-          path="/dashboard"
-          element={
-            <DomainsProvider>
-              <Outlet />
-            </DomainsProvider>
-          }
-        >
+        <Route path="/dashboard">
           <Route index element={<Overview />} />
           <Route path="domains" element={<DomainManagement />} />
           <Route path="certificates" element={<CertificateManagement />} />

@@ -101,7 +101,7 @@ describe('Overview', () => {
     const critical = await screen.findByRole('region', { name: 'Critical' });
     expect(
       within(critical).getByRole('link', { name: 'example.com' }),
-    ).toHaveAttribute('href', '/dashboard/certificates');
+    ).toHaveAttribute('href', '/dashboard/certificates?cert=1');
     expect(within(critical).getByText('Issuance failed')).toBeInTheDocument();
 
     await userEvent.click(

@@ -1,11 +1,4 @@
-import {
-  useState,
-  useEffect,
-  useCallback,
-  lazy,
-  Fragment,
-  Suspense,
-} from 'react';
+import { useState, useCallback, lazy, Fragment, Suspense } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Shield,
@@ -40,7 +33,9 @@ import { copyToClipboard } from '../utils/clipboard';
 import { downloadPem } from '../utils/download';
 import { usePolling } from '../hooks/usePolling';
 import { useActionSet } from '../hooks/useActionSet';
+import { useAsyncData } from '../hooks/useAsyncData';
 import { useConfirm } from '../hooks/useConfirm';
+import { useLinkedRow } from '../hooks/useLinkedRow';
 import * as certService from '../services/certificateService';
 import { LoadErrorBoundary } from './PageBoundary';
 import { CertificateDeployments } from './connectors/CertificateDeployments';
@@ -54,6 +49,7 @@ import { Textarea } from './ui/Textarea';
 import { Table, TableHeader, TableRow, TableHead, TableCell } from './ui/Table';
 import { PageHeader } from './ui/PageHeader';
 import { EmptyState } from './ui/EmptyState';
+import { LoadError } from './ui/LoadError';
 import { Switch } from './ui/Switch';
 
 /**
@@ -70,9 +66,14 @@ const requestModeCardClass = (selected: boolean) =>
       : 'border-border-strong/70 hover:border-border-strong hover:bg-white/[0.02]'
   }`;
 
+/** Requests the CA is still working on; the page follows them. */
+const IN_PROGRESS: TlsCert['status'][] = [
+  CertStatus.PENDING,
+  CertStatus.ISSUING,
+  CertStatus.RENEWING,
+];
+
 export default function CertificateManagement() {
-  const [certs, setCerts] = useState<TlsCert[]>([]);
-  const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [csrPem, setCsrPem] = useState('');
   const [showCsrGenerator, setShowCsrGenerator] = useState(false);
@@ -98,17 +99,24 @@ export default function CertificateManagement() {
 
   const { add: addPollingId, remove: removePollingId } = pollingIds;
 
+  const {
+    data: certs,
+    loading,
+    error: loadError,
+    reload,
+    update: updateCerts,
+  } = useAsyncData(certService.fetchCertificates, {
+    onLoaded: (data) =>
+      data
+        .filter((c) => IN_PROGRESS.includes(c.status))
+        .forEach((c) => startPolling(c.id)),
+  });
+
   const pollFn = useCallback(
     async (certId: number): Promise<boolean> => {
       try {
         const updated = await certService.fetchCertificate(certId);
-
-        let wasRenewing = false;
-        setCerts((prev) => {
-          const previousCert = prev.find((c) => c.id === certId);
-          wasRenewing = previousCert?.status === CertStatus.RENEWING;
-          return prev.map((c) => (c.id === certId ? updated : c));
-        });
+        updateCerts((prev) => prev.map((c) => (c.id === certId ? updated : c)));
 
         if (
           updated.status === CertStatus.ISSUED ||
@@ -124,7 +132,7 @@ export default function CertificateManagement() {
             );
           } else if (updated.status === CertStatus.ISSUED) {
             toast.success(
-              wasRenewing
+              updated.renewalCount > 0
                 ? `Certificate #${certId} has been renewed!`
                 : `Certificate #${certId} has been issued!`,
             );
@@ -140,7 +148,7 @@ export default function CertificateManagement() {
         return true; // stop polling on error
       }
     },
-    [removePollingId],
+    [removePollingId, updateCerts],
   );
 
   const polling = usePolling<number>(pollFn, 5000);
@@ -152,31 +160,6 @@ export default function CertificateManagement() {
     },
     [addPollingId, polling],
   );
-
-  const fetchCerts = useCallback(async () => {
-    try {
-      setLoading(true);
-      const data = await certService.fetchCertificates();
-      setCerts(data);
-      data.forEach((cert) => {
-        if (
-          cert.status === CertStatus.PENDING ||
-          cert.status === CertStatus.ISSUING ||
-          cert.status === CertStatus.RENEWING
-        ) {
-          startPolling(cert.id);
-        }
-      });
-    } catch (error) {
-      console.error('Failed to fetch certificates:', error);
-    } finally {
-      setLoading(false);
-    }
-  }, [startPolling]);
-
-  useEffect(() => {
-    fetchCerts();
-  }, [fetchCerts]);
 
   const handleSubmitCsr = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -192,7 +175,7 @@ export default function CertificateManagement() {
       toast.success(`Certificate request #${response.id} submitted!`);
       setCsrPem('');
       setRequestOpen(false);
-      await fetchCerts();
+      await reload();
     } catch (error) {
       console.error('Failed to submit CSR:', error);
     } finally {
@@ -224,7 +207,7 @@ export default function CertificateManagement() {
       );
       setNamesText('');
       setRequestOpen(false);
-      await fetchCerts();
+      await reload();
     } catch (error) {
       // The API client already shows the server's message.
       console.error('Failed to create pending certificate:', error);
@@ -247,7 +230,7 @@ export default function CertificateManagement() {
           ? `Certificate #${cert.id} renewal queued. It starts when one of your other requests finishes.`
           : `Certificate #${cert.id} renewal initiated!`,
       );
-      setCerts((prev) =>
+      updateCerts((prev) =>
         prev.map((c) =>
           c.id === cert.id
             ? { ...c, status: response.status as TlsCert['status'] }
@@ -267,7 +250,7 @@ export default function CertificateManagement() {
       retrying.add(cert.id);
       const response = await certService.retryCertificate(cert.id);
       toast.success(`Certificate #${cert.id} retry initiated!`);
-      setCerts((prev) =>
+      updateCerts((prev) =>
         prev.map((c) =>
           c.id === cert.id
             ? { ...c, status: response.status as TlsCert['status'] }
@@ -302,7 +285,7 @@ export default function CertificateManagement() {
       revoking.add(cert.id);
       const response = await certService.revokeCertificate(cert.id);
       toast.success(`Certificate #${cert.id} has been revoked.`);
-      setCerts((prev) =>
+      updateCerts((prev) =>
         prev.map((c) =>
           c.id === cert.id
             ? { ...c, status: response.status as TlsCert['status'] }
@@ -335,7 +318,7 @@ export default function CertificateManagement() {
       deleting.add(cert.id);
       await certService.deleteCertificate(cert.id);
       toast.success(`Certificate #${cert.id} has been deleted.`);
-      setCerts((prev) => prev.filter((c) => c.id !== cert.id));
+      updateCerts((prev) => prev.filter((c) => c.id !== cert.id));
     } catch (error) {
       console.error('Failed to delete certificate:', error);
     } finally {
@@ -346,14 +329,14 @@ export default function CertificateManagement() {
   const handleToggleAutoRenew = async (cert: TlsCert) => {
     const newValue = !cert.autoRenew;
     togglingAutoRenew.add(cert.id);
-    setCerts((prev) =>
+    updateCerts((prev) =>
       prev.map((c) => (c.id === cert.id ? { ...c, autoRenew: newValue } : c)),
     );
     try {
       await certService.updateCertificate(cert.id, { autoRenew: newValue });
     } catch (error) {
       console.error('Failed to toggle auto-renew:', error);
-      setCerts((prev) =>
+      updateCerts((prev) =>
         prev.map((c) =>
           c.id === cert.id ? { ...c, autoRenew: cert.autoRenew } : c,
         ),
@@ -379,6 +362,35 @@ export default function CertificateManagement() {
     }
   };
 
+  const requestButton = (
+    <Button
+      variant="primary"
+      icon={<Plus className="w-4 h-4" />}
+      onClick={() => setRequestOpen(true)}
+    >
+      Request certificate
+    </Button>
+  );
+
+  if (!certs) {
+    return (
+      <div>
+        <PageHeader title="Certificates" />
+        {loadError ? (
+          <Card>
+            <LoadError
+              what="your certificates"
+              onRetry={() => void reload()}
+              loading={loading}
+            />
+          </Card>
+        ) : (
+          <p className="text-zinc-400">Loading certificates...</p>
+        )}
+      </div>
+    );
+  }
+
   const attentionCount = certs.filter(certNeedsAttention).length;
   const connectorCount = certs.filter(
     (c) => c.managedBy === 'connector',
@@ -391,34 +403,11 @@ export default function CertificateManagement() {
         : true,
   );
 
-  const requestButton = (
-    <Button
-      variant="primary"
-      icon={<Plus className="w-4 h-4" />}
-      onClick={() => setRequestOpen(true)}
-    >
-      Request certificate
-    </Button>
-  );
-
-  if (loading) {
-    return (
-      <div>
-        <PageHeader
-          title="Certificates"
-          icon={<Shield className="w-6 h-6" />}
-        />
-        <p className="text-zinc-400">Loading certificates...</p>
-      </div>
-    );
-  }
-
   return (
     <div>
       <PageHeader
         title="Certificates"
         description="Every certificate on your account, its expiry, and how it renews."
-        icon={<Shield className="w-6 h-6" />}
         actions={
           <>
             <Button
@@ -1218,7 +1207,15 @@ function CertTable({
 }: CertTableProps) {
   const [sortField, setSortField] = useState<SortField>('cn');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
-  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const linked = useLinkedRow('cert');
+  const [expandedId, setExpandedId] = useState<number | null>(
+    linked.linkedId ? Number(linked.linkedId) : null,
+  );
+
+  const toggleRow = (id: number) => {
+    setExpandedId((open) => (open === id ? null : id));
+    linked.clear();
+  };
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -1294,8 +1291,11 @@ function CertTable({
           return (
             <Fragment key={cert.id}>
               <TableRow
-                className={`cursor-pointer ${expanded ? 'bg-white/[0.025]' : ''}`}
-                onClick={() => setExpandedId(expanded ? null : cert.id)}
+                {...linked.rowProps(
+                  cert.id,
+                  `cursor-pointer ${expanded ? 'bg-white/[0.025]' : ''}`,
+                )}
+                onClick={() => toggleRow(cert.id)}
               >
                 <TableCell className="w-10 pl-5 pr-0">
                   <button
@@ -1311,7 +1311,7 @@ function CertTable({
                     )}
                   </button>
                 </TableCell>
-                <TableCell className="pl-1 max-w-[230px] sm:max-w-[340px]">
+                <TableCell className="pl-1 max-w-[230px] sm:max-w-[340px] lg:max-w-[240px] 2xl:max-w-[340px]">
                   <CertName cert={cert} polling={pollingIds.has(cert.id)} />
                   <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs md:hidden">
                     <span className="sm:hidden">

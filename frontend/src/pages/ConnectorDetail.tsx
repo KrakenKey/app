@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -8,9 +8,9 @@ import {
   Plug,
   SlidersHorizontal,
 } from 'lucide-react';
-import type { Connector } from '@krakenkey/shared';
 import * as connectorService from '../services/connectorService';
 import { useAccessForm } from '../hooks/useAccessForm';
+import { isNotFound, useAsyncData } from '../hooks/useAsyncData';
 import {
   enrollmentTokenExpired,
   formatRelative,
@@ -32,6 +32,7 @@ import { Badge } from '../components/ui/Badge';
 import { Input } from '../components/ui/Input';
 import { Modal } from '../components/ui/Modal';
 import { EmptyState } from '../components/ui/EmptyState';
+import { LoadError } from '../components/ui/LoadError';
 import {
   Table,
   TableHeader,
@@ -64,8 +65,6 @@ function IdentityKey({ algorithm }: { algorithm?: string | null }) {
 
 export default function ConnectorDetail() {
   const { id = '' } = useParams();
-  const [connector, setConnector] = useState<Connector | null>(null);
-  const [notFound, setNotFound] = useState(false);
   const [token, setToken] = useState<{
     value: string;
     expiresAt: string;
@@ -84,26 +83,27 @@ export default function ConnectorDetail() {
   const accessForm = useAccessForm();
   const { loadDomains, loadCerts, domainNames, certs } = accessForm;
 
-  const load = useCallback(async () => {
-    try {
-      const data = await connectorService.fetchConnector(id);
-      setConnector(data);
-      if (data.allowedDomainIds?.length) void loadDomains();
-      if (
-        data.allowedCertIds?.length ||
-        data.deployments?.length ||
-        data.configSummary?.certificates.length
-      ) {
-        void loadCerts();
-      }
-    } catch {
-      setNotFound(true);
-    }
-  }, [id, loadDomains, loadCerts]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const {
+    data: connector,
+    loading,
+    error: loadError,
+    reload,
+    update,
+  } = useAsyncData(
+    useCallback(() => connectorService.fetchConnector(id), [id]),
+    {
+      onLoaded: (data) => {
+        if (data.allowedDomainIds?.length) void loadDomains();
+        if (
+          data.allowedCertIds?.length ||
+          data.deployments?.length ||
+          data.configSummary?.certificates.length
+        ) {
+          void loadCerts();
+        }
+      },
+    },
+  );
 
   const certName = (certId: number) => {
     const cert = certs?.find((c) => c.id === certId);
@@ -129,11 +129,11 @@ export default function ConnectorDetail() {
         name,
         clientLabel: editLabel.trim() || null,
       });
-      setConnector((prev) =>
-        prev
-          ? { ...prev, name: updated.name, clientLabel: updated.clientLabel }
-          : prev,
-      );
+      update((prev) => ({
+        ...prev,
+        name: updated.name,
+        clientLabel: updated.clientLabel,
+      }));
       setEditOpen(false);
       toast.success('Connector updated.');
     } catch (error) {
@@ -150,16 +150,14 @@ export default function ConnectorDetail() {
       const { enrollmentToken, expiresAt } =
         await connectorService.newEnrollmentToken(connector.id);
       setToken({ value: enrollmentToken, expiresAt });
-      setConnector((prev) =>
-        prev ? { ...prev, enrollmentTokenExpiresAt: expiresAt } : prev,
-      );
+      update((prev) => ({ ...prev, enrollmentTokenExpiresAt: expiresAt }));
       toast.success(
         'New enrollment token issued. The previous one no longer works.',
       );
     } catch (error) {
       console.error('Failed to issue an enrollment token:', error);
       // Enrolled or revoked in the meantime: show the current state.
-      void load();
+      void reload();
     } finally {
       setIssuing(false);
     }
@@ -173,7 +171,7 @@ export default function ConnectorDetail() {
       toast.success(`Connector "${connector.name}" revoked.`);
       setRevokeOpen(false);
       setToken(null);
-      await load();
+      await reload();
     } catch (error) {
       console.error('Failed to revoke connector:', error);
     } finally {
@@ -191,11 +189,23 @@ export default function ConnectorDetail() {
     </Link>
   );
 
-  if (notFound) {
+  if (loadError && (!connector || isNotFound(loadError))) {
     return (
       <div>
         {back}
-        <p className="text-sm text-zinc-400">This connector does not exist.</p>
+        {isNotFound(loadError) ? (
+          <p className="text-sm text-zinc-400">
+            This connector does not exist.
+          </p>
+        ) : (
+          <Card>
+            <LoadError
+              what="this connector"
+              onRetry={() => void reload()}
+              loading={loading}
+            />
+          </Card>
+        )}
       </div>
     );
   }
@@ -514,7 +524,7 @@ export default function ConnectorDetail() {
           onSaved={() => {
             setLimitsOpen(false);
             // Reload: the deployments shown follow the new limits.
-            void load();
+            void reload();
           }}
         />
       )}

@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { isAxiosError } from 'axios';
-import { Settings as SettingsIcon, AlertTriangle, Pencil } from 'lucide-react';
+import { AlertTriangle, Pencil } from 'lucide-react';
+import { useAsyncData } from '../hooks/useAsyncData';
 import { useAuth } from '../hooks/useAuth';
 import api from '../services/api';
 import { toast } from '../utils/toast';
@@ -12,6 +13,7 @@ import type {
 import { Card, CardHeader } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
+import { LoadError } from '../components/ui/LoadError';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Switch } from '../components/ui/Switch';
 import AlertChannels from '../components/AlertChannels';
@@ -104,10 +106,18 @@ function ProfileRow({
   );
 }
 
+const fetchProfile = async () =>
+  (await api.get<UserProfile>('/auth/profile')).data;
+
 const Settings: React.FC = () => {
   const { user, deleteAccount, refreshUser, connectMicrosoft } = useAuth();
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [loading, setLoading] = useState(true);
+  const {
+    data: profile,
+    loading,
+    error: loadError,
+    reload,
+    update,
+  } = useAsyncData(fetchProfile);
   const [editingName, setEditingName] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [saving, setSaving] = useState(false);
@@ -116,25 +126,9 @@ const Settings: React.FC = () => {
   const [deleting, setDeleting] = useState(false);
   const [savingNotifications, setSavingNotifications] = useState(false);
 
-  useEffect(() => {
-    fetchProfile();
-  }, []);
-
-  const fetchProfile = async () => {
-    try {
-      const response = await api.get<UserProfile>('/auth/profile');
-      setProfile(response.data);
-      setDisplayName(response.data.displayName || '');
-    } catch {
-      toast.error('Failed to load profile');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const cancelEditName = () => {
+  const startEditName = () => {
     setDisplayName(profile?.displayName || '');
-    setEditingName(false);
+    setEditingName(true);
   };
 
   const handleUpdateDisplayName = async (e: React.FormEvent) => {
@@ -144,8 +138,7 @@ const Settings: React.FC = () => {
       const response = await api.patch<UserProfile>('/auth/profile', {
         displayName: displayName.trim() || undefined,
       });
-      setProfile(response.data);
-      setDisplayName(response.data.displayName || '');
+      update(() => response.data);
       setEditingName(false);
       toast.success('Display name updated');
       // The sidebar shows the name from the signed-in user.
@@ -167,7 +160,7 @@ const Settings: React.FC = () => {
       const response = await api.patch<UserProfile>('/auth/profile', {
         notificationPreferences: updated,
       });
-      setProfile(response.data);
+      update(() => response.data);
     } catch {
       toast.error('Failed to update notification preferences');
     } finally {
@@ -193,27 +186,24 @@ const Settings: React.FC = () => {
   };
 
   const header = (
-    <PageHeader
-      title="Account Settings"
-      description={PAGE_DESCRIPTION}
-      icon={<SettingsIcon className="w-6 h-6" />}
-    />
+    <PageHeader title="Account Settings" description={PAGE_DESCRIPTION} />
   );
-
-  if (loading) {
-    return (
-      <div>
-        {header}
-        <p className="text-sm text-text-muted">Loading...</p>
-      </div>
-    );
-  }
 
   if (!profile || !user) {
     return (
       <div>
         {header}
-        <p className="text-sm text-text-muted">Unable to load profile.</p>
+        {loadError ? (
+          <Card>
+            <LoadError
+              what="your profile"
+              onRetry={() => void reload()}
+              loading={loading}
+            />
+          </Card>
+        ) : (
+          <p className="text-sm text-text-muted">Loading...</p>
+        )}
       </div>
     );
   }
@@ -232,7 +222,7 @@ const Settings: React.FC = () => {
                 <form
                   onSubmit={handleUpdateDisplayName}
                   onKeyDown={(e) => {
-                    if (e.key === 'Escape') cancelEditName();
+                    if (e.key === 'Escape') setEditingName(false);
                   }}
                   className="flex flex-col gap-2 sm:flex-row sm:items-center"
                   aria-label="Edit display name"
@@ -259,7 +249,7 @@ const Settings: React.FC = () => {
                       type="button"
                       variant="ghost"
                       size="sm"
-                      onClick={cancelEditName}
+                      onClick={() => setEditingName(false)}
                       disabled={saving}
                     >
                       Cancel
@@ -277,7 +267,7 @@ const Settings: React.FC = () => {
                     variant="ghost"
                     size="sm"
                     icon={<Pencil className="w-3.5 h-3.5" />}
-                    onClick={() => setEditingName(true)}
+                    onClick={startEditName}
                     aria-label="Edit display name"
                   >
                     Edit

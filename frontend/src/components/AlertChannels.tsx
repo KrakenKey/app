@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import axios from 'axios';
 import {
   AlertTriangle,
@@ -29,15 +29,16 @@ import type {
 import * as channelService from '../services/notificationChannelService';
 import { usePlanLimit } from '../hooks/usePlanLimit';
 import { useActionSet } from '../hooks/useActionSet';
+import { useAsyncData } from '../hooks/useAsyncData';
 import { useConfirm } from '../hooks/useConfirm';
 import { copyToClipboard } from '../utils/clipboard';
 import { toast } from '../utils/toast';
-import { Card } from './ui/Card';
+import { Card, CardHeader } from './ui/Card';
 import { Button } from './ui/Button';
 import { Input } from './ui/Input';
 import { Badge } from './ui/Badge';
 import { Switch } from './ui/Switch';
-import { CardHeader } from './ui/Card';
+import { LoadError } from './ui/LoadError';
 import { formatRelative } from '../utils/connectors';
 
 export const SIGNATURE_DOCS_URL =
@@ -116,8 +117,10 @@ interface Revealed {
 }
 
 const AlertChannels: React.FC = () => {
-  const [channels, setChannels] = useState<NotificationChannel[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data, loading, error, reload, update } = useAsyncData(
+    channelService.fetchNotificationChannels,
+  );
+  const channels = data ?? [];
   const [form, setForm] = useState<FormState | null>(null);
   const [formErrors, setFormErrors] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
@@ -128,26 +131,11 @@ const AlertChannels: React.FC = () => {
   const busy = useActionSet<string>();
   const confirm = useConfirm();
 
-  const load = useCallback(async () => {
-    try {
-      const data = await channelService.fetchNotificationChannels();
-      setChannels(Array.isArray(data) ? data : []);
-    } catch {
-      toast.error('Failed to load alert channels');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
   const plan = usePlanLimit('alertChannels', channels.length);
   const atLimit = plan.atLimit;
 
   const replaceChannel = (updated: NotificationChannel) =>
-    setChannels((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    update((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
 
   const openCreate = () => {
     setFormErrors([]);
@@ -226,7 +214,7 @@ const AlertChannels: React.FC = () => {
             url,
             events,
           });
-        setChannels((prev) => [...prev, created]);
+        update((prev) => [...prev, created]);
         if (secret) setRevealed({ channelName: created.name, secret });
         toast.success(`Alert channel "${created.name}" added`);
       }
@@ -289,7 +277,7 @@ const AlertChannels: React.FC = () => {
     busy.add(channel.id);
     try {
       await channelService.deleteNotificationChannel(channel.id);
-      setChannels((prev) => prev.filter((c) => c.id !== channel.id));
+      update((prev) => prev.filter((c) => c.id !== channel.id));
       if (form?.editing?.id === channel.id) closeForm();
       toast.success(`Alert channel "${channel.name}" deleted`);
     } catch (error) {
@@ -332,7 +320,8 @@ const AlertChannels: React.FC = () => {
         description={
           <>
             Send alerts to Slack, Microsoft Teams or your own HTTPS endpoint, in
-            addition to email. {plan.used} of {plan.limitText} channels used.
+            addition to email.
+            {data && ` ${plan.used} of ${plan.limitText} channels used.`}
           </>
         }
         actions={
@@ -342,7 +331,7 @@ const AlertChannels: React.FC = () => {
               variant="secondary"
               icon={<Plus className="w-3.5 h-3.5" />}
               onClick={openCreate}
-              disabled={loading || atLimit}
+              disabled={!data || atLimit}
             >
               Add channel
             </Button>
@@ -528,7 +517,13 @@ const AlertChannels: React.FC = () => {
         </form>
       )}
 
-      {loading ? (
+      {!data && error ? (
+        <LoadError
+          what="your alert channels"
+          onRetry={() => void reload()}
+          loading={loading}
+        />
+      ) : !data ? (
         <p className="px-5 py-4 text-sm text-zinc-500">
           Loading alert channels...
         </p>

@@ -177,13 +177,16 @@ describe('Settings', () => {
     });
   });
 
-  it('shows error when profile fails to load', async () => {
-    mockApi.get.mockRejectedValue(new Error('Network error'));
+  it('says when the profile fails to load, and can try again', async () => {
+    const user = userEvent.setup();
+    mockApi.get.mockRejectedValueOnce(new Error('Network error'));
 
     render(<Settings />);
-    await waitFor(() => {
-      expect(mockToast.error).toHaveBeenCalledWith('Failed to load profile');
-    });
+    expect(
+      await screen.findByText("Couldn't load your profile"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Delete Account')).toBeInTheDocument();
   });
 
   it('shows delete confirmation when Delete Account is clicked', async () => {

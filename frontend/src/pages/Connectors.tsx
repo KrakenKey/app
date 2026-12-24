@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Plug, Plus } from 'lucide-react';
 import type { Connector, CreateConnectorResponse } from '@krakenkey/shared';
 import * as connectorService from '../services/connectorService';
+import { useAsyncData } from '../hooks/useAsyncData';
 import { usePlanLimit } from '../hooks/usePlanLimit';
 import { formatRelative } from '../utils/connectors';
 import { plural } from '../utils/apiKeyAccess';
@@ -22,6 +23,7 @@ import {
 } from '../components/ui/Table';
 import { PageHeader } from '../components/ui/PageHeader';
 import { EmptyState } from '../components/ui/EmptyState';
+import { LoadError } from '../components/ui/LoadError';
 
 function DeployedCell({ connector }: { connector: Connector }) {
   const summary = connector.deploymentSummary;
@@ -41,29 +43,16 @@ function DeployedCell({ connector }: { connector: Connector }) {
 }
 
 export default function Connectors() {
-  const [connectors, setConnectors] = useState<Connector[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data, loading, error, reload, update } = useAsyncData(
+    connectorService.fetchConnectors,
+  );
+  const connectors = data ?? [];
   const [createOpen, setCreateOpen] = useState(false);
   const [created, setCreated] = useState<{
     name: string;
     token: string;
     expiresAt: string;
   } | null>(null);
-
-  const fetchConnectors = useCallback(async () => {
-    try {
-      setLoading(true);
-      setConnectors(await connectorService.fetchConnectors());
-    } catch (error) {
-      console.error('Failed to fetch connectors:', error);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchConnectors();
-  }, [fetchConnectors]);
 
   const activeCount = connectors.filter((c) => !c.revokedAt).length;
   const plan = usePlanLimit('connectors', activeCount);
@@ -80,7 +69,7 @@ export default function Connectors() {
       token: enrollmentToken,
       expiresAt,
     });
-    setConnectors((prev) => [
+    update((prev) => [
       {
         ...connector,
         deploymentSummary: { certificates: 0, targets: 0, failing: 0 },
@@ -94,13 +83,12 @@ export default function Connectors() {
     <PageHeader
       title="Connectors"
       description="Agents on your own servers that keep private keys there, renew certificates and install them."
-      icon={<Plug className="w-6 h-6" />}
       actions={
         <Button
           variant="primary"
           icon={<Plus className="w-3.5 h-3.5" />}
           onClick={() => setCreateOpen(true)}
-          disabled={loading || atLimit}
+          disabled={!data || atLimit}
         >
           New Connector
         </Button>
@@ -108,11 +96,21 @@ export default function Connectors() {
     />
   );
 
-  if (loading) {
+  if (!data) {
     return (
       <div>
         {header}
-        <p className="text-zinc-400">Loading connectors...</p>
+        {error ? (
+          <Card>
+            <LoadError
+              what="your connectors"
+              onRetry={() => void reload()}
+              loading={loading}
+            />
+          </Card>
+        ) : (
+          <p className="text-zinc-400">Loading connectors...</p>
+        )}
       </div>
     );
   }
@@ -152,8 +150,8 @@ export default function Connectors() {
             }
           />
         ) : (
-          <Table>
-            <TableHeader>
+          <Table stacked>
+            <TableHeader className="max-sm:sr-only">
               <TableHead>Name</TableHead>
               <TableHead>Client</TableHead>
               <TableHead>Status</TableHead>
@@ -161,13 +159,15 @@ export default function Connectors() {
               <TableHead>Last seen</TableHead>
               <TableHead>Deployed</TableHead>
             </TableHeader>
-            <tbody>
+            <tbody role="rowgroup">
               {connectors.map((connector) => (
                 <TableRow
+                  stacked
                   key={connector.id}
-                  className={connector.revokedAt ? 'opacity-60' : undefined}
+                  // The card around the table already has padding.
+                  className={`max-sm:px-0! ${connector.revokedAt ? 'opacity-60' : ''}`}
                 >
-                  <TableCell className="font-medium text-zinc-200">
+                  <TableCell className="font-medium text-zinc-200 max-sm:wrap-anywhere">
                     <Link
                       to={`/dashboard/connectors/${connector.id}`}
                       className="hover:text-cyan-400 transition-colors"
@@ -175,15 +175,15 @@ export default function Connectors() {
                       {connector.name}
                     </Link>
                   </TableCell>
-                  <TableCell>
+                  <TableCell label="Client">
                     {connector.clientLabel ?? (
                       <span className="text-zinc-500">&mdash;</span>
                     )}
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="max-sm:col-start-2 max-sm:row-start-1">
                     <ConnectorStatusBadge connector={connector} />
                   </TableCell>
-                  <TableCell>
+                  <TableCell label="Version">
                     {connector.version ? (
                       <span className="font-mono text-xs">
                         {connector.version}
@@ -192,7 +192,7 @@ export default function Connectors() {
                       <span className="text-zinc-500">&mdash;</span>
                     )}
                   </TableCell>
-                  <TableCell>
+                  <TableCell label="Last seen">
                     {connector.lastSeenAt ? (
                       <span
                         title={new Date(connector.lastSeenAt).toLocaleString()}
@@ -203,7 +203,7 @@ export default function Connectors() {
                       <span className="text-zinc-500">Never</span>
                     )}
                   </TableCell>
-                  <TableCell>
+                  <TableCell label="Deployed">
                     <DeployedCell connector={connector} />
                   </TableCell>
                 </TableRow>

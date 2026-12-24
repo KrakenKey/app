@@ -1,4 +1,5 @@
 import { http, HttpResponse } from 'msw';
+import userEvent from '@testing-library/user-event';
 import type { Endpoint } from '@krakenkey/shared';
 import { API_URL } from '../../services/api';
 import { server } from '../../test/mocks/server';
@@ -71,5 +72,64 @@ describe('EndpointManagement', () => {
     await waitFor(() =>
       expect(screen.getByText(/Monitored Endpoints \(3\)/)).toBeInTheDocument(),
     );
+    expect(screen.queryByText('Not scanned')).toBeNull();
+    expect(screen.getAllByText('Unknown').length).toBeGreaterThan(0);
+  });
+
+  it('keeps the list and the open row while it refreshes', async () => {
+    let answer: () => void = () => {};
+    server.use(
+      http.get(`${API_URL}/endpoints/results/latest`, () =>
+        HttpResponse.json([result('a')]),
+      ),
+      http.get(`${API_URL}/endpoints/:id/results`, () =>
+        HttpResponse.json({ data: [], total: 0 }),
+      ),
+    );
+    render(<EndpointManagement />);
+    await userEvent.click(await screen.findByText('a.example.com'));
+    expect(await screen.findByText(/No scan results yet/)).toBeInTheDocument();
+
+    server.use(
+      http.get(`${API_URL}/endpoints`, async () => {
+        await new Promise<void>((resolve) => (answer = resolve));
+        return HttpResponse.json([endpoint('a'), endpoint('d')]);
+      }),
+    );
+    const refresh = screen.getByRole('button', { name: 'Refresh' });
+    await userEvent.click(refresh);
+    expect(refresh).toBeDisabled();
+    expect(screen.getByText('b.example.com')).toBeInTheDocument();
+    expect(screen.getByText(/No scan results yet/)).toBeInTheDocument();
+
+    await waitFor(() => {
+      answer();
+      expect(screen.getByText('d.example.com')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('b.example.com')).toBeNull();
+    expect(screen.getByText(/No scan results yet/)).toBeInTheDocument();
+  });
+
+  it('opens and highlights the row a link points at, until a row is toggled', async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    server.use(
+      http.get(`${API_URL}/endpoints/results/latest`, () =>
+        HttpResponse.json([]),
+      ),
+      http.get(`${API_URL}/endpoints/:id/results`, () =>
+        HttpResponse.json({ data: [], total: 0 }),
+      ),
+    );
+    window.history.pushState({}, '', '/dashboard/endpoints?endpoint=b');
+    render(<EndpointManagement />);
+    const row = (await screen.findByText('b.example.com')).closest('tr')!;
+    expect(row).toHaveAttribute('aria-current', 'true');
+    expect(scrolled.mock.contexts).toEqual([row]);
+    expect(await screen.findByText(/No scan results yet/)).toBeInTheDocument();
+
+    await userEvent.click(row);
+    expect(row).not.toHaveAttribute('aria-current');
+    expect(window.location.search).toBe('');
   });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Copy, Link2, Trash2, X } from 'lucide-react';
 import type { Report } from '@krakenkey/shared';
@@ -10,7 +10,12 @@ import {
   fetchReport,
   revokeShareLink,
 } from '../services/reportService';
-import { Button, Card } from '../components/ui';
+import {
+  isNotFound,
+  useAsyncData,
+  useReloadWhile,
+} from '../hooks/useAsyncData';
+import { Button, Card, LoadError } from '../components/ui';
 import { ReportView } from '../components/reports/ReportView';
 import { formatDate } from '../components/reports/severity';
 import { copyToClipboard } from '../utils/clipboard';
@@ -129,35 +134,15 @@ function SharePanel({
 export default function ReportDetail() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
-  const [report, setReport] = useState<Report | null>(null);
-  const [notFound, setNotFound] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-
-  // Bumped to refetch after a share change.
-  const [version, setVersion] = useState(0);
-  const reload = useCallback(async () => setVersion((v) => v + 1), []);
-
-  useEffect(() => {
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const load = async () => {
-      try {
-        const data = await fetchReport(id);
-        if (cancelled) return;
-        setReport(data);
-        if (data.status === 'pending' || data.status === 'running') {
-          timer = setTimeout(load, POLL_MS);
-        }
-      } catch {
-        if (!cancelled) setNotFound(true);
-      }
-    };
-    void load();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [id, version]);
+  const loadState = useAsyncData(useCallback(() => fetchReport(id), [id]));
+  const { data: report, loading, error, reload } = loadState;
+  useReloadWhile(
+    !isNotFound(error) &&
+      (report?.status === 'pending' || report?.status === 'running'),
+    loadState,
+    POLL_MS,
+  );
 
   const handleDelete = async () => {
     await deleteReport(id);
@@ -175,11 +160,21 @@ export default function ReportDetail() {
     </Link>
   );
 
-  if (notFound) {
+  if (error && (!report || isNotFound(error))) {
     return (
       <div>
         {back}
-        <p className="text-sm text-zinc-400">This report does not exist.</p>
+        {isNotFound(error) ? (
+          <p className="text-sm text-zinc-400">This report does not exist.</p>
+        ) : (
+          <Card>
+            <LoadError
+              what="this report"
+              onRetry={() => void reload()}
+              loading={loading}
+            />
+          </Card>
+        )}
       </div>
     );
   }

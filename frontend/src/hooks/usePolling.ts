@@ -5,6 +5,7 @@ export function usePolling<T>(
   intervalMs = 5000,
 ) {
   const timers = useRef<Map<T, ReturnType<typeof setInterval>>>(new Map());
+  const mounted = useRef(false);
 
   const stop = useCallback((id: T) => {
     const timer = timers.current.get(id);
@@ -21,9 +22,15 @@ export function usePolling<T>(
 
   const start = useCallback(
     (id: T) => {
-      if (timers.current.has(id)) return;
+      // A caller that was still waiting for the API when the page closed
+      // would start a timer that nothing stops.
+      if (!mounted.current || timers.current.has(id)) return;
 
+      // One poll at a time: a slow answer must not arrive after a newer one.
+      let busy = false;
       const timer = setInterval(async () => {
+        if (busy) return;
+        busy = true;
         try {
           const shouldStop = await pollFn(id);
           if (shouldStop) {
@@ -31,6 +38,8 @@ export function usePolling<T>(
           }
         } catch {
           stop(id);
+        } finally {
+          busy = false;
         }
       }, intervalMs);
 
@@ -43,7 +52,9 @@ export function usePolling<T>(
 
   useEffect(() => {
     const currentTimers = timers.current;
+    mounted.current = true;
     return () => {
+      mounted.current = false;
       currentTimers.forEach((timer) => clearInterval(timer));
       currentTimers.clear();
     };

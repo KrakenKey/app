@@ -56,7 +56,15 @@ class ToastManager {
     const container = this.ensureContainer();
     const color = this.getColor(type);
 
+    // Several requests can fail for one reason: say it once, not in a stack
+    // that covers the page.
+    const key = `${type}:${message}`;
+    for (const shown of [...container.children]) {
+      if ((shown as HTMLElement).dataset.toast === key) shown.remove();
+    }
+
     const toast = document.createElement('div');
+    toast.dataset.toast = key;
     toast.style.cssText = `
       display: flex;
       align-items: flex-start;

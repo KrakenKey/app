@@ -48,6 +48,23 @@ describe('DomainManagement', () => {
     expect(screen.getByText('unverified.com')).toBeInTheDocument();
   });
 
+  it('does not show a failed load as an empty list', async () => {
+    server.use(
+      http.get(
+        `${API_URL}/domains`,
+        () => HttpResponse.json({ message: 'down' }, { status: 500 }),
+        { once: true },
+      ),
+    );
+    render(<DomainManagement />);
+    expect(
+      await screen.findByText("Couldn't load your domains"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('No domains yet')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('example.com')).toBeInTheDocument();
+  });
+
   it('shows empty state when no domains', async () => {
     server.use(
       http.get(`${API_URL}/domains`, () => {
@@ -236,5 +253,22 @@ describe('DomainManagement', () => {
     await user.click(await screen.findByRole('button', { name: 'Cancel' }));
 
     expect(screen.getByText('example.com')).toBeInTheDocument();
+  });
+
+  it('opens and highlights the row a link points at, until a row is toggled', async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    window.history.pushState({}, '', '/dashboard/domains?domain=domain-2');
+    render(<DomainManagement />);
+    const row = (await screen.findByTitle('unverified.com')).closest('tr')!;
+    expect(row).toHaveAttribute('aria-current', 'true');
+    expect(scrolled.mock.contexts).toEqual([row]);
+    expect(
+      screen.getByRole('button', { name: /Hide DNS records/ }),
+    ).toBeInTheDocument();
+
+    await userEvent.click(row);
+    expect(row).not.toHaveAttribute('aria-current');
+    expect(window.location.search).toBe('');
   });
 });

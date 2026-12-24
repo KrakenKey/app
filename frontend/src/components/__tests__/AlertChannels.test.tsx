@@ -155,6 +155,19 @@ describe('AlertChannels', () => {
     expect(within(row).queryByText('Delivery failed')).not.toBeInTheDocument();
   });
 
+  it('gives no count when the channels fail to load', async () => {
+    server.use(
+      http.get(BASE, () =>
+        HttpResponse.json({ statusCode: 502 }, { status: 502 }),
+      ),
+    );
+    render(<AlertChannels />);
+    expect(
+      await screen.findByText("Couldn't load your alert channels"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/channels used/)).toBeNull();
+  });
+
   it('collapses events to a count with a disclosure', async () => {
     const user = userEvent.setup();
     listReturns([channel({ events: ['cert.failed'] })]);

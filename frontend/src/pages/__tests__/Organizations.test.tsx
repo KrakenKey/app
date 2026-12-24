@@ -96,6 +96,7 @@ describe('Organizations', () => {
     vi.clearAllMocks();
     authUser.role = 'owner';
     authUser.id = 'usr_owner';
+    authUser.plan = 'business';
     orgService.fetchOrganization.mockResolvedValue(org);
     orgService.removeMember.mockResolvedValue(undefined);
     orgService.updateMemberRole.mockResolvedValue(undefined);
@@ -127,6 +128,47 @@ describe('Organizations', () => {
     expect(
       within(ownerRow).queryByRole('button', { name: /more actions/i }),
     ).not.toBeInTheDocument();
+  });
+
+  it('shows the member count without a limit on an unlimited plan', async () => {
+    renderPage();
+    expect(await screen.findByText('3 members')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Invite member' })).toBeEnabled();
+  });
+
+  it('shows the members against the plan limit, and stops at it', async () => {
+    authUser.plan = 'pro';
+    renderPage();
+    expect(await screen.findByText('3 of 3 members')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Invite member' }),
+    ).toBeDisabled();
+    expect(screen.getByText(/Your plan includes 3 members/)).toHaveTextContent(
+      'Remove one to invite another. Business has no limit. See plans',
+    );
+  });
+
+  it('allows invites below the plan limit', async () => {
+    authUser.plan = 'pro';
+    orgService.fetchOrganization.mockResolvedValue({
+      ...org,
+      members: org.members.slice(0, 2),
+    });
+    renderPage();
+    expect(await screen.findByText('2 of 3 members')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Invite member' })).toBeEnabled();
+    expect(screen.queryByText(/Your plan includes/)).toBeNull();
+  });
+
+  it('offers a retry when the organization fails to load', async () => {
+    orgService.fetchOrganization.mockRejectedValueOnce(new Error('down'));
+    renderPage();
+    expect(
+      await screen.findByText("Couldn't load your organization"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('No members yet')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Maya Okafor')).toBeInTheDocument();
   });
 
   it('puts Invite member in the page header', async () => {

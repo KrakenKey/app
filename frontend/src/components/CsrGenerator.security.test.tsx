@@ -12,8 +12,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import CsrGenerator from './CsrGenerator';
-import { DomainsProvider } from '../context/DomainsContext';
 import * as csrGenerator from '../utils/csrGenerator';
+import api from '../services/api';
 import type { GeneratedCsrResult } from '@krakenkey/shared';
 
 // Mock API
@@ -73,12 +73,10 @@ describe('CsrGenerator - Security Tests', () => {
 
   const renderComponent = () => {
     return render(
-      <DomainsProvider>
-        <CsrGenerator
-          onCsrGenerated={mockOnCsrGenerated}
-          onCancel={mockOnCancel}
-        />
-      </DomainsProvider>,
+      <CsrGenerator
+        onCsrGenerated={mockOnCsrGenerated}
+        onCancel={mockOnCancel}
+      />,
     );
   };
 
@@ -188,6 +186,30 @@ describe('CsrGenerator - Security Tests', () => {
         },
         { timeout: 4000 },
       );
+    });
+  });
+
+  describe('Verified domains', () => {
+    it('are loaded each time the generator opens', async () => {
+      renderComponent().unmount();
+      renderComponent();
+      await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+    });
+
+    it('says when they could not be loaded, instead of refusing the name', async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.get).mockRejectedValueOnce(new Error('down'));
+      renderComponent();
+      await user.type(
+        screen.getAllByPlaceholderText('example.com')[0],
+        'example.com',
+      );
+      await user.click(screen.getByRole('button', { name: /Generate CSR/ }));
+      expect(
+        await screen.findByText(/Couldn't load your verified domains/),
+      ).toBeInTheDocument();
+      // It asked again, so the next click works.
+      expect(api.get).toHaveBeenCalledTimes(2);
     });
   });
 
