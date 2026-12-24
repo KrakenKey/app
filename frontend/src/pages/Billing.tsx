@@ -1,5 +1,5 @@
 import { useState, useEffect, type ReactNode } from 'react';
-import { AlertTriangle, Check, CreditCard, ExternalLink } from 'lucide-react';
+import { AlertTriangle, Check, ExternalLink } from 'lucide-react';
 import axios from 'axios';
 import {
   PLAN_LIST_PRICES_CENTS,
@@ -437,7 +437,6 @@ export default function Billing() {
     <PageHeader
       title="Billing"
       description="Your plan, what you are using, and upgrade options"
-      icon={<CreditCard className="w-7 h-7" />}
     />
   );
 

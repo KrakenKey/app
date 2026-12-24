@@ -475,7 +475,7 @@ export default function EndpointManagement() {
   if (!ready || !endpoints) {
     return (
       <div>
-        <PageHeader title="Endpoints" icon={<Activity className="w-6 h-6" />} />
+        <PageHeader title="Endpoints" />
         {list.error && !endpoints ? (
           <Card>
             <LoadError
@@ -508,7 +508,6 @@ export default function EndpointManagement() {
       <PageHeader
         title="Endpoints"
         description="Monitor TLS certificates on your endpoints. Connected and hosted probes scan these automatically."
-        icon={<Activity className="w-6 h-6" />}
         actions={addButton}
       />
 

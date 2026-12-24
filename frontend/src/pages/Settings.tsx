@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { isAxiosError } from 'axios';
-import { Settings as SettingsIcon, AlertTriangle, Pencil } from 'lucide-react';
+import { AlertTriangle, Pencil } from 'lucide-react';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useAuth } from '../hooks/useAuth';
 import api from '../services/api';
@@ -186,11 +186,7 @@ const Settings: React.FC = () => {
   };
 
   const header = (
-    <PageHeader
-      title="Account Settings"
-      description={PAGE_DESCRIPTION}
-      icon={<SettingsIcon className="w-6 h-6" />}
-    />
+    <PageHeader title="Account Settings" description={PAGE_DESCRIPTION} />
   );
 
   if (!profile || !user) {

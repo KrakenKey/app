@@ -83,7 +83,6 @@ export default function Connectors() {
     <PageHeader
       title="Connectors"
       description="Agents on your own servers that keep private keys there, renew certificates and install them."
-      icon={<Plug className="w-6 h-6" />}
       actions={
         <Button
           variant="primary"

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { MessageSquare, Check, Star } from 'lucide-react';
+import { Check, Star } from 'lucide-react';
 import api from '../services/api';
 import { toast } from '../utils/toast';
 import { Card } from './ui/Card';
@@ -42,10 +42,7 @@ export default function Feedback() {
   if (submitted) {
     return (
       <div>
-        <PageHeader
-          title="Feedback"
-          icon={<MessageSquare className="w-6 h-6" />}
-        />
+        <PageHeader title="Feedback" />
         <Card className="border-emerald-500/20 bg-emerald-500/10 text-center">
           <Check className="w-8 h-8 text-emerald-400 mx-auto mb-3" />
           <p className="text-emerald-400 font-medium">
@@ -68,7 +65,6 @@ export default function Feedback() {
       <PageHeader
         title="Feedback"
         description="We would love to hear your thoughts. How are we doing?"
-        icon={<MessageSquare className="w-6 h-6" />}
       />
 
       <Card className="max-w-2xl">

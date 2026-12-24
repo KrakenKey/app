@@ -106,7 +106,6 @@ export default function Reports() {
       <PageHeader
         title="Reports"
         description="Check TLS health across a list of sites: expiry, issuer, hostname coverage, chain problems and reachability."
-        icon={<FileBarChart className="w-6 h-6" />}
       />
 
       <Card className="mb-8">

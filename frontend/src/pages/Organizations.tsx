@@ -422,10 +422,7 @@ export default function Organizations() {
   ) {
     return (
       <div>
-        <PageHeader
-          title="Organization"
-          icon={<Building2 className="w-6 h-6" />}
-        />
+        <PageHeader title="Organization" />
         <p className="text-zinc-400 text-sm">Loading...</p>
       </div>
     );
@@ -434,10 +431,7 @@ export default function Organizations() {
   if (orgId && !org) {
     return (
       <div>
-        <PageHeader
-          title="Organization"
-          icon={<Building2 className="w-6 h-6" />}
-        />
+        <PageHeader title="Organization" />
         <Card>
           <LoadError
             what="your organization"
@@ -456,7 +450,6 @@ export default function Organizations() {
         <PageHeader
           title="Organization"
           description="Collaborate with your team using shared resources and role-based access."
-          icon={<Building2 className="w-6 h-6" />}
         />
         <MyInvitations
           invitations={myInvitations ?? []}
@@ -491,7 +484,6 @@ export default function Organizations() {
         <PageHeader
           title="Organization"
           description="Create an organization to collaborate with your team."
-          icon={<Building2 className="w-6 h-6" />}
         />
         <MyInvitations
           invitations={myInvitations ?? []}
@@ -532,7 +524,6 @@ export default function Organizations() {
       <PageHeader
         title={org?.name ?? 'Organization'}
         description="Manage your organization members and roles."
-        icon={<Building2 className="w-6 h-6" />}
         actions={
           canManage && (
             <Button

@@ -3,8 +3,6 @@ import type { ReactNode } from 'react';
 interface PageHeaderProps {
   title: string;
   description?: ReactNode;
-  /** Kept for API compatibility; the sidebar already shows the page icon. */
-  icon?: ReactNode;
   actions?: ReactNode;
 }
 

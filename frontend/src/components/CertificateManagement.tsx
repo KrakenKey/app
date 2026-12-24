@@ -374,10 +374,7 @@ export default function CertificateManagement() {
   if (!certs) {
     return (
       <div>
-        <PageHeader
-          title="Certificates"
-          icon={<Shield className="w-6 h-6" />}
-        />
+        <PageHeader title="Certificates" />
         {loadError ? (
           <Card>
             <LoadError
@@ -410,7 +407,6 @@ export default function CertificateManagement() {
       <PageHeader
         title="Certificates"
         description="Every certificate on your account, its expiry, and how it renews."
-        icon={<Shield className="w-6 h-6" />}
         actions={
           <>
             <Button
