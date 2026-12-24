@@ -1,9 +1,11 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
-import { ExtractJwt, Strategy } from 'passport-jwt';
+import { Strategy } from 'passport-jwt';
+import type { Request } from 'express';
 import { passportJwtSecret } from 'jwks-rsa';
 import { ConfigService } from '@nestjs/config';
 import { Logger } from '@nestjs/common';
+import { bearerToken } from '../bearer-token';
 import type { JwtPayload } from '../interfaces/jwt-payload.interface';
 
 @Injectable()
@@ -19,7 +21,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     });
 
     super({
-      jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
+      jwtFromRequest: (req: Request) => bearerToken(req.headers.authorization),
       secretOrKeyProvider: (req: any, rawJwtToken: any, done: any) => {
         jwksProvider(req, rawJwtToken, (err: any, key: any) => {
           if (err) {

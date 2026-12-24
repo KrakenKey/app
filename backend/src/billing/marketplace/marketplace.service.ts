@@ -167,10 +167,20 @@ export class MarketplaceService {
     return this.config.enabled;
   }
 
-  /** 404 while the Marketplace is switched off, like a route that doesn't exist. */
+  /**
+   * 404 while selling through the Marketplace is switched off, like a route
+   * that doesn't exist.
+   */
   assertEnabled(method: string, path: string): void {
     if (!this.config.enabled) {
       throw new NotFoundException(`Cannot ${method} ${path}`);
+    }
+  }
+
+  /** 404 on the webhook while its tenant or client id isn't configured. */
+  assertWebhookEnabled(): void {
+    if (!this.config.webhookEnabled) {
+      throw new NotFoundException('Cannot POST /billing/marketplace/webhook');
     }
   }
 

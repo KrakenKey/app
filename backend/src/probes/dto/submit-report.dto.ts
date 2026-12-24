@@ -222,10 +222,9 @@ export class SubmitReportDto {
 
   /**
    * At most MAX_REPORT_RESULTS per report. A connected probe scans at most
-   * its owner's monitored endpoints (300 on Business), and the request body
-   * limit (100 kB) already holds a report to roughly 100 to 150 results;
-   * the bound stops a raised body limit from turning into unbounded work
-   * per request.
+   * its owner's monitored endpoints (300 on Business); the bound keeps the
+   * work per request limited within the 2 MB body limit
+   * (config/body-parsing.ts).
    */
   @ApiProperty({ type: [ScanResultDto], maxItems: MAX_REPORT_RESULTS })
   @IsArray()

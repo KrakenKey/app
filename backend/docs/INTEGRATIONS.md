@@ -278,7 +278,7 @@ stripe listen --forward-to localhost:8080/billing/webhook
 
 **Source:** `src/billing/marketplace/`
 
-Organizations can buy Pro or Business (and Enterprise through private offers) on their Microsoft invoice through a transactable SaaS offer. Microsoft bills the customer; KrakenKey implements the [SaaS fulfillment API v2](https://learn.microsoft.com/partner-center/marketplace-offers/pc-saas-fulfillment-apis). Everything is off until `KK_MARKETPLACE_ENABLED=true` (see [Configuration](./CONFIGURATION.md#billing-microsoft-marketplace)).
+Organizations can buy Pro or Business (and Enterprise through private offers) on their Microsoft invoice through a transactable SaaS offer. Microsoft bills the customer; KrakenKey implements the [SaaS fulfillment API v2](https://learn.microsoft.com/partner-center/marketplace-offers/pc-saas-fulfillment-apis). Purchases are off until `KK_MARKETPLACE_ENABLED=true` (see [Configuration](./CONFIGURATION.md#billing-microsoft-marketplace)). The webhook is on while the tenant and client IDs are set, whatever the flag says, so turning sales off doesn't stop suspensions, plan changes and cancellations of existing subscriptions from being applied.
 
 ### Partner Center technical configuration
 

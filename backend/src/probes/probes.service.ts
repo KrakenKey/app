@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { QueryFailedError, Repository } from 'typeorm';
 import {
   scanIntervalMinutes,
   type ScanMode,
@@ -20,6 +20,7 @@ import type { RegisterProbeDto } from './dto/register-probe.dto';
 import type { SubmitReportDto, ScanResultDto } from './dto/submit-report.dto';
 import { AlertsService } from '../notifications/channels/alerts.service';
 import { scanFailureReason } from './scan-failure';
+import { cleanScanResult, cleanScanText } from './scan-result-text';
 import { BillingService } from '../billing/billing.service';
 
 /** Format of the config response's intervals (Go duration syntax). */
@@ -91,6 +92,17 @@ export function arrivesTooSoon(
   return (
     elapsed < intervalMinutes * 60_000 - earlyResultSlackMs(intervalMinutes)
   );
+}
+
+/**
+ * True for an error about the data itself: SQLSTATE class 22 (a value
+ * Postgres can't hold) or 23 (a constraint, such as an endpoint deleted
+ * meanwhile). Anything else is a problem with the database.
+ */
+function isRefusedData(err: unknown): err is QueryFailedError {
+  if (!(err instanceof QueryFailedError)) return false;
+  const { code } = err.driverError as { code?: string };
+  return /^2[23]/.test(code ?? '');
 }
 
 export interface HostedEndpoint {
@@ -200,6 +212,8 @@ export class ProbesService {
     this.assertProbeAccess(dto.mode, user, probe);
 
     probe.lastSeenAt = new Date();
+    // A probe marked stale (no contact for a day) is back once it reports
+    probe.status = 'active';
     await this.probeRepo.save(probe);
 
     // The probe's timestamp is kept as the scan time, but every interval
@@ -211,9 +225,9 @@ export class ProbesService {
     const reported = new Date(dto.timestamp);
     const scannedAt = reported > receivedAt ? receivedAt : reported;
     const probeMode = dto.mode;
-    const probeRegion = dto.region;
+    const probeRegion = cleanScanText(dto.region);
 
-    const entities: ProbeScanResult[] = [];
+    const accepted: ProbeScanResult[] = [];
     const newlyFailing: { endpoint: Endpoint; result: ProbeScanResult }[] = [];
 
     // Match host:port to registered Endpoint(s): a connected probe's
@@ -274,6 +288,7 @@ export class ProbesService {
         continue;
       }
 
+      const { connection, certificate } = cleanScanResult(r);
       const entity = this.scanResultRepo.create({
         probeId: dto.probeId,
         endpointId: endpoint.id,
@@ -283,44 +298,43 @@ export class ProbesService {
         userId: endpoint.userId,
         probeMode,
         probeRegion,
-        connectionSuccess: r.connection.success,
-        connectionError: r.connection.error,
-        latencyMs: r.connection.latencyMs,
-        tlsVersion: r.connection.tlsVersion,
-        cipherSuite: r.connection.cipherSuite,
-        ocspStapled: r.connection.ocspStapled,
-        keyExchange: r.connection.keyExchange,
-        certSubject: r.certificate?.subject,
-        certSans: r.certificate?.sans,
-        certIssuer: r.certificate?.issuer,
-        certSerialNumber: r.certificate?.serialNumber,
-        certNotBefore: r.certificate?.notBefore
-          ? new Date(r.certificate.notBefore)
+        connectionSuccess: connection.success,
+        connectionError: connection.error,
+        latencyMs: connection.latencyMs,
+        tlsVersion: connection.tlsVersion,
+        cipherSuite: connection.cipherSuite,
+        ocspStapled: connection.ocspStapled,
+        keyExchange: connection.keyExchange,
+        certSubject: certificate?.subject,
+        certSans: certificate?.sans,
+        certIssuer: certificate?.issuer,
+        certSerialNumber: certificate?.serialNumber,
+        certNotBefore: certificate?.notBefore
+          ? new Date(certificate.notBefore)
           : undefined,
-        certNotAfter: r.certificate?.notAfter
-          ? new Date(r.certificate.notAfter)
+        certNotAfter: certificate?.notAfter
+          ? new Date(certificate.notAfter)
           : undefined,
-        certDaysUntilExpiry: r.certificate?.daysUntilExpiry,
-        certKeyType: r.certificate?.keyType,
-        certKeySize: r.certificate?.keySize,
-        certKeyCurve: r.certificate?.keyCurve,
-        certSignatureAlgorithm: r.certificate?.signatureAlgorithm,
-        certFingerprint: r.certificate?.fingerprint,
-        certChainDepth: r.certificate?.chainDepth,
-        certChainComplete: r.certificate?.chainComplete,
-        certTrusted: r.certificate?.trusted,
+        certDaysUntilExpiry: certificate?.daysUntilExpiry,
+        certKeyType: certificate?.keyType,
+        certKeySize: certificate?.keySize,
+        certKeyCurve: certificate?.keyCurve,
+        certSignatureAlgorithm: certificate?.signatureAlgorithm,
+        certFingerprint: certificate?.fingerprint,
+        certChainDepth: certificate?.chainDepth,
+        certChainComplete: certificate?.chainComplete,
+        certTrusted: certificate?.trusted,
         scannedAt,
       });
-      entities.push(entity);
+      accepted.push(entity);
       if (this.startedFailing(entity, previous)) {
         newlyFailing.push({ endpoint, result: entity });
       }
     }
 
-    if (entities.length > 0) {
-      await this.scanResultRepo.save(entities);
-    }
+    const { stored, error } = await this.saveResults(accepted, dto.probeId);
     for (const { endpoint, result } of newlyFailing) {
+      if (!stored.has(result)) continue;
       await this.alerts.emit(endpoint.userId, 'endpoint.scan_failed', {
         subject: `${endpoint.host}:${endpoint.port}`,
         resource: { type: 'endpoint', id: endpoint.id },
@@ -340,9 +354,49 @@ export class ProbesService {
       );
     }
     this.logger.log(
-      `Accepted ${entities.length} scan results from probe ${dto.probeId}`,
+      `Accepted ${stored.size} scan results from probe ${dto.probeId}`,
     );
-    return { accepted: entities.length, tooSoon };
+    // The database failed, so the probe should send the report again. What
+    // was stored before that is skipped then, as too soon.
+    if (error) throw error;
+    return { accepted: stored.size, tooSoon };
+  }
+
+  /**
+   * Stores the results of a report in one statement. When the database
+   * refuses that because of what is in it (a value it can't hold, an endpoint
+   * deleted meanwhile), each result is stored on its own, so one that can't
+   * be stored never costs the others: a hosted probe's report holds the
+   * results of many customers. Any other database error is returned with
+   * what was stored until then.
+   */
+  private async saveResults(
+    results: ProbeScanResult[],
+    probeId: string,
+  ): Promise<{ stored: Set<ProbeScanResult>; error?: unknown }> {
+    if (results.length === 0) return { stored: new Set() };
+    try {
+      await this.scanResultRepo.save(results);
+      return { stored: new Set(results) };
+    } catch (err) {
+      if (!isRefusedData(err)) return { stored: new Set(), error: err };
+      this.logger.warn(
+        `Storing the results of probe ${probeId} one by one: ${err.message}`,
+      );
+    }
+    const stored = new Set<ProbeScanResult>();
+    for (const result of results) {
+      try {
+        await this.scanResultRepo.save(result);
+        stored.add(result);
+      } catch (err) {
+        if (!isRefusedData(err)) return { stored, error: err };
+        this.logger.warn(
+          `Skipped a scan result for endpoint ${result.endpointId} from probe ${probeId}: ${err.message}`,
+        );
+      }
+    }
+    return { stored };
   }
 
   /**
@@ -531,6 +585,9 @@ export class ProbesService {
     const port = result.endpoint.port;
     // Endpoints on the same host:port with different SNI are separate
     const sni = result.endpoint.sni || host;
+    // No endpoint has such a port or name, and Postgres would refuse the query
+    if (port < 1 || port > 65535) return [];
+    if (cleanScanText(host) !== host || cleanScanText(sni) !== sni) return [];
 
     // A connected probe's results count only for the owner's endpoints
     // that are assigned to this probe

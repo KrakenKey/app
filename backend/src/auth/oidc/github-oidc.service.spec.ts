@@ -236,7 +236,9 @@ describe('GithubOidcService.exchange', () => {
     const err = await svc.exchange('jwt', undefined).catch((e) => e);
     expect(err).toBeInstanceOf(HttpException);
     expect(err.getStatus()).toBe(409);
-    expect(err.getResponse()).toMatchObject({ trustIds: ['t1', 't2'] });
+    expect(err.message).toContain("possibly another KrakenKey account's");
+    expect(err.message).toContain('Set trust-id');
+    expect(JSON.stringify(err.getResponse())).not.toMatch(/t1|t2/);
 
     await svc.exchange('jwt', 't2');
     expect(auth.createEphemeralApiKey).toHaveBeenCalledWith(

@@ -67,6 +67,30 @@ interface UpgradeChange {
    * (a downgrade or a yearly-to-monthly switch made in the portal), or null.
    */
   scheduleId: string | null;
+  /** Clears a pending cancellation; empty when none is pending. */
+  resume: ResumeParams;
+}
+
+type ResumeParams = Pick<
+  Stripe.SubscriptionUpdateParams,
+  'cancel_at' | 'cancel_at_period_end'
+>;
+
+/** True when the subscription is set to end, at the period end or on a date. */
+function isCancellationPending(stripeSub: Stripe.Subscription): boolean {
+  return stripeSub.cancel_at_period_end || stripeSub.cancel_at !== null;
+}
+
+/**
+ * Update parameters that clear a pending cancellation. Depending on the
+ * subscription's billing mode, the billing portal sets cancel_at_period_end
+ * (Stripe then fills in cancel_at itself) or only cancel_at. Clear the one
+ * that was set; the two can't be sent together.
+ */
+function resumeParams(stripeSub: Stripe.Subscription): ResumeParams {
+  if (stripeSub.cancel_at_period_end) return { cancel_at_period_end: false };
+  if (stripeSub.cancel_at) return { cancel_at: '' };
+  return {};
 }
 
 /**
@@ -120,6 +144,15 @@ function addInterval(from: Date, interval: BillingInterval): Date {
   return d;
 }
 
+/** What applying a completed checkout to its owner's row came to. */
+type CheckoutResult =
+  | { outcome: 'saved' }
+  | { outcome: 'already-applied' }
+  /** The row tracks another Stripe subscription that was live when saved. */
+  | { outcome: 'tracks-other'; subscriptionId: string }
+  /** Something else bills the owner; the checkout is a duplicate. */
+  | { outcome: 'keep-other'; subscriptionId: string };
+
 const ENDED_STRIPE_STATUSES = new Set(['canceled', 'incomplete_expired']);
 
 /**
@@ -147,6 +180,12 @@ function invoiceSubscriptionId(invoice: Stripe.Invoice): string | null {
  * owner and plan inside one window get the same Stripe session back.
  */
 const CHECKOUT_IDEMPOTENCY_WINDOW_MS = 60_000;
+
+/**
+ * How long creating or joining an organization waits for each Stripe request
+ * that closes the user's open checkouts.
+ */
+const CHECKOUT_EXPIRY_TIMEOUT_MS = 5000;
 
 /** Narrows an unknown error to a Stripe SDK error of the given type. */
 function isStripeError(
@@ -358,7 +397,12 @@ export class BillingService {
     if (existing) {
       await this.subscriptionRepository.update(
         { id: existing.id, stripeCustomerId: IsNull() },
-        { stripeCustomerId: customer.id },
+        {
+          stripeCustomerId: customer.id,
+          // Keep it: its age tells whether a Microsoft purchase is still
+          // being activated (isActivatingMarketplacePurchase)
+          updatedAt: () => '"updatedAt"',
+        },
       );
       const latest = await this.subscriptionRepository.findOne({
         where: { id: existing.id },
@@ -482,6 +526,53 @@ export class BillingService {
     return session.url;
   }
 
+  /**
+   * Closes the personal checkouts a user still has open. Call it after they
+   * created or joined an organization, which bills for them from then on.
+   * Never throws: a checkout that stays open and is paid anyway is canceled
+   * as a duplicate when it completes.
+   */
+  async expireOpenCheckouts(userId: string): Promise<void> {
+    try {
+      const user = await this.userRepository.findOne({
+        where: { id: userId },
+        select: { id: true, organizationId: true },
+      });
+      // Creating an organization moves the owner's row, and with it the
+      // Stripe customer, to the organization
+      const subs = await this.subscriptionRepository.find({
+        where: [
+          { userId },
+          ...(user?.organizationId
+            ? [{ organizationId: user.organizationId }]
+            : []),
+        ],
+      });
+      const options = {
+        timeout: CHECKOUT_EXPIRY_TIMEOUT_MS,
+        maxNetworkRetries: 0,
+      };
+      for (const { stripeCustomerId: customer } of subs) {
+        if (!customer) continue;
+        for await (const session of this.stripe.checkout.sessions.list(
+          { customer, status: 'open' },
+          options,
+        )) {
+          // Checkouts for the organization share the customer; leave them
+          if (session.metadata?.userId !== userId) continue;
+          await this.stripe.checkout.sessions.expire(session.id, {}, options);
+          this.logger.log(
+            `Expired open checkout: user=${userId} session=${session.id}`,
+          );
+        }
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Could not expire open checkouts: user=${userId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   async createPortalSession(
     userId: string,
     flow?: 'switch_interval',
@@ -603,6 +694,9 @@ export class BillingService {
       subscription_details: {
         items: [{ id: change.item.id, price: change.newPriceId }],
         ...upgradeProration(change),
+        // Stripe manages the cancellation through the schedule while there
+        // is one; the upgrade releases it first, the preview can't
+        ...(change.scheduleId ? {} : change.resume),
         proration_date: prorationDate,
       },
     });
@@ -674,6 +768,9 @@ export class BillingService {
         {
           items: [{ id: change.item.id, price: change.newPriceId }],
           ...upgradeProration(change),
+          // Someone who upgrades wants to stay: a pending cancellation is
+          // cleared by the same update, so it stands if the payment fails
+          ...change.resume,
           proration_date: validProrationDate(prorationDate),
           payment_behavior: 'error_if_incomplete',
         },
@@ -716,6 +813,7 @@ export class BillingService {
     sub.plan = newPlan;
     sub.billingInterval = change.targetInterval;
     sub.currentPeriodEnd = new Date(this.extractPeriodEnd(updated) * 1000);
+    sub.cancelAtPeriodEnd = isCancellationPending(updated);
     await this.subscriptionRepository.save(sub);
 
     this.logger.log(
@@ -805,6 +903,7 @@ export class BillingService {
     current: PlanPrice | undefined;
     interval: BillingInterval;
     scheduleId: string | null;
+    resume: ResumeParams;
   }> {
     const stripeSub = await this.stripe.subscriptions.retrieve(
       sub.stripeSubscriptionId!,
@@ -817,7 +916,13 @@ export class BillingService {
     const schedule = stripeSub.schedule;
     const scheduleId =
       typeof schedule === 'string' ? schedule : (schedule?.id ?? null);
-    return { item, current, interval, scheduleId };
+    return {
+      item,
+      current,
+      interval,
+      scheduleId,
+      resume: resumeParams(stripeSub),
+    };
   }
 
   /** Checks an upgrade and works out the prices involved. */
@@ -831,6 +936,7 @@ export class BillingService {
       item,
       interval: currentInterval,
       scheduleId,
+      resume,
     } = await this.currentItem(sub);
     const targetInterval = interval ?? currentInterval;
     const newPriceId = this.prices.priceFor(newPlan, targetInterval);
@@ -848,6 +954,7 @@ export class BillingService {
       targetInterval,
       intervalChanges: targetInterval !== currentInterval,
       scheduleId,
+      resume,
     };
   }
 
@@ -1289,46 +1396,13 @@ export class BillingService {
       return;
     }
 
-    // Find existing sub or create a new one.
-    // We can't use TypeORM upsert here because userId/organizationId use
-    // partial unique indexes which aren't compatible with conflictPaths.
-    const where = organizationId ? { organizationId } : { userId: userId! };
     const owner = organizationId ? `org=${organizationId}` : `user=${userId}`;
-
-    let sub = await this.subscriptionRepository.findOne({ where });
-
-    if (sub?.stripeSubscriptionId === stripeSubscriptionId) {
-      // Stripe redelivered an event we already applied. Applying it again
-      // could roll back a plan change made since, so do nothing.
+    const applied = () =>
       this.logger.log(
         `Checkout already applied: ${owner} subscription=${stripeSubscriptionId}`,
       );
-      return;
-    }
-
-    if (sub && liveMarketplaceBiller(sub)) {
-      // Microsoft or AWS started billing this account (Marketplace) after
-      // the checkout was opened. Keep the Marketplace subscription.
-      await this.cancelDuplicateSubscription(
-        owner,
-        `${sub.source}:${sub.marketplaceSubscriptionId}`,
-        stripeSubscriptionId,
-        session.id,
-      );
-      return;
-    }
-
-    if (
-      sub &&
-      hasLiveStripeSubscription(sub) &&
-      (await this.isStripeSubscriptionLive(sub.stripeSubscriptionId!))
-    ) {
-      await this.cancelDuplicateSubscription(
-        owner,
-        sub.stripeSubscriptionId!,
-        stripeSubscriptionId,
-        session.id,
-      );
+    if (await this.subscriptionRepository.existsBy({ stripeSubscriptionId })) {
+      applied();
       return;
     }
 
@@ -1342,7 +1416,7 @@ export class BillingService {
         ? session.customer
         : (session.customer?.id ?? '');
 
-    const shared = {
+    const fields = {
       stripeCustomerId,
       stripeSubscriptionId,
       // A previous Marketplace subscription has ended; Stripe bills now.
@@ -1364,39 +1438,132 @@ export class BillingService {
       status: stripeSub.status,
       pastDueSince: null,
       currentPeriodEnd: new Date(this.extractPeriodEnd(stripeSub) * 1000),
-      cancelAtPeriodEnd:
-        stripeSub.cancel_at_period_end || stripeSub.cancel_at !== null,
+      cancelAtPeriodEnd: isCancellationPending(stripeSub),
     };
 
-    if (sub) {
-      // Microsoft may have started billing this account while Stripe was
-      // being asked about the subscription above.
-      const latest = await this.subscriptionRepository.findOne({
-        where: { id: sub.id },
-      });
-      if (liveMarketplaceBiller(latest)) {
-        await this.cancelDuplicateSubscription(
-          owner,
-          `${latest!.source}:${latest!.marketplaceSubscriptionId}`,
-          stripeSubscriptionId,
-          session.id,
-        );
+    // Whether the row's own subscription still runs is a question for Stripe,
+    // which is asked between two attempts rather than while the owner is
+    // locked. `ended` is the one Stripe said is over.
+    let ended: string | null = null;
+    for (;;) {
+      const result = await this.applyCheckout(
+        organizationId ? { organizationId } : { userId: userId! },
+        fields,
+        ended,
+      );
+      if (result.outcome === 'saved') break;
+      if (result.outcome === 'already-applied') {
+        applied();
         return;
       }
-      Object.assign(sub, shared);
-    } else {
-      sub = this.subscriptionRepository.create({
-        ...shared,
-        userId: organizationId ? null : userId!,
-        organizationId: organizationId ?? null,
-      });
+      if (
+        result.outcome === 'tracks-other' &&
+        !(await this.isStripeSubscriptionLive(result.subscriptionId))
+      ) {
+        ended = result.subscriptionId;
+        continue;
+      }
+      await this.cancelDuplicateSubscription(
+        owner,
+        result.subscriptionId,
+        stripeSubscriptionId,
+        session.id,
+      );
+      return;
     }
-
-    await this.subscriptionRepository.save(sub);
 
     this.logger.log(
       `Checkout completed: ${owner} plan=${plan} status=${stripeSub.status}`,
     );
+  }
+
+  /**
+   * Writes a completed checkout to its owner's row, unless the owner has
+   * another subscription. The owner is locked meanwhile, so that of two
+   * checkouts completing at once the second sees what the first one saved,
+   * whichever API process handles it.
+   */
+  private applyCheckout(
+    owner: { organizationId: string } | { userId: string },
+    fields: Partial<Subscription> & { stripeSubscriptionId: string },
+    ended: string | null,
+  ): Promise<CheckoutResult> {
+    return this.subscriptionRepository.manager.transaction(async (manager) => {
+      // The lock an update of the owner takes. It doesn't block rows that
+      // refer to the owner (new domains, certificates) from being added.
+      const lock = { mode: 'for_no_key_update' } as const;
+      let joinedOrganizationId: string | null = null;
+      if ('organizationId' in owner) {
+        await manager.getRepository(Organization).findOne({
+          where: { id: owner.organizationId },
+          select: { id: true },
+          lock,
+        });
+      } else {
+        const user = await manager.getRepository(User).findOne({
+          where: { id: owner.userId },
+          select: { id: true, organizationId: true },
+          lock,
+        });
+        joinedOrganizationId = user?.organizationId ?? null;
+      }
+
+      const repo = manager.getRepository(Subscription);
+      const { stripeSubscriptionId } = fields;
+      // Stripe redelivered an event we already applied. Applying it again
+      // could roll back a plan change made since, so do nothing.
+      if (await repo.existsBy({ stripeSubscriptionId })) {
+        return { outcome: 'already-applied' };
+      }
+      if (joinedOrganizationId) {
+        // A personal checkout, finished after its user created or joined an
+        // organization: the organization's plan applies to them now.
+        return {
+          outcome: 'keep-other',
+          subscriptionId: `org=${joinedOrganizationId}`,
+        };
+      }
+
+      // We can't use TypeORM upsert here because userId/organizationId use
+      // partial unique indexes which aren't compatible with conflictPaths.
+      // The marketplaces write this row without locking the owner.
+      const sub = await repo.findOne({ where: owner, lock });
+      if (
+        sub &&
+        (liveMarketplaceBiller(sub) ||
+          isActivatingMarketplacePurchase(sub) ||
+          isAwaitingAwsEntitlement(sub))
+      ) {
+        // The account was linked to a Microsoft or AWS Marketplace purchase
+        // after the checkout was opened. Keep that one, also while the
+        // marketplace still has to confirm it: it will bill the account.
+        return {
+          outcome: 'keep-other',
+          subscriptionId: `${sub.source}:${sub.marketplaceSubscriptionId}`,
+        };
+      }
+      if (
+        sub &&
+        hasLiveStripeSubscription(sub) &&
+        sub.stripeSubscriptionId !== ended
+      ) {
+        return {
+          outcome: 'tracks-other',
+          subscriptionId: sub.stripeSubscriptionId!,
+        };
+      }
+      await repo.save(
+        sub
+          ? Object.assign(sub, fields)
+          : repo.create({
+              userId: null,
+              organizationId: null,
+              ...owner,
+              ...fields,
+            }),
+      );
+      return { outcome: 'saved' };
+    });
   }
 
   /**
@@ -1493,7 +1660,7 @@ export class BillingService {
       to,
       '[KK billing] Refund needed: duplicate subscription canceled',
       [
-        'A checkout completed for an account that already had a live subscription.',
+        'A checkout completed for an account that already had a subscription or a marketplace purchase, or that is now in an organization.',
         'The new subscription was canceled. Its first invoice was not refunded: refund it in Stripe.',
         '',
         `Account: ${owner}`,
@@ -1529,8 +1696,7 @@ export class BillingService {
     }
     sub.currentPeriodEnd = new Date(this.extractPeriodEnd(stripeSub) * 1000);
     // Stripe portal may use cancel_at (timestamp) instead of cancel_at_period_end (boolean)
-    sub.cancelAtPeriodEnd =
-      stripeSub.cancel_at_period_end || stripeSub.cancel_at !== null;
+    sub.cancelAtPeriodEnd = isCancellationPending(stripeSub);
 
     const priceId = stripeSub.items?.data?.[0]?.price?.id;
     const price = this.prices.lookup(priceId);

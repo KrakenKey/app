@@ -57,7 +57,7 @@ test.describe('GitHub Actions trust policies', () => {
     const snippet = section.getByLabel('Workflow snippet');
     await expect(snippet).toContainText('id-token: write');
     await expect(snippet).toContainText('krakenkey/cert-action@v1');
-    await expect(snippet).not.toContainText('trust-id');
+    await expect(snippet).toContainText('trust-id: ');
     await expect(section.getByText('pins on its first run')).toBeVisible();
 
     expect(body).toMatchObject({

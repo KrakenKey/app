@@ -11,7 +11,7 @@ import cookieParser from 'cookie-parser';
 import { createSwaggerConfig } from './config/swagger.config';
 import {
   BODY_PARSING_OPTIONS,
-  useConnectorBodyParser,
+  useReportBodyParser,
 } from './config/body-parsing';
 import { getTrustedProxies } from './config/trusted-proxies';
 
@@ -21,8 +21,8 @@ async function bootstrap() {
   app.use(helmet());
   app.use(cookieParser());
 
-  // Larger JSON limit for connector reports; see src/config/body-parsing.ts.
-  useConnectorBodyParser(app);
+  // Larger JSON limit for connector and probe reports; see src/config/body-parsing.ts.
+  useReportBodyParser(app);
 
   // Trust the known proxy chain (Traefik + Cloudflare) so req.ip resolves
   // to the real client address. A hop count would either expose a

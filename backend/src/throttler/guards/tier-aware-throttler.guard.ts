@@ -10,6 +10,11 @@ import type {
   ThrottlerStorage,
 } from '@nestjs/throttler';
 import type { ThrottlerRequest } from '@nestjs/throttler/dist/throttler.guard.interface';
+import {
+  bearerToken,
+  isServiceKey,
+  isUserApiKey,
+} from '../../auth/bearer-token';
 import { TIER_RESOLVER } from '../interfaces/tier-resolver.interface';
 import type { TierResolver } from '../interfaces/tier-resolver.interface';
 import { API_KEY_USER_RESOLVER } from '../interfaces/api-key-user-resolver.interface';
@@ -173,19 +178,15 @@ export class TierAwareThrottlerGuard extends ThrottlerGuard {
   private async tryExtractConnectorId(
     req: Record<string, any>,
   ): Promise<string | null> {
-    const authHeader: string | undefined = req.headers?.authorization;
-    if (!authHeader?.startsWith('Bearer kk_')) return null;
-    const token = authHeader.slice(7);
-    if (
-      token.startsWith('kk_svc_') ||
-      !this.apiKeyUserResolver.resolveConnector
-    ) {
+    const token = bearerToken(req.headers?.authorization);
+    if (!isUserApiKey(token) || !this.apiKeyUserResolver.resolveConnector) {
       return null;
     }
     try {
       return await this.apiKeyUserResolver.resolveConnector(
         token,
         req.ip ?? '',
+        req,
       );
     } catch {
       return null;
@@ -209,20 +210,14 @@ export class TierAwareThrottlerGuard extends ThrottlerGuard {
       return req.user.userId;
     }
 
-    const authHeader = req.headers?.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    const token = bearerToken(req.headers?.authorization);
+    if (!token || isServiceKey(token)) {
       return null;
     }
 
-    const token = authHeader.slice(7);
-
-    if (token.startsWith('kk_svc_')) {
-      return null;
-    }
-
-    if (token.startsWith('kk_')) {
+    if (isUserApiKey(token)) {
       try {
-        return await this.apiKeyUserResolver.resolve(token, req.ip ?? '');
+        return await this.apiKeyUserResolver.resolve(token, req.ip ?? '', req);
       } catch {
         return null;
       }

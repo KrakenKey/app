@@ -31,5 +31,5 @@ export function createTestSessionUserResolver() {
       expiresIn: 300,
       ...opts,
     });
-  return { resolver, sign };
+  return { resolver, sign, publicPem };
 }

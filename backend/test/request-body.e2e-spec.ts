@@ -43,7 +43,7 @@ class FailingController {
 }
 
 // Bodies go through the same parsers as in production (BODY_PARSING_OPTIONS
-// and useConnectorBodyParser), over real HTTP.
+// and useReportBodyParser), over real HTTP.
 describe('Request bodies (e2e)', () => {
   let app: INestApplication;
   let logError: jest.SpyInstance;
@@ -197,6 +197,45 @@ describe('Request bodies (e2e)', () => {
         auth,
       );
       expectError(res, 413, '/connectors/report');
+    });
+  });
+
+  describe('probe report parser', () => {
+    // 300 endpoints (Business) whose certificates have 100 names each, as an
+    // older probe sends them: all in one report
+    const full = JSON.stringify({
+      results: Array.from({ length: 300 }, (_, i) => ({
+        endpoint: { host: `host-${i}.example.com`, port: 443 },
+        connection: { success: true, tlsVersion: 'TLS 1.3' },
+        certificate: {
+          subject: `CN=host-${i}.example.com`,
+          sans: Array.from(
+            { length: 100 },
+            (_, n) => `service-${n}.customer-${i}.example.com`,
+          ),
+        },
+      })),
+    });
+
+    it.each(['kk_test', 'kk_svc_test'])(
+      'reads a report of 300 endpoints with key %s',
+      async (key) => {
+        // No such route in this app, so a body that was read ends in a 404
+        await post('/probes/report', full, {
+          Authorization: `Bearer ${key}`,
+        }).expect(404);
+      },
+    );
+
+    it('answers 413 past 2 MB, and past 100 kB without a key', async () => {
+      const tooLarge = await post(
+        '/probes/report',
+        JSON.stringify({ a: 'x'.repeat(2_200_000) }),
+        { Authorization: 'Bearer kk_test' },
+      );
+      expectError(tooLarge, 413, '/probes/report');
+      const noKey = await post('/probes/report', full);
+      expectError(noKey, 413, '/probes/report');
     });
   });
 
