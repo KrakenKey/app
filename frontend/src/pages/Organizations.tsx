@@ -10,12 +10,13 @@ import {
   LogOut,
   Mail,
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { toast } from '../utils/toast';
 import { useActionSet } from '../hooks/useActionSet';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useConfirm } from '../hooks/useConfirm';
+import { usePlanLimit } from '../hooks/usePlanLimit';
 import * as orgService from '../services/organizationService';
 import type {
   OrgInvitation,
@@ -173,6 +174,10 @@ export default function Organizations() {
       [orgId, canManage],
     ),
   );
+
+  const memberCount = org?.members.length ?? 0;
+  const members = usePlanLimit('orgMembers', memberCount);
+  const limited = Number.isFinite(members.limit);
 
   async function handleCreate(e: React.SyntheticEvent) {
     e.preventDefault();
@@ -518,7 +523,6 @@ export default function Organizations() {
   }
 
   // In an org: show details and member management
-  const memberCount = org?.members.length ?? 0;
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
@@ -530,6 +534,7 @@ export default function Organizations() {
               variant="primary"
               icon={<UserPlus className="w-4 h-4" />}
               onClick={() => setInviteOpen(true)}
+              disabled={members.atLimit}
             >
               Invite member
             </Button>
@@ -541,8 +546,31 @@ export default function Organizations() {
       <Card flush>
         <CardHeader
           title="Members"
-          description={`${memberCount} ${memberCount === 1 ? 'member' : 'members'}`}
+          description={
+            limited
+              ? `${memberCount} of ${members.limitText} members`
+              : `${memberCount} ${memberCount === 1 ? 'member' : 'members'}`
+          }
         />
+        {canManage && members.atLimit && (
+          <p className="border-b border-border-subtle px-5 py-3 text-[13px] text-text-muted">
+            Your plan includes {members.limitText} member
+            {members.limit === 1 ? '' : 's'}, owner included. Remove one to
+            invite another.
+            {members.hint && (
+              <>
+                {' '}
+                {members.hint}{' '}
+                <Link
+                  to="/dashboard/billing"
+                  className="text-accent-text hover:underline"
+                >
+                  See plans
+                </Link>
+              </>
+            )}
+          </p>
+        )}
 
         {!org?.members.length ? (
           <EmptyState

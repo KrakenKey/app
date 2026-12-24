@@ -6,7 +6,8 @@ import {
   type CountedLimitKey,
 } from '../utils/planUsage';
 
-type PooledKey = 'connectors' | 'alertChannels' | 'githubOidcTrusts';
+type LimitKey =
+  'connectors' | 'alertChannels' | 'githubOidcTrusts' | 'orgMembers';
 
 export interface PlanLimitState {
   /** Infinity on unlimited plans. */
@@ -23,11 +24,9 @@ export interface PlanLimitState {
  * The plan limit for a resource the account creates. Outside an
  * organization the list on the page is the count; inside one the API counts
  * across every member, so the profile's pooled count is used when it has one.
+ * The member list itself is always complete, and newer than the profile.
  */
-export function usePlanLimit(
-  key: PooledKey,
-  listCount: number,
-): PlanLimitState {
+export function usePlanLimit(key: LimitKey, listCount: number): PlanLimitState {
   const { user } = useAuth();
   const plan = (user as { plan?: string } | null)?.plan;
   const limit = planLimits(plan)[key];
@@ -35,7 +34,7 @@ export function usePlanLimit(
     user as { resourceCounts?: Partial<Record<CountedLimitKey, number>> } | null
   )?.resourceCounts?.[key];
   const used =
-    user?.organizationId && typeof pooled === 'number'
+    key !== 'orgMembers' && user?.organizationId && typeof pooled === 'number'
       ? Math.max(pooled, listCount)
       : listCount;
   return {

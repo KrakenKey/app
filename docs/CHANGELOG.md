@@ -11,6 +11,7 @@ From 1.0.0 on, releases follow [Semantic Versioning](https://semver.org/) and ar
 ## [Unreleased]
 
 ### Added
+- The Organization page shows how many of the plan's members are in use ("2 of 3 members"). At the limit "Invite member" is disabled, with a note on which plan has room for more; before, the invitation failed only after it was filled in.
 - **An email when an organization change stops a connector from renewing a certificate.** When a member leaves or becomes a viewer, or the organization is deleted, the owner of each affected certificate is told which connector no longer renews it. The dashboard names those certificates before the change and asks to confirm making a member a viewer.
 - **Leaving an organization shows what goes along.** `GET /organizations/:id/change-impact` (dashboard session only) lists the domains and counts the certificates affected by a member leaving or by deleting the organization, and the dashboard shows them before asking to confirm.
 - **Deleting an account deletes the sign-in account too.** The Authentik user (email address, password, authenticators) used to stay, and signing in with it created an empty KrakenKey account again. It is now deleted shortly after the KrakenKey account, from a queue that retries for about four hours; a final failure is logged and sent to `KK_OPS_NOTIFY_EMAIL`. Someone who signs in again before that keeps their account. Needs the Authentik client named in `KK_AUTHENTIK_ACCOUNT_DELETION_CLIENT_ID`; without it nothing changes.
