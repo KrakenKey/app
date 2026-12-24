@@ -501,6 +501,37 @@ export function domainVerificationFailedTemplate(
   ctx: DomainVerificationFailedContext,
   brand: EmailBranding,
 ): EmailContent {
+  if (ctx.leftOrganization) {
+    return render(
+      {
+        tone: 'warning',
+        label: 'Verification needed',
+        title: `Verify ${ctx.hostname} again`,
+        preheader:
+          'You left an organization. Your certificates for this domain will not renew until it is verified again.',
+        blocks: [
+          para(
+            `Hi ${ctx.username}, you are no longer a member of ${ctx.leftOrganization}. The domain ${ctx.hostname} stays in your account, but you have to show again that you control it, with a new TXT record.`,
+          ),
+          para(
+            'Your existing certificates keep working. They are not renewed, and you cannot request new ones for this domain, until it is verified again.',
+          ),
+          details(
+            ['Domain', ctx.hostname, true],
+            ['Record type', 'TXT'],
+            ['New value', ctx.verificationCode, true],
+          ),
+          para(
+            'Replace the old record in your DNS with the new value, then verify the domain. If the domain is not yours to manage any more, delete it from your account.',
+          ),
+          button('Go to domains', `${brand.appUrl}/dashboard/domains`),
+        ],
+        reason: ACCOUNT_REASON,
+        manageable: true,
+      },
+      brand,
+    );
+  }
   if (ctx.dnsError) {
     const days = ctx.failedChecks ?? 3;
     return render(

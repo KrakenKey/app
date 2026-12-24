@@ -39,6 +39,27 @@ export interface InviteMemberResponse {
   invitation?: OrgInvitation;
 }
 
+/** The changes GET /organizations/:id/change-impact can describe. */
+export const ORG_CHANGES = ['member_leaves', 'organization_deleted'] as const;
+
+export type OrgChange = (typeof ORG_CHANGES)[number];
+
+/**
+ * GET /organizations/:id/change-impact: what a change would do to domains
+ * and certificates, to show before it is confirmed.
+ */
+export interface OrgChangeImpact {
+  change: OrgChange;
+  /**
+   * `member_leaves`: the hostnames that go with the member and have to be
+   * verified again. `organization_deleted`: the hostnames of other members
+   * that move to the owner.
+   */
+  domains: string[];
+  /** Certificates (not failed or revoked) that go along with them. */
+  certificates: number;
+}
+
 export interface User {
   id: string;
   username: string;

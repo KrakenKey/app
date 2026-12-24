@@ -6,9 +6,11 @@ import request from 'supertest';
 import { BillingService } from '../src/billing/billing.service';
 import { PlanLimitsService } from '../src/billing/limits/plan-limits.service';
 import { FunnelService } from '../src/funnel/funnel.service';
+import { AlertsService } from '../src/notifications/channels/alerts.service';
 import { EmailService } from '../src/notifications/email.service';
 import { OrganizationInvitation } from '../src/organizations/entities/organization-invitation.entity';
 import { Organization } from '../src/organizations/entities/organization.entity';
+import { OrganizationImpactService } from '../src/organizations/organization-impact.service';
 import { OrganizationsController } from '../src/organizations/organizations.controller';
 import { OrganizationsService } from '../src/organizations/organizations.service';
 import { User } from '../src/users/entities/user.entity';
@@ -48,12 +50,30 @@ describe('Removing organization members (e2e)', () => {
           provide: getRepositoryToken(Organization),
           useValue: {
             findOne: () => Promise.resolve({ id: 'org-1', status: 'active' }),
+            // removeMember runs in a transaction; the member has no domains
+            manager: {
+              transaction: (fn: (m: unknown) => unknown) =>
+                fn({
+                  findOne: (
+                    entity: unknown,
+                    options: { where: { id: string } },
+                  ) =>
+                    entity === User
+                      ? userRepo.findOne(options)
+                      : { name: 'Org' },
+                  update: (_: unknown, id: string, patch: Partial<Member>) =>
+                    userRepo.update(id, patch),
+                  find: () => [],
+                }),
+            },
           },
         },
         { provide: getRepositoryToken(OrganizationInvitation), useValue: {} },
         { provide: BillingService, useValue: {} },
         { provide: PlanLimitsService, useValue: {} },
         { provide: EmailService, useValue: {} },
+        { provide: AlertsService, useValue: {} },
+        { provide: OrganizationImpactService, useValue: {} },
         { provide: FunnelService, useValue: {} },
       ],
     }));

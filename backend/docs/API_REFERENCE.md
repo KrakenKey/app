@@ -28,7 +28,7 @@ API keys work for domains, certificates and endpoints, but some routes only acce
 
 - `POST /auth/api-keys`, `DELETE /auth/api-keys/:id`
 - `PATCH /users/:id`, `DELETE /users/:id`
-- `POST /organizations` and every organization change: members, roles, settings, deletion, ownership transfer
+- `POST /organizations` and every organization change: members, roles, settings, deletion, ownership transfer, and `GET /organizations/:id/change-impact`
 - `POST /billing/checkout`, `POST /billing/portal`, `POST /billing/upgrade`
 - `POST /connectors`, `POST /connectors/:id/enrollment-token`, `PATCH /connectors/:id`, `DELETE /connectors/:id`
 
@@ -848,7 +848,11 @@ Withdraw a pending invitation. Requires `owner` or `admin` role. Dashboard sessi
 
 ### DELETE /organizations/:id/members/:userId
 
-Remove a member. Owners and admins can remove non-owners; members and viewers can only remove themselves (leave the organization), and get `403` for anyone else. The owner can't leave without transferring ownership first (`400`).
+Remove a member. Owners and admins can remove non-owners; members and viewers can only remove themselves (leave the organization), and get `403` for anyone else. The owner can't leave without transferring ownership first (`400`). The member keeps their domains and certificates, but the domains become unverified with a new verification code.
+
+### GET /organizations/:id/change-impact
+
+What a member leaving (`?change=member_leaves&userId=...`) or deleting the organization (`?change=organization_deleted`) does to domains and certificates: `{ "change", "domains": ["example.com"], "certificates": 2 }`. Dashboard session only. `403` when a member or viewer asks about someone else, or anyone but the owner about deleting. See [Organizations](./ORGANIZATIONS.md#preview-a-change).
 
 ### PATCH /organizations/:id
 

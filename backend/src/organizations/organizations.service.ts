@@ -15,6 +15,10 @@ import type { EntityManager } from 'typeorm';
 import { Organization } from './entities/organization.entity';
 import { OrganizationInvitation } from './entities/organization-invitation.entity';
 import { EmailService } from '../notifications/email.service';
+import { AlertsService } from '../notifications/channels/alerts.service';
+import { Domain } from '../domains/entities/domain.entity';
+import { newVerificationCode } from '../domains/domains.service';
+import { OrganizationImpactService } from './organization-impact.service';
 import { FunnelService } from '../funnel/funnel.service';
 import { User } from '../users/entities/user.entity';
 import { BillingService } from '../billing/billing.service';
@@ -27,6 +31,8 @@ import {
 import { planLabel } from '@krakenkey/shared';
 import type {
   InviteMemberResponse,
+  OrgChange,
+  OrgChangeImpact,
   OrgInvitation,
   OrgRole,
   PendingInvitation,
@@ -62,6 +68,8 @@ export class OrganizationsService {
     private readonly planLimits: PlanLimitsService,
     private readonly emailService: EmailService,
     private readonly funnel: FunnelService,
+    private readonly alerts: AlertsService,
+    private readonly impact: OrganizationImpactService,
   ) {}
 
   /**
@@ -493,9 +501,44 @@ export class OrganizationsService {
   }
 
   /**
+   * What a change would do to domains and certificates, to show before it is
+   * confirmed. Members may ask about leaving themselves; only owners and
+   * admins about someone else, and only the owner about deleting the
+   * organization.
+   */
+  async changeImpact(
+    orgId: string,
+    actorId: string,
+    change: OrgChange,
+    userId?: string,
+  ): Promise<OrgChangeImpact> {
+    const actor = await this.userRepo.findOne({
+      where: { id: actorId },
+      select: { id: true, organizationId: true, role: true },
+    });
+    if (!actor || actor.organizationId !== orgId) {
+      throw new NotFoundException(`Organization ${orgId} not found`);
+    }
+    if (change === 'organization_deleted') {
+      if (actor.role !== 'owner') {
+        throw new ForbiddenException(
+          'Only the organization owner can delete the organization',
+        );
+      }
+    } else if (userId !== actorId) {
+      await this.assertOrgAdmin(orgId, actorId);
+    }
+    return this.impact.describe(orgId, change, userId);
+  }
+
+  /**
    * Removes a member from the organization (resets their role and organizationId to null).
    * Only owners and admins may remove members. The owner cannot be removed.
    * Anyone else, viewers included, may only remove themselves.
+   *
+   * Their domains and certificates stay with them, but the domains have to
+   * be verified again with a new code: the old TXT record may have been
+   * added by the organization, which stops sharing the domain here.
    */
   async removeMember(
     orgId: string,
@@ -507,25 +550,103 @@ export class OrganizationsService {
       await this.assertOrgAdmin(orgId, actorId);
     }
 
-    const target = await this.userRepo.findOne({
-      where: { id: targetUserId },
-      select: { id: true, organizationId: true, role: true },
-    });
-    if (!target || target.organizationId !== orgId) {
-      throw new NotFoundException(
-        `User ${targetUserId} is not a member of this organization`,
-      );
-    }
-    if (target.role === 'owner') {
-      throw new BadRequestException(
-        'The organization owner cannot be removed. Transfer ownership first.',
-      );
-    }
+    const { member, unverified, organization } =
+      await this.orgRepo.manager.transaction(async (manager) => {
+        const target = await manager.findOne(User, {
+          where: { id: targetUserId },
+          select: {
+            id: true,
+            username: true,
+            email: true,
+            organizationId: true,
+            role: true,
+          },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!target || target.organizationId !== orgId) {
+          throw new NotFoundException(
+            `User ${targetUserId} is not a member of this organization`,
+          );
+        }
+        if (target.role === 'owner') {
+          throw new BadRequestException(
+            'The organization owner cannot be removed. Transfer ownership first.',
+          );
+        }
 
-    await this.userRepo.update(targetUserId, {
-      organizationId: null,
-      role: null,
+        await manager.update(User, targetUserId, {
+          organizationId: null,
+          role: null,
+        });
+        const org = await manager.findOne(Organization, {
+          where: { id: orgId },
+          select: { id: true, name: true },
+        });
+        return {
+          member: target,
+          unverified: await this.resetVerification(manager, targetUserId),
+          organization: org?.name ?? 'your organization',
+        };
+      });
+
+    // Not awaited: a member can have many domains, one email each
+    void this.notifyUnverified(member, unverified, organization).catch(
+      (err: unknown) =>
+        this.logger.error(
+          `Could not tell user ${member.id} about their unverified domains: ${err instanceof Error ? err.message : String(err)}`,
+        ),
+    );
+  }
+
+  /**
+   * Gives every domain of the user a new verification code and marks it as
+   * unverified. Returns the ones that were verified.
+   */
+  private async resetVerification(
+    manager: EntityManager,
+    userId: string,
+  ): Promise<Domain[]> {
+    const domains = await manager.find(Domain, {
+      where: { userId },
+      order: { hostname: 'ASC' },
+      lock: { mode: 'pessimistic_write' },
     });
+    const unverified: Domain[] = [];
+    for (const domain of domains) {
+      const verificationCode = newVerificationCode();
+      await manager.update(Domain, domain.id, {
+        verificationCode,
+        isVerified: false,
+        verificationCheckFailures: 0,
+      });
+      if (domain.isVerified) unverified.push({ ...domain, verificationCode });
+    }
+    return unverified;
+  }
+
+  /** The email and alert for domains that need verifying again. */
+  private async notifyUnverified(
+    owner: User,
+    domains: Domain[],
+    organization: string,
+  ): Promise<void> {
+    for (const domain of domains) {
+      await this.emailService.sendDomainVerificationFailed({
+        userId: owner.id,
+        username: owner.username,
+        email: owner.email,
+        hostname: domain.hostname,
+        verificationCode: domain.verificationCode,
+        leftOrganization: organization,
+      });
+      await this.alerts.emit(owner.id, 'domain.verification_failed', {
+        subject: domain.hostname,
+        resource: { type: 'domain', id: domain.id },
+        details: {
+          reason: `No longer a member of ${organization}: the domain has to be verified again with a new TXT record`,
+        },
+      });
+    }
   }
 
   /**

@@ -12,7 +12,10 @@ import { BillingService } from '../billing/billing.service';
 import { DissolutionRecoveryService } from '../billing/dissolution/dissolution-recovery.service';
 import { Subscription } from '../billing/entities/subscription.entity';
 import { Connector } from '../connectors/entities/connector.entity';
+import { DomainsService } from '../domains/domains.service';
 import { Domain } from '../domains/entities/domain.entity';
+import { TlsCrt } from '../certs/tls/entities/tls-crt.entity';
+import { OrganizationImpactService } from './organization-impact.service';
 import { User } from '../users/entities/user.entity';
 import { Organization } from './entities/organization.entity';
 import { OrganizationInvitation } from './entities/organization-invitation.entity';
@@ -38,6 +41,9 @@ describeWithPostgres('organization changes on Postgres', () => {
   let orgs: OrganizationsService;
   let recovery: DissolutionRecoveryService;
   let jobs: Map<string, FakeJob>;
+  let domains: DomainsService;
+  let email: { sendDomainVerificationFailed: jest.Mock };
+  let alerts: { emit: jest.Mock };
 
   const repo = <T extends ObjectLiteral>(entity: EntityTarget<T>) =>
     ds.getRepository(entity);
@@ -51,6 +57,8 @@ describeWithPostgres('organization changes on Postgres', () => {
   beforeEach(() => {
     // Like BullMQ: add() is ignored while a job with the id exists
     jobs = new Map();
+    email = { sendDomainVerificationFailed: jest.fn() };
+    alerts = { emit: jest.fn() };
     const queue = {
       getJob: (id: string) => {
         const job = jobs.get(id);
@@ -89,8 +97,17 @@ describeWithPostgres('organization changes on Postgres', () => {
       repo(OrganizationInvitation),
       billing,
       {} as never,
+      email as never,
       {} as never,
-      {} as never,
+      alerts as never,
+      new OrganizationImpactService(ds),
+    );
+    domains = new DomainsService(
+      repo(Domain),
+      repo(User),
+      { domainsVerifiedTotal: { inc: jest.fn() } } as never,
+      billing,
+      { markFirst: jest.fn(), record: jest.fn() } as never,
     );
   });
 
@@ -174,6 +191,104 @@ describeWithPostgres('organization changes on Postgres', () => {
       }
       expect(await repo(Organization).countBy({ ownerId: 'owner' })).toBe(1);
       expect(await billing.resolveUserTier('owner')).toBe('business');
+    });
+  });
+
+  describe('a member leaving', () => {
+    const addCert = (userId: string, columns: Partial<TlsCrt> = {}) =>
+      repo(TlsCrt).save({
+        userId,
+        status: 'issued',
+        requestedNames: [`www.${userId}.example`],
+        ...columns,
+      } as TlsCrt);
+
+    it('keeps their domains, which have to be verified again with a new code', async () => {
+      const org = await addOrg('owner', 'ann');
+      const domain = await addDomain('ann', 'a.example', { isVerified: true });
+      const pending = await addDomain('ann', 'b.example');
+      const other = await addDomain('owner', 'o.example', { isVerified: true });
+      const cert = await addCert('ann');
+      expect(await domains.findAllVerified('owner')).toHaveLength(2);
+
+      await orgs.removeMember(org.id, 'owner', 'ann');
+      await new Promise(setImmediate);
+
+      expect(await domains.findAllVerified('ann')).toEqual([]);
+      const after = await domains.findOne(domain.id, 'ann');
+      expect(after.isVerified).toBe(false);
+      expect(after.verificationCode).toMatch(/^krakenkey-site-verification=/);
+      expect(
+        (await domains.findOne(pending.id, 'ann')).verificationCode,
+      ).toMatch(/^krakenkey-site-verification=/);
+      // The certificate and everyone else's domains are as they were
+      expect(await repo(TlsCrt).findOneBy({ id: cert.id })).toMatchObject({
+        userId: 'ann',
+        status: 'issued',
+      });
+      expect(await repo(Domain).findOneBy({ id: other.id })).toMatchObject({
+        isVerified: true,
+        verificationCode: 'code-owner',
+      });
+      // Told once, about the domain that was verified, with the new code
+      expect(email.sendDomainVerificationFailed.mock.calls).toEqual([
+        [
+          expect.objectContaining({
+            email: 'ann@example.com',
+            hostname: 'a.example',
+            verificationCode: after.verificationCode,
+            leftOrganization: 'Org of owner',
+          }),
+        ],
+      ]);
+      expect(alerts.emit).toHaveBeenCalledTimes(1);
+      expect(alerts.emit).toHaveBeenCalledWith(
+        'ann',
+        'domain.verification_failed',
+        expect.objectContaining({ subject: 'a.example' }),
+      );
+    });
+
+    it('does not verify a domain with a code that was replaced meanwhile', async () => {
+      const org = await addOrg('owner', 'ann');
+      const domain = await addDomain('ann', 'a.example');
+      jest
+        .spyOn(domains, 'checkVerificationRecord')
+        .mockImplementation(async () => {
+          await orgs.removeMember(org.id, 'ann', 'ann');
+          return { status: 'verified' };
+        });
+
+      await expect(domains.verify('ann', domain.id)).rejects.toThrow(
+        ConflictException,
+      );
+
+      expect(await domains.findAllVerified('ann')).toEqual([]);
+    });
+
+    it('can be described before it happens', async () => {
+      const org = await addOrg('owner', 'ann', 'bob');
+      await addDomain('ann', 'b.example');
+      await addDomain('ann', 'a.example', { isVerified: true });
+      await addDomain('bob', 'c.example');
+      await addCert('ann');
+      await addCert('ann', { status: 'revoked' } as Partial<TlsCrt>);
+      await addCert('owner');
+
+      await expect(
+        orgs.changeImpact(org.id, 'owner', 'member_leaves', 'ann'),
+      ).resolves.toEqual({
+        change: 'member_leaves',
+        domains: ['a.example', 'b.example'],
+        certificates: 1,
+      });
+      await expect(
+        orgs.changeImpact(org.id, 'owner', 'organization_deleted'),
+      ).resolves.toEqual({
+        change: 'organization_deleted',
+        domains: ['a.example', 'b.example', 'c.example'],
+        certificates: 1,
+      });
     });
   });
 

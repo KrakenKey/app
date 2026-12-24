@@ -3,6 +3,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   HttpException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -44,6 +45,11 @@ function dnsErrorCode(err: unknown): string {
     if (typeof code === 'string' && code) return code;
   }
   return 'UNKNOWN';
+}
+
+/** The TXT record value that proves control of a domain, new for each use. */
+export function newVerificationCode(): string {
+  return `krakenkey-site-verification=${randomBytes(16).toString('hex')}`;
 }
 
 @Injectable()
@@ -104,7 +110,7 @@ export class DomainsService {
     }
 
     // Generate a unique verification string (e.g., krakenkey-site-verification=...)
-    const verificationCode = `krakenkey-site-verification=${randomBytes(16).toString('hex')}`;
+    const verificationCode = newVerificationCode();
 
     const domain = this.domainsRepository.create({
       hostname: createDomainDto.hostname,
@@ -236,10 +242,21 @@ export class DomainsService {
       );
     }
 
+    // Only for the code that was looked up: it changes when the owner leaves
+    // an organization, which may have happened during the lookup
+    const verifiedAt = new Date();
+    const updated = await this.domainsRepository.update(
+      { id: domain.id, verificationCode: domain.verificationCode },
+      { isVerified: true, verifiedAt },
+    );
+    if (!updated.affected) {
+      throw new ConflictException(
+        'The verification code of this domain changed. Reload the domain, update the TXT record and try again.',
+      );
+    }
     domain.isVerified = true;
-    domain.verifiedAt = new Date();
+    domain.verifiedAt = verifiedAt;
     this.metricsService.domainsVerifiedTotal.inc({ status: 'verified' });
-    const saved = await this.domainsRepository.save(domain);
     // Milestones belong to the domain's owner, who may not be the caller
     // (an organization member can verify another member's domain).
     const first = await this.funnel.markFirst(
@@ -247,7 +264,7 @@ export class DomainsService {
       'firstDomainVerifiedAt',
     );
     void this.funnel.record('domain.verified', domain.userId, { first });
-    return saved;
+    return domain;
   }
 
   /**

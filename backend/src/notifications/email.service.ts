@@ -59,6 +59,11 @@ export interface DomainVerificationFailedContext {
    */
   dnsError?: string;
   failedChecks?: number;
+  /**
+   * Set when the domain has to be verified again, with this new code,
+   * because its owner left the organization of this name.
+   */
+  leftOrganization?: string;
 }
 
 export interface PlanLimitReachedContext {
@@ -363,7 +368,9 @@ export class EmailService {
       return;
     await this.send(
       ctx.email,
-      `Domain verification failed: ${ctx.hostname}`,
+      ctx.leftOrganization
+        ? `Verify your domain again: ${ctx.hostname}`
+        : `Domain verification failed: ${ctx.hostname}`,
       domainVerificationFailedTemplate(ctx, this.brand),
     );
   }

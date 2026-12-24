@@ -54,6 +54,7 @@ describe('@SessionOnly routes', () => {
         'PATCH /users/:id',
         'DELETE /users/:id',
         'POST /organizations',
+        'GET /organizations/:id/change-impact',
         'POST /organizations/:id/members',
         'DELETE /organizations/:id/members/:userId',
         'PATCH /organizations/:id',

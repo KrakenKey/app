@@ -139,6 +139,27 @@ DELETE /organizations/:id/members/:userId
 - Owners and admins can remove any non-owner member
 - Members and viewers can remove themselves (leave the organization), and nobody else (`403`)
 - The owner cannot be removed — use ownership transfer instead
+- The member's domains and certificates stay with the member. Their domains become unverified and get a new verification code, so they have to prove control again; the member gets the domain verification email and the `domain.verification_failed` alert for each domain that was verified. Certificates stay valid, but they can't be renewed until the domain is verified again
+- If the organization still needs a domain, add it to another member's account and verify it there before the member leaves
+
+### Preview a Change
+
+```
+GET /organizations/:id/change-impact?change=member_leaves&userId=:userId
+GET /organizations/:id/change-impact?change=organization_deleted
+```
+
+What the change would do to domains and certificates, shown in the dashboard before it is confirmed (dashboard session only). Members can ask about leaving themselves, owners and admins about anyone, and only the owner about deleting the organization.
+
+```json
+{
+  "change": "member_leaves",
+  "domains": ["example.com"],
+  "certificates": 2
+}
+```
+
+`domains` and `certificates` (failed and revoked ones not counted) are the ones that go with the member, or, for `organization_deleted`, the ones of other members that move to the owner.
 
 ### Update Organization
 
@@ -162,7 +183,7 @@ DELETE /organizations/:id
 ```
 
 Owner only. Queues an asynchronous dissolution process:
-1. Non-owner member resources (domains, certificates) are transferred to the owner. Members' API keys are not: they stay with the member, who keeps holding them
+1. Non-owner member resources (domains, certificates) are transferred to the owner, and domains keep their verification. A hostname that several members added becomes one domain. Members' API keys are not: they stay with the member, who keeps holding them
 2. Member associations are cleared
 3. The organization subscription reverts to a personal subscription
 4. The organization record is deleted

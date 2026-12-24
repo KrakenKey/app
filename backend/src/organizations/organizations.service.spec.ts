@@ -13,6 +13,8 @@ import { OrganizationsService } from './organizations.service';
 import { Organization } from './entities/organization.entity';
 import { OrganizationInvitation } from './entities/organization-invitation.entity';
 import { EmailService } from '../notifications/email.service';
+import { AlertsService } from '../notifications/channels/alerts.service';
+import { OrganizationImpactService } from './organization-impact.service';
 import { FunnelService } from '../funnel/funnel.service';
 import { User } from '../users/entities/user.entity';
 import { BillingService } from '../billing/billing.service';
@@ -31,6 +33,7 @@ describe('OrganizationsService', () => {
   let mockInvRepo: Record<string, jest.Mock>;
   let mockEmail: { isConfigured: boolean; sendOrgInvitation: jest.Mock };
   let mockFunnel: { carryFirstPaid: jest.Mock };
+  let mockImpact: { describe: jest.Mock };
 
   const ownerId = 'user-owner';
   const orgId = 'org-1';
@@ -39,11 +42,14 @@ describe('OrganizationsService', () => {
     const mockManager = {
       create: jest.fn(),
       save: jest.fn(),
-      update: jest.fn(),
-      // Reads inside a transaction see the same users
-      findOne: jest.fn((_: unknown, opts: unknown) =>
-        mockUserRepo.findOne(opts),
+      // Inside a transaction: the same users and organizations
+      update: jest.fn((entity: unknown, ...args: unknown[]) =>
+        entity === User ? mockUserRepo.update(...args) : undefined,
       ),
+      findOne: jest.fn((entity: unknown, opts: unknown) =>
+        (entity === Organization ? mockOrgRepo : mockUserRepo).findOne(opts),
+      ),
+      find: jest.fn().mockResolvedValue([]),
     };
 
     mockOrgRepo = {
@@ -110,6 +116,11 @@ describe('OrganizationsService', () => {
         },
         { provide: EmailService, useValue: mockEmail },
         { provide: FunnelService, useValue: mockFunnel },
+        { provide: AlertsService, useValue: { emit: jest.fn() } },
+        {
+          provide: OrganizationImpactService,
+          useValue: (mockImpact = { describe: jest.fn() }),
+        },
       ],
     }).compile();
 
@@ -950,6 +961,46 @@ describe('OrganizationsService', () => {
         organizationId: null,
         role: null,
       });
+    });
+  });
+
+  describe('changeImpact', () => {
+    const as = (id: string, role: string, organizationId = orgId) => {
+      mockUserRepo.findOne.mockResolvedValue({ id, organizationId, role });
+      mockOrgRepo.findOne.mockResolvedValue({ id: orgId, status: 'active' });
+      mockImpact.describe.mockResolvedValue('impact');
+    };
+
+    it('lets a member ask about leaving, but not about someone else', async () => {
+      as('viewer', 'viewer');
+      await expect(
+        service.changeImpact(orgId, 'viewer', 'member_leaves', 'viewer'),
+      ).resolves.toBe('impact');
+      await expect(
+        service.changeImpact(orgId, 'viewer', 'member_leaves', 'other'),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('lets an admin ask about a member, and only the owner about deleting', async () => {
+      as('admin', 'admin');
+      await expect(
+        service.changeImpact(orgId, 'admin', 'member_leaves', 'other'),
+      ).resolves.toBe('impact');
+      await expect(
+        service.changeImpact(orgId, 'admin', 'organization_deleted'),
+      ).rejects.toThrow(ForbiddenException);
+      as(ownerId, 'owner');
+      await expect(
+        service.changeImpact(orgId, ownerId, 'organization_deleted'),
+      ).resolves.toBe('impact');
+    });
+
+    it('answers 404 to anyone outside the organization', async () => {
+      as('stranger', 'owner', 'other-org');
+      await expect(
+        service.changeImpact(orgId, 'stranger', 'organization_deleted'),
+      ).rejects.toThrow(NotFoundException);
+      expect(mockImpact.describe).not.toHaveBeenCalled();
     });
   });
 
