@@ -1,4 +1,5 @@
 import { ConfigService } from '@nestjs/config';
+import { SignInUnavailableError } from './session-keys.service';
 import { SessionUserResolverService } from './session-user-resolver.service';
 import {
   createTestSessionUserResolver,
@@ -51,7 +52,7 @@ describe('SessionUserResolverService', () => {
   it('returns null when the signing key cannot be fetched', async () => {
     const resolver = new SessionUserResolverService(
       new ConfigService({ KK_AUTHENTIK_ISSUER_URL: TEST_SESSION_ISSUER }),
-      { getSigningKey: () => Promise.reject(new Error('JWKS down')) } as never,
+      { get: () => Promise.reject(new SignInUnavailableError()) } as never,
     );
     const { sign } = createTestSessionUserResolver();
     await expect(resolver.resolve(sign('user-1'))).resolves.toBeNull();

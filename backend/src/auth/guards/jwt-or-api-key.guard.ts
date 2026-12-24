@@ -11,6 +11,7 @@ import { MetricsService } from '../../metrics/metrics.service';
 import { isOutageError } from '../../common/outage';
 import { bearerToken } from '../bearer-token';
 import { SESSION_ONLY_KEY } from '../decorators/session-only.decorator';
+import { signInOutage } from '../services/session-keys.service';
 import { assertApiKeyScope } from '../decorators/require-scope.decorator';
 
 @Injectable()
@@ -69,6 +70,8 @@ export class JwtOrApiKeyGuard extends AuthGuard(['jwt', 'api-key']) {
     context: ExecutionContext,
     status?: any,
   ) {
+    // Not a 401: the dashboard would sign the user out
+    if (!user) err ??= signInOutage(info);
     if ((err || !user) && !isOutageError(err)) {
       const req = context.switchToHttp().getRequest();
       Logger.warn(`Authentication failed for ${req.url}`);

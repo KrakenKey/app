@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import * as jwt from 'jsonwebtoken';
 import { ConfigService } from '@nestjs/config';
+import type { SessionKeysService } from './session-keys.service';
 import { SessionUserResolverService } from './session-user-resolver.service';
 
 export const TEST_SESSION_ISSUER = 'https://auth.test/application/o/krakenkey/';
@@ -15,13 +16,11 @@ export function createTestSessionUserResolver() {
     modulusLength: 2048,
   });
   const publicPem = publicKey.export({ type: 'spki', format: 'pem' }) as string;
-  const getSigningKey = (kid?: string) =>
-    kid === KID
-      ? Promise.resolve({ getPublicKey: () => publicPem })
-      : Promise.reject(new Error(`unknown kid ${kid}`));
+  const get = (kid: string) => Promise.resolve(kid === KID ? publicPem : null);
+  const keys = { get } as unknown as SessionKeysService;
   const resolver = new SessionUserResolverService(
     new ConfigService({ KK_AUTHENTIK_ISSUER_URL: TEST_SESSION_ISSUER }),
-    { getSigningKey } as never,
+    keys,
   );
   const sign = (sub: string, opts: jwt.SignOptions = {}) =>
     jwt.sign({ sub }, privateKey, {
@@ -31,5 +30,5 @@ export function createTestSessionUserResolver() {
       expiresIn: 300,
       ...opts,
     });
-  return { resolver, sign, publicPem };
+  return { resolver, sign, keys };
 }

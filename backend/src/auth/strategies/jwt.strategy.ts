@@ -1,45 +1,40 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable, Optional, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { Strategy } from 'passport-jwt';
 import type { Request } from 'express';
-import { passportJwtSecret } from 'jwks-rsa';
 import { ConfigService } from '@nestjs/config';
-import { Logger } from '@nestjs/common';
 import { bearerToken } from '../bearer-token';
+import {
+  SessionKeysService,
+  signingKeyId,
+} from '../services/session-keys.service';
 import type { JwtPayload } from '../interfaces/jwt-payload.interface';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
-  constructor(private configService: ConfigService) {
-    const jwksUri = `${(configService.get<string>('KK_AUTHENTIK_ISSUER_URL') || '').replace(/\/$/, '')}/jwks/`;
-
-    const jwksProvider = passportJwtSecret({
-      cache: true,
-      rateLimit: true,
-      jwksRequestsPerMinute: 5,
-      jwksUri,
-    });
-
+  constructor(
+    private configService: ConfigService,
+    @Optional()
+    keys: SessionKeysService = new SessionKeysService(configService),
+  ) {
     super({
       jwtFromRequest: (req: Request) => bearerToken(req.headers.authorization),
-      secretOrKeyProvider: (req: any, rawJwtToken: any, done: any) => {
-        jwksProvider(req, rawJwtToken, (err: any, key: any) => {
-          if (err) {
-            Logger.error(
-              `JWKS key fetch failed from ${jwksUri}: ${err.message}`,
-              'JwtStrategy',
-            );
-          }
-          done(err, key);
-        });
+      secretOrKeyProvider: (
+        _req: Request,
+        token: string,
+        done: (err: Error | null, key?: string) => void,
+      ) => {
+        const kid = signingKeyId(token);
+        if (!kid) return done(null);
+        keys.get(kid).then(
+          (key) => done(null, key ?? undefined),
+          // The guard turns it into a 503, see signInOutage
+          (err: Error) => done(err),
+        );
       },
       algorithms: ['RS256'],
       ignoreExpiration: false,
     });
-    Logger.log(
-      `JwtStrategy initialized with JWKS URI: ${jwksUri}`,
-      'JwtStrategy',
-    );
   }
 
   validate(payload: JwtPayload) {

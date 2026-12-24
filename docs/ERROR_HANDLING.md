@@ -55,6 +55,7 @@ We've implemented comprehensive error handling across the frontend and backend t
 |------|---------------|---------------|
 | Redis | `/health`, `/metrics`, sign-in checks, and everything that only needs Postgres. [Rate limits](RATE_LIMITING.md#without-redis) are counted in memory. A renewal is accepted with `202` and `"queued": true`, and starts within about a minute of Redis coming back | `/health/readiness`; new certificates, retries and reports; connector tokens and key rotation; CLI browser login; deleting an account or organization. Nothing is changed, so the request can be sent again |
 | Postgres | `/health`, `/metrics` | `/health/readiness`, and every route that needs the database. That is at once when connections fail. When Postgres hangs instead, each wait for a connection ends after 5 seconds (two waits for most routes), but a query already sent waits until Postgres answers or the connection breaks |
+| Authentik | API keys, and signed-in users whose signing key is already known: the last known keys stay in use for up to a day (`SessionKeysService`) | `/health/readiness`, and sessions while the API has no signing keys yet, for example right after it started. Never `401`, which would sign the user out of the dashboard. New sign-ins don't work |
 
 Stripe webhooks whose effect couldn't be stored or queued get an error too, so Stripe sends them again.
 

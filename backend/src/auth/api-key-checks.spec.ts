@@ -29,6 +29,7 @@ import {
   createTestSessionUserResolver,
 } from './services/session-user-resolver.testing';
 import { ApiKeyStrategy } from './strategies/api-key.strategy';
+import { SessionKeysService } from './services/session-keys.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 
 // Counts the key hashes; everything else in crypto is the real thing
@@ -40,14 +41,6 @@ jest.mock('crypto', () => {
     scryptSync: jest.fn(actual.scryptSync),
   };
 });
-
-const mockSession: { pem: string } = { pem: '' };
-jest.mock('jwks-rsa', () => ({
-  ...jest.requireActual<object>('jwks-rsa'),
-  passportJwtSecret:
-    () => (_req: unknown, _token: unknown, done: (...a: unknown[]) => void) =>
-      done(null, mockSession.pem),
-}));
 
 const SECRET = 'test-hmac-secret';
 const THRESHOLD = 10;
@@ -106,7 +99,6 @@ describe('API key checks on a request', () => {
   let app: INestApplication;
   let redis: FakeRedis;
   const session = createTestSessionUserResolver();
-  mockSession.pem = session.publicPem;
 
   const hashOf = (key: string) =>
     jest
@@ -187,6 +179,7 @@ describe('API key checks on a request', () => {
         { provide: SESSION_USER_RESOLVER, useValue: session.resolver },
         ApiKeyStrategy,
         JwtStrategy,
+        { provide: SessionKeysService, useValue: session.keys },
         { provide: APP_GUARD, useClass: TierAwareThrottlerGuard },
       ],
     }).compile();

@@ -1,18 +1,15 @@
-import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHmac, randomBytes } from 'crypto';
 import * as jwt from 'jsonwebtoken';
-import { JwksClient } from 'jwks-rsa';
 import type { SessionUserResolver } from '../../throttler/interfaces/session-user-resolver.interface';
+import { SessionKeysService, signingKeyId } from './session-keys.service';
 
 /** Longest a verified token is reused before its signature is checked again. */
 export const SESSION_USER_CACHE_TTL_MS = 5 * 60_000;
 
 /** Upper bound on cached tokens, so a flood of valid tokens can't grow memory. */
 export const SESSION_USER_CACHE_MAX_ENTRIES = 10_000;
-
-/** Injection token to replace the Authentik JWKS client (tests). */
-export const SESSION_JWKS_CLIENT = 'SESSION_JWKS_CLIENT';
 
 interface CacheEntry {
   userId: string;
@@ -34,27 +31,11 @@ export class SessionUserResolverService implements SessionUserResolver {
   private readonly logger = new Logger(SessionUserResolverService.name);
   private readonly cache = new Map<string, CacheEntry>();
   private readonly cacheSecret = randomBytes(32);
-  private readonly jwks: Pick<JwksClient, 'getSigningKey'>;
 
   constructor(
     private readonly config: ConfigService,
-    @Optional()
-    @Inject(SESSION_JWKS_CLIENT)
-    jwks?: Pick<JwksClient, 'getSigningKey'>,
-  ) {
-    const issuer = (
-      this.config.get<string>('KK_AUTHENTIK_ISSUER_URL') || ''
-    ).replace(/\/$/, '');
-    this.jwks =
-      jwks ??
-      new JwksClient({
-        jwksUri: `${issuer}/jwks/`,
-        cache: true,
-        rateLimit: true,
-        jwksRequestsPerMinute: 5,
-        timeout: 10_000,
-      });
-  }
+    private readonly keys: SessionKeysService,
+  ) {}
 
   async resolve(token: string): Promise<string | null> {
     const cacheKey = createHmac('sha256', this.cacheSecret)
@@ -80,11 +61,10 @@ export class SessionUserResolverService implements SessionUserResolver {
     token: string,
   ): Promise<{ sub: string; exp: number } | null> {
     try {
-      const decoded = jwt.decode(token, { complete: true });
-      if (!decoded || typeof decoded === 'string') return null;
-      if (decoded.header.alg !== 'RS256' || !decoded.header.kid) return null;
-      const key = await this.jwks.getSigningKey(decoded.header.kid);
-      const claims = jwt.verify(token, key.getPublicKey(), {
+      const kid = signingKeyId(token);
+      const key = kid && (await this.keys.get(kid));
+      if (!key) return null;
+      const claims = jwt.verify(token, key, {
         algorithms: ['RS256'],
         issuer: this.config.get<string>('KK_AUTHENTIK_ISSUER_URL'),
       }) as jwt.JwtPayload;
