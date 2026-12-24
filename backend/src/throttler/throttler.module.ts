@@ -1,9 +1,9 @@
 import { Module } from '@nestjs/common';
 import { ThrottlerModule } from '@nestjs/throttler';
-import { ThrottlerStorageRedisService } from '@nest-lab/throttler-storage-redis';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
-import Redis from 'ioredis';
+import { createRedis } from '../common/redis/redis-client';
+import { FallbackThrottlerStorage } from './fallback-throttler.storage';
 import { TierAwareThrottlerGuard } from './guards/tier-aware-throttler.guard';
 import { SubscriptionTierResolver } from '../billing/services/subscription-tier-resolver.service';
 import { BillingModule } from '../billing/billing.module';
@@ -29,14 +29,8 @@ import { SessionUserResolverService } from '../auth/services/session-user-resolv
             limit: 30,
           },
         ],
-        storage: new ThrottlerStorageRedisService(
-          new Redis({
-            host: configService.get<string>('KK_BULLMQ_HOST', 'localhost'),
-            port: parseInt(configService.get('KK_BULLMQ_PORT', '6379')),
-            password:
-              configService.get<string>('KK_BULLMQ_PASSWORD', '') || undefined,
-            keyPrefix: 'throttle:',
-          }),
+        storage: new FallbackThrottlerStorage(
+          createRedis(configService, { keyPrefix: 'throttle:' }),
         ),
       }),
     }),

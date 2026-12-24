@@ -5,7 +5,8 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import Redis from 'ioredis';
+import type Redis from 'ioredis';
+import { createRedis } from '../common/redis/redis-client';
 import { createHash } from 'node:crypto';
 
 /** A target alerts deploy.failed at most once in this window. */
@@ -26,25 +27,11 @@ export const DEPLOY_EMAIL_INTERVAL_SECONDS = 3600;
 export class ConnectorAlertGate implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ConnectorAlertGate.name);
   private readonly redis: Redis;
-  private redisWarned = false;
 
   constructor(config: ConfigService) {
-    this.redis = new Redis({
-      host: config.get<string>('KK_BULLMQ_HOST', 'localhost'),
-      port: parseInt(config.get('KK_BULLMQ_PORT', '6379')),
-      password: config.get<string>('KK_BULLMQ_PASSWORD', '') || undefined,
+    this.redis = createRedis(config, {
       keyPrefix: 'connector-alert:',
       lazyConnect: true,
-      maxRetriesPerRequest: 1,
-      enableOfflineQueue: false,
-    });
-    this.redis.on('error', (err) => {
-      if (!this.redisWarned) {
-        this.redisWarned = true;
-        this.logger.warn(
-          `Redis unavailable for connector alerts: ${err.message}`,
-        );
-      }
     });
   }
 

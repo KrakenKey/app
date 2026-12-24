@@ -8,7 +8,12 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { normalizeIp } from '@nestjs/throttler';
-import Redis from 'ioredis';
+import type Redis from 'ioredis';
+import { createRedis } from '../../common/redis/redis-client';
+import { MemoryRateLimit } from '../../throttler/memory-rate-limit';
+
+/** Most client addresses counted in memory at once. */
+const LOCAL_LOCKOUT_MAX_CLIENTS = 10_000;
 
 /** The answer to any API key from a client that is locked out. */
 export function apiKeyLockoutError(): HttpException {
@@ -29,8 +34,9 @@ export function apiKeyLockoutError(): HttpException {
  * The lockout check runs *before* the expensive scrypt hash, so a locked-out
  * client also stops consuming hashing CPU.
  *
- * All Redis errors fail open: brute-force protection degrades to the global
- * IP throttler rather than blocking legitimate authentication.
+ * While Redis is unavailable, failures and lockouts are counted in this
+ * process instead, with the same limits. A lockout that starts there lasts its
+ * full time, also once Redis is back.
  */
 @Injectable()
 export class ApiKeySecurityService implements OnModuleInit, OnModuleDestroy {
@@ -39,7 +45,8 @@ export class ApiKeySecurityService implements OnModuleInit, OnModuleDestroy {
   private readonly failureThreshold: number;
   private readonly windowSeconds: number;
   private readonly lockoutSeconds: number;
-  private redisWarned = false;
+  /** Failures and lockouts per IP while Redis is unavailable. */
+  private readonly local = new MemoryRateLimit(LOCAL_LOCKOUT_MAX_CLIENTS);
   /** Requests whose failed key is already counted. */
   private readonly countedRequests = new WeakSet<object>();
   /** The hash of the API key each request carries, once the limiter has it. */
@@ -56,35 +63,20 @@ export class ApiKeySecurityService implements OnModuleInit, OnModuleDestroy {
       config.get('KK_APIKEY_LOCKOUT_DURATION_SEC', '900'),
     );
 
-    this.redis = new Redis({
-      host: config.get<string>('KK_BULLMQ_HOST', 'localhost'),
-      port: parseInt(config.get('KK_BULLMQ_PORT', '6379')),
-      password: config.get<string>('KK_BULLMQ_PASSWORD', '') || undefined,
+    this.redis = createRedis(config, {
       keyPrefix: 'apikey-sec:',
       lazyConnect: true,
-      maxRetriesPerRequest: 1,
-      enableOfflineQueue: false,
-    });
-    // Without a listener ioredis turns connection errors into uncaught
-    // exceptions. Log the first one; individual commands fail open below.
-    this.redis.on('error', (err) => {
-      if (!this.redisWarned) {
-        this.redisWarned = true;
-        this.logger.warn(
-          `Redis unavailable for API key lockout (failing open): ${err.message}`,
-        );
-      }
     });
   }
 
   /** Connect up front: with lazyConnect and no offline queue, the first
-   * command would otherwise fail (open) before the connection is ready. */
+   * command would otherwise fail before the connection is ready. */
   async onModuleInit() {
     try {
       await this.redis.connect();
     } catch (err) {
       this.logger.warn(
-        `Redis connect failed for API key lockout (failing open): ${err instanceof Error ? err.message : String(err)}`,
+        `Redis connect failed for API key lockout (counting in memory): ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
@@ -100,10 +92,11 @@ export class ApiKeySecurityService implements OnModuleInit, OnModuleDestroy {
    */
   async isLockedOut(ip: string): Promise<boolean> {
     if (!ip) return false;
+    if (this.local.isBlocked(normalizeIp(ip))) return true;
     try {
       return (await this.redis.exists(`lock:${normalizeIp(ip)}`)) === 1;
     } catch {
-      return false; // fail open
+      return false; // not locked out here either, see above
     }
   }
 
@@ -133,15 +126,24 @@ export class ApiKeySecurityService implements OnModuleInit, OnModuleDestroy {
           this.lockoutSeconds,
           'NX',
         );
-        if (activated === 'OK') {
-          this.logger.warn(
-            `API key lockout activated for ${ip}: ${count} failed validations within ${this.windowSeconds}s (locked for ${this.lockoutSeconds}s)`,
-          );
-        }
+        if (activated === 'OK') this.logLockout(ip, count);
       }
     } catch {
-      // fail open — the error listener above already logged connectivity loss
+      const wasLockedOut = this.local.isBlocked(ip);
+      const { totalHits, isBlocked } = this.local.increment(
+        ip,
+        this.windowSeconds * 1000,
+        this.failureThreshold - 1,
+        this.lockoutSeconds * 1000,
+      );
+      if (isBlocked && !wasLockedOut) this.logLockout(ip, totalHits);
     }
+  }
+
+  private logLockout(ip: string, count: number): void {
+    this.logger.warn(
+      `API key lockout activated for ${ip}: ${count} failed validations within ${this.windowSeconds}s (locked for ${this.lockoutSeconds}s)`,
+    );
   }
 
   /** True when recordFailure() already counted this request. */

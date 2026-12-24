@@ -6,7 +6,8 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import Redis from 'ioredis';
+import type Redis from 'ioredis';
+import { createRedis } from '../common/redis/redis-client';
 import { createHash } from 'node:crypto';
 import { CONNECTOR_NONCE_TTL_SECONDS } from '@krakenkey/shared';
 
@@ -21,25 +22,11 @@ import { CONNECTOR_NONCE_TTL_SECONDS } from '@krakenkey/shared';
 export class ConnectorNonceStore implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ConnectorNonceStore.name);
   private readonly redis: Redis;
-  private redisWarned = false;
 
   constructor(config: ConfigService) {
-    this.redis = new Redis({
-      host: config.get<string>('KK_BULLMQ_HOST', 'localhost'),
-      port: parseInt(config.get('KK_BULLMQ_PORT', '6379')),
-      password: config.get<string>('KK_BULLMQ_PASSWORD', '') || undefined,
+    this.redis = createRedis(config, {
       keyPrefix: 'connector-nonce:',
       lazyConnect: true,
-      maxRetriesPerRequest: 1,
-      enableOfflineQueue: false,
-    });
-    this.redis.on('error', (err) => {
-      if (!this.redisWarned) {
-        this.redisWarned = true;
-        this.logger.warn(
-          `Redis unavailable for connector nonces: ${err.message}`,
-        );
-      }
     });
   }
 

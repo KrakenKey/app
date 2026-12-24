@@ -8,7 +8,8 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import Redis from 'ioredis';
+import type Redis from 'ioredis';
+import { createRedis } from '../../common/redis/redis-client';
 import { createHash, randomBytes, randomInt } from 'crypto';
 import type {
   DeviceAuthRequestInfo,
@@ -55,7 +56,6 @@ export class DeviceAuthService implements OnModuleInit, OnModuleDestroy {
   private readonly ttlSeconds: number;
   private readonly intervalSeconds: number;
   private readonly appDomain: string;
-  private redisWarned = false;
 
   constructor(
     config: ConfigService,
@@ -67,22 +67,9 @@ export class DeviceAuthService implements OnModuleInit, OnModuleDestroy {
     );
     this.appDomain = config.get<string>('KK_APP_DOMAIN', 'app.krakenkey.io');
 
-    this.redis = new Redis({
-      host: config.get<string>('KK_BULLMQ_HOST', 'localhost'),
-      port: parseInt(config.get('KK_BULLMQ_PORT', '6379')),
-      password: config.get<string>('KK_BULLMQ_PASSWORD', '') || undefined,
+    this.redis = createRedis(config, {
       keyPrefix: 'device-auth:',
       lazyConnect: true,
-      maxRetriesPerRequest: 1,
-      enableOfflineQueue: false,
-    });
-    this.redis.on('error', (err) => {
-      if (!this.redisWarned) {
-        this.redisWarned = true;
-        this.logger.warn(
-          `Redis unavailable for device authorization: ${err.message}`,
-        );
-      }
     });
   }
 

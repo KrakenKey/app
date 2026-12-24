@@ -9,8 +9,9 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import Redis from 'ioredis';
+import type Redis from 'ioredis';
 import { hostname } from 'node:os';
+import { createRedis } from '../redis/redis-client';
 
 /**
  * How long a claimed run is remembered. Only has to outlast the gap between
@@ -103,18 +104,10 @@ export class ScheduledJobLock
       this.redis = null;
       return;
     }
-    const redis = new Redis({
-      host: config.get<string>('KK_BULLMQ_HOST', 'localhost'),
-      port: parseInt(config.get('KK_BULLMQ_PORT', '6379')),
-      password: config.get<string>('KK_BULLMQ_PASSWORD', '') || undefined,
+    const redis = createRedis(config, {
       keyPrefix: 'cron-lock:',
       lazyConnect: true,
-      maxRetriesPerRequest: 1,
-      enableOfflineQueue: false,
     });
-    // Without a listener ioredis turns connection errors into uncaught
-    // exceptions; runOnce logs the failure when it matters.
-    redis.on('error', () => undefined);
     this.redis = redis;
     this.store = redis;
   }
