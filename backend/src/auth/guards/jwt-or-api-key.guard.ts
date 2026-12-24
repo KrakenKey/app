@@ -8,6 +8,7 @@ import { Reflector } from '@nestjs/core';
 import { AuthGuard } from '@nestjs/passport';
 import { Logger } from '@nestjs/common';
 import { MetricsService } from '../../metrics/metrics.service';
+import { bearerToken } from '../bearer-token';
 import { SESSION_ONLY_KEY } from '../decorators/session-only.decorator';
 import { assertApiKeyScope } from '../decorators/require-scope.decorator';
 
@@ -76,6 +77,7 @@ export class JwtOrApiKeyGuard extends AuthGuard(['jwt', 'api-key']) {
 
 // No user yet when authentication fails. API keys arrive as `Bearer kk_`.
 function guessMethod(req: any): 'api-key' | 'jwt' {
-  const auth: string | undefined = req.headers?.authorization;
-  return auth?.startsWith('Bearer kk_') ? 'api-key' : 'jwt';
+  return bearerToken(req.headers?.authorization)?.startsWith('kk_')
+    ? 'api-key'
+    : 'jwt';
 }

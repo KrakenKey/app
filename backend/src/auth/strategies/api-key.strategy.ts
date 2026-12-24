@@ -3,6 +3,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { Strategy } from 'passport-custom';
 import { Request } from 'express';
 import { AuthService } from '../auth.service';
+import { bearerToken, isUserApiKey } from '../bearer-token';
 import {
   ApiKeySecurityService,
   apiKeyLockoutError,
@@ -19,11 +20,8 @@ export class ApiKeyStrategy extends PassportStrategy(Strategy, 'api-key') {
   }
 
   async validate(req: Request) {
-    const authHeader = req.headers['authorization'];
-    if (
-      !authHeader?.startsWith('Bearer kk_') ||
-      authHeader.startsWith('Bearer kk_svc_')
-    ) {
+    const apiKey = bearerToken(req.headers.authorization);
+    if (!isUserApiKey(apiKey)) {
       // Not an API key token — return null so Passport tries other strategies
       return null;
     }
@@ -39,7 +37,6 @@ export class ApiKeyStrategy extends PassportStrategy(Strategy, 'api-key') {
       throw apiKeyLockoutError();
     }
 
-    const apiKey = authHeader.split(' ')[1];
     const record = await this.authService.validateApiKey(apiKey, { ip });
     if (!record) {
       await this.apiKeySecurity.recordFailure(ip, req);

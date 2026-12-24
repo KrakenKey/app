@@ -268,6 +268,27 @@ describe('API key checks on a request', () => {
     expect(redis.store.size).toBe(0);
   });
 
+  it('counts a caller the same way however the header is written', async () => {
+    const jwt = session.sign('u1');
+    const forms: [string, number][] = [
+      [`Bearer ${VALID_KEY}`, 200],
+      [`Bearer ${jwt}`, 200],
+      [`bearer ${jwt}`, 200],
+      [`Bearer ${VALID_KEY} x`, 401],
+      [`Bearer ${jwt} x`, 401],
+    ];
+    let left = READS;
+    for (const [i, [header, status]] of forms.entries()) {
+      // A new address each time: only the account's own count goes down
+      const res = await get(`198.51.100.${50 + i}`, header);
+      expect([header, res.status]).toEqual([header, status]);
+      if (status === 200) left--;
+      expect(res.headers['x-ratelimit-remaining']).toBe(
+        String(status === 200 ? left : READS - 1),
+      );
+    }
+  });
+
   it('keeps working without a lockout while Redis is down', async () => {
     redis.down = true;
     for (let i = 0; i < THRESHOLD + 2; i++) {
