@@ -18,6 +18,7 @@ import type { Endpoint, ProbeScanResult } from '@krakenkey/shared';
 import { useActionSet } from '../hooks/useActionSet';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useConfirm } from '../hooks/useConfirm';
+import { useLinkedRow } from '../hooks/useLinkedRow';
 import * as endpointService from '../services/endpointService';
 import { Card } from './ui/Card';
 import { Button } from './ui/Button';
@@ -278,7 +279,8 @@ export default function EndpointManagement() {
   const confirm = useConfirm();
   const togglingIds = useActionSet<string>();
   const scanningIds = useActionSet<string>();
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const linked = useLinkedRow('endpoint');
+  const [expandedId, setExpandedId] = useState(linked.linkedId);
   const refreshTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const scanRequestedRef = useRef<{ endpointId: string; at: Date } | null>(
     null,
@@ -445,6 +447,7 @@ export default function EndpointManagement() {
 
   const toggleExpand = (id: string) => {
     setExpandedId((prev) => (prev === id ? null : id));
+    linked.clear();
   };
 
   const getSummary = (ep: Endpoint) =>
@@ -661,7 +664,10 @@ export default function EndpointManagement() {
                 return (
                   <Fragment key={ep.id}>
                     <TableRow
-                      className={`cursor-pointer ${isExpanded ? 'bg-white/[0.025]' : ''} ${!ep.isActive ? 'opacity-60' : ''}`}
+                      {...linked.rowProps(
+                        ep.id,
+                        `cursor-pointer ${isExpanded ? 'bg-white/[0.025]' : ''} ${!ep.isActive ? 'opacity-60' : ''}`,
+                      )}
                       onClick={() => toggleExpand(ep.id)}
                     >
                       <TableCell className="w-10 pl-5 pr-0">

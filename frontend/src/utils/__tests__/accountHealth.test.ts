@@ -275,6 +275,40 @@ describe('renewal window', () => {
     expect(item.action).toBeUndefined();
     expect(item.to).toBe('/dashboard/connectors');
   });
+
+  it('links each item to its own row or page', () => {
+    const items = computeAttention({
+      ...empty,
+      certs: [
+        cert({ id: 5, status: 'failed' }),
+        cert({ id: 7, status: 'awaiting_csr', managedBy: 'connector' }),
+      ],
+      endpoints: [{ id: 'e1', host: 'x.example', port: 443, isActive: true }],
+      latestResults: { e1: [{ connectionSuccess: false }] },
+      connectors: [
+        // A revoked connector no longer looks after the certificate.
+        {
+          id: 'old',
+          revokedAt: inDays(-1),
+          allowedCertIds: [7],
+        },
+        {
+          id: 'c1',
+          name: 'web-1',
+          enrolledAt: inDays(-9),
+          lastSeenAt: inDays(0),
+          allowedCertIds: [7],
+        },
+      ],
+      domains: [{ id: 'd1', hostname: 'a.example', isVerified: false }],
+    } as unknown as Parameters<typeof computeAttention>[0]);
+    expect(Object.fromEntries(items.map((i) => [i.id, i.to]))).toEqual({
+      'cert-5': '/dashboard/certificates?cert=5',
+      'cert-7': '/dashboard/connectors/c1',
+      'ep-e1': '/dashboard/endpoints?endpoint=e1',
+      'dom-d1': '/dashboard/domains?domain=d1',
+    });
+  });
 });
 
 describe('ordering and actions', () => {

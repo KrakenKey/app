@@ -109,4 +109,27 @@ describe('EndpointManagement', () => {
     expect(screen.queryByText('b.example.com')).toBeNull();
     expect(screen.getByText(/No scan results yet/)).toBeInTheDocument();
   });
+
+  it('opens and highlights the row a link points at, until a row is toggled', async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    server.use(
+      http.get(`${API_URL}/endpoints/results/latest`, () =>
+        HttpResponse.json([]),
+      ),
+      http.get(`${API_URL}/endpoints/:id/results`, () =>
+        HttpResponse.json({ data: [], total: 0 }),
+      ),
+    );
+    window.history.pushState({}, '', '/dashboard/endpoints?endpoint=b');
+    render(<EndpointManagement />);
+    const row = (await screen.findByText('b.example.com')).closest('tr')!;
+    expect(row).toHaveAttribute('aria-current', 'true');
+    expect(scrolled.mock.contexts).toEqual([row]);
+    expect(await screen.findByText(/No scan results yet/)).toBeInTheDocument();
+
+    await userEvent.click(row);
+    expect(row).not.toHaveAttribute('aria-current');
+    expect(window.location.search).toBe('');
+  });
 });

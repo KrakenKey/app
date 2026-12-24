@@ -292,9 +292,15 @@ export function computeAttention(input: HealthInput): AttentionItem[] {
   const now = input.now ?? Date.now();
   const window = renewalWindowDays(input.plan);
   const items: AttentionItem[] = [];
-  const certLink = '/dashboard/certificates';
-  const endpointLink = '/dashboard/endpoints';
-  const connectorsLink = '/dashboard/connectors';
+  // The connector limited to a certificate, or the list when none is.
+  const connectorLink = (certId: number) => {
+    const connector = input.connectors.find(
+      (c) => !c.revokedAt && c.allowedCertIds?.includes(certId),
+    );
+    return connector
+      ? { to: `/dashboard/connectors/${connector.id}`, linkLabel: 'Connector' }
+      : { to: '/dashboard/connectors', linkLabel: 'Connectors' };
+  };
 
   // Hosts covered by a live certificate: an expiring endpoint on one of
   // these is the certificate's problem and is listed once, there.
@@ -310,7 +316,7 @@ export function computeAttention(input: HealthInput): AttentionItem[] {
       kind: 'Certificate' as const,
       title: name,
       ref: `#${cert.id}`,
-      to: certLink,
+      to: `/dashboard/certificates?cert=${cert.id}`,
       linkLabel: 'View',
     };
 
@@ -361,13 +367,12 @@ export function computeAttention(input: HealthInput): AttentionItem[] {
           severity: 'notice',
           summary: "Waiting for its connector's CSR",
           detail: 'Add its id to the connector config to issue it',
-          to: connectorsLink,
-          linkLabel: 'Connectors',
+          ...connectorLink(cert.id),
         });
         break;
       case CertStatus.ISSUED: {
         const target = managed
-          ? { to: connectorsLink, linkLabel: 'Connectors' }
+          ? connectorLink(cert.id)
           : { action: { kind: 'renew' as const, certId: cert.id } };
         if (renewalFailed(cert)) {
           items.push({
@@ -427,7 +432,7 @@ export function computeAttention(input: HealthInput): AttentionItem[] {
       area: 'endpoints' as const,
       kind: 'Endpoint' as const,
       title: ep.port === 443 ? ep.host : `${ep.host}:${ep.port}`,
-      to: endpointLink,
+      to: `/dashboard/endpoints?endpoint=${ep.id}`,
       linkLabel: 'View',
     };
     if (s.state === 'unreachable') {
@@ -481,7 +486,7 @@ export function computeAttention(input: HealthInput): AttentionItem[] {
         ? `Offline, last reported ${formatRelative(probe.lastSeenAt, now)}`
         : 'Offline',
       detail: 'Endpoints it scans are not checked from its network',
-      to: endpointLink,
+      to: '/dashboard/endpoints',
       linkLabel: 'Endpoints',
     });
   }
@@ -552,7 +557,7 @@ export function computeAttention(input: HealthInput): AttentionItem[] {
       title: d.hostname,
       summary: 'DNS verification pending',
       detail: 'Add the TXT and CNAME records, then verify',
-      to: '/dashboard/domains',
+      to: `/dashboard/domains?domain=${d.id}`,
       linkLabel: 'Verify',
     });
   }

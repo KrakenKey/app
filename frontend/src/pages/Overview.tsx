@@ -851,7 +851,7 @@ function RenewalSchedulePanel({
                         }`}
                       />
                       <Link
-                        to="/dashboard/certificates"
+                        to={`/dashboard/certificates?cert=${r.id}`}
                         className="min-w-0 truncate text-[13px] text-text-secondary transition-colors hover:text-cyan-300"
                         title={r.name}
                       >

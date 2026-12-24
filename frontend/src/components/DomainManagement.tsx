@@ -16,6 +16,7 @@ import { fullDateTime, shortDate } from '../utils/dates';
 import * as domainService from '../services/domainService';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useConfirm } from '../hooks/useConfirm';
+import { useLinkedRow } from '../hooks/useLinkedRow';
 import { useHealth } from '../hooks/useHealth';
 import { Card, CardHeader } from './ui/Card';
 import { Button } from './ui/Button';
@@ -51,7 +52,8 @@ export default function DomainManagement() {
   const [addingDomain, setAddingDomain] = useState(false);
   const [newHostname, setNewHostname] = useState('');
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const linked = useLinkedRow('domain');
+  const [expandedId, setExpandedId] = useState(linked.linkedId);
 
   // The dialog would otherwise focus its close button.
   useEffect(() => {
@@ -252,12 +254,18 @@ export default function DomainManagement() {
               {domains.map((domain) => {
                 const pending = !domain.isVerified;
                 const expanded = pending && expandedId === domain.id;
-                const toggle = () => setExpandedId(expanded ? null : domain.id);
+                const toggle = () => {
+                  setExpandedId(expanded ? null : domain.id);
+                  linked.clear();
+                };
                 const verifying = verifyingId === domain.id;
                 return (
                   <Fragment key={domain.id}>
                     <TableRow
-                      className={`${pending ? 'cursor-pointer' : ''} ${expanded ? 'bg-white/[0.025]' : ''}`}
+                      {...linked.rowProps(
+                        domain.id,
+                        `${pending ? 'cursor-pointer' : ''} ${expanded ? 'bg-white/[0.025]' : ''}`,
+                      )}
                       onClick={pending ? toggle : undefined}
                     >
                       <TableCell className="w-10 pl-5 pr-0">

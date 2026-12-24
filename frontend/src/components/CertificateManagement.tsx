@@ -35,6 +35,7 @@ import { usePolling } from '../hooks/usePolling';
 import { useActionSet } from '../hooks/useActionSet';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useConfirm } from '../hooks/useConfirm';
+import { useLinkedRow } from '../hooks/useLinkedRow';
 import * as certService from '../services/certificateService';
 import { LoadErrorBoundary } from './PageBoundary';
 import { CertificateDeployments } from './connectors/CertificateDeployments';
@@ -1206,7 +1207,15 @@ function CertTable({
 }: CertTableProps) {
   const [sortField, setSortField] = useState<SortField>('cn');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
-  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const linked = useLinkedRow('cert');
+  const [expandedId, setExpandedId] = useState<number | null>(
+    linked.linkedId ? Number(linked.linkedId) : null,
+  );
+
+  const toggleRow = (id: number) => {
+    setExpandedId((open) => (open === id ? null : id));
+    linked.clear();
+  };
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -1282,8 +1291,11 @@ function CertTable({
           return (
             <Fragment key={cert.id}>
               <TableRow
-                className={`cursor-pointer ${expanded ? 'bg-white/[0.025]' : ''}`}
-                onClick={() => setExpandedId(expanded ? null : cert.id)}
+                {...linked.rowProps(
+                  cert.id,
+                  `cursor-pointer ${expanded ? 'bg-white/[0.025]' : ''}`,
+                )}
+                onClick={() => toggleRow(cert.id)}
               >
                 <TableCell className="w-10 pl-5 pr-0">
                   <button

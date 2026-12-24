@@ -402,4 +402,20 @@ describe('CertificateManagement', () => {
       expect(screen.queryByRole('button', { name: /Deployed to/ })).toBeNull();
     });
   });
+
+  it('opens and highlights the row a link points at, until a row is toggled', async () => {
+    window.history.pushState({}, '', '/dashboard/certificates?cert=1');
+    render(<CertificateManagement />);
+    const row = (await screen.findByText('example.com')).closest('tr')!;
+    expect(row).toHaveAttribute('aria-current', 'true');
+    expect(
+      within(row).getByRole('button', { name: 'Hide details' }),
+    ).toBeInTheDocument();
+    await userEvent.click(row);
+    expect(row).not.toHaveAttribute('aria-current');
+    expect(
+      within(row).getByRole('button', { name: 'Show details' }),
+    ).toBeInTheDocument();
+    expect(window.location.search).toBe('');
+  });
 });

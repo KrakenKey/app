@@ -1,4 +1,5 @@
 import type {
+  ComponentPropsWithRef,
   HTMLAttributes,
   ThHTMLAttributes,
   TdHTMLAttributes,
@@ -39,7 +40,7 @@ export function TableHeader({
   );
 }
 
-interface TableRowProps extends HTMLAttributes<HTMLTableRowElement> {
+interface TableRowProps extends ComponentPropsWithRef<'tr'> {
   children: ReactNode;
 }
 
