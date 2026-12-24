@@ -161,6 +161,15 @@ describe('JwtOrApiKeyGuard', () => {
       );
     });
 
+    it('passes a database outage on, without calling it a failed login', () => {
+      const warn = jest.spyOn(Logger, 'warn').mockImplementation(() => {});
+      const err = new Error('Connection terminated unexpectedly');
+      expect(() => guard.handleRequest(err, false, null, mockContext)).toThrow(
+        err,
+      );
+      expect(warn).not.toHaveBeenCalled();
+    });
+
     it('logs warning when user is falsy', () => {
       const warnSpy = jest.spyOn(Logger, 'warn').mockImplementation();
       jest

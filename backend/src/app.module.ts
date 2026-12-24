@@ -6,6 +6,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { CertsModule } from './certs/certs.module';
 import { BullModule } from '@nestjs/bullmq';
+import { redisServer } from './common/redis/redis-client';
 import { ScheduleModule } from '@nestjs/schedule';
 import { AuthModule } from './auth/auth.module';
 import { ApiKeyAccessModule } from './auth/access/api-key-access.module';
@@ -25,6 +26,12 @@ import { PublicScanModule } from './public-scan/public-scan.module';
 import { ReportsModule } from './reports/reports.module';
 import { ConnectorsModule } from './connectors/connectors.module';
 import { ScheduledJobLockModule } from './common/scheduling/scheduled-job-lock.module';
+
+/**
+ * How long to wait for a database connection before giving up with a 503.
+ * Also applies when every pooled connection is in use.
+ */
+const DB_CONNECTION_TIMEOUT_MS = 5_000;
 
 @Module({
   imports: [
@@ -56,16 +63,14 @@ import { ScheduledJobLockModule } from './common/scheduling/scheduled-job-lock.m
               }
             : false,
         synchronize: false,
+        // Without it, requests wait as long as Postgres doesn't answer
+        extra: { connectionTimeoutMillis: DB_CONNECTION_TIMEOUT_MS },
       }),
       inject: [ConfigService],
     }),
     BullModule.forRootAsync({
       useFactory: (configService: ConfigService) => ({
-        connection: {
-          host: configService.get<string>('KK_BULLMQ_HOST', 'localhost'),
-          port: parseInt(configService.get('KK_BULLMQ_PORT', '6379')),
-          password: configService.get<string>('KK_BULLMQ_PASSWORD', ''),
-        },
+        connection: redisServer(configService),
       }),
       imports: [ConfigModule],
       inject: [ConfigService],
