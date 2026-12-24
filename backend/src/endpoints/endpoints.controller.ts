@@ -117,6 +117,7 @@ export class EndpointsController {
   @ApiOperation({ summary: 'Update endpoint' })
   @ApiParam({ name: 'id', description: 'Endpoint UUID' })
   @ApiResponse({ status: 200, description: 'Endpoint updated' })
+  @ApiResponse({ status: 400, description: 'Unknown probe id' })
   @ApiResponse({ status: 404, description: 'Endpoint not found' })
   @Roles('owner', 'admin', 'member')
   @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_WRITE)

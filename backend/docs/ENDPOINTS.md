@@ -121,6 +121,8 @@ PATCH /endpoints/:id
 }
 ```
 
+It also takes `probeIds` and `hostedRegions`. `probeIds` and `hostedRegions` are whole lists: probes and regions missing from them are removed, new ones are added (new regions count toward the plan's limits), and the rest stays. An unknown probe id returns `400`. When any part is refused, nothing changes.
+
 ### Delete Endpoint
 
 ```

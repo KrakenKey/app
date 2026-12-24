@@ -241,4 +241,124 @@ describeWithPostgres('plan limits on Postgres', () => {
     await endpoints.create('ann', { host: 'a.example' });
     expect((await requested()).getTime()).toBeGreaterThan(hourAgo.getTime());
   });
+
+  describe('probes and regions of an endpoint', () => {
+    const addProbe = (id: string, userId: string) =>
+      repo(Probe).insert({
+        id,
+        name: id,
+        version: '1',
+        mode: 'connected',
+        os: 'linux',
+        arch: 'amd64',
+        userId,
+      });
+    const addEndpoint = async (host: string, regions: string[]) => {
+      const { id } = await repo(Endpoint).save({ userId: 'ann', host });
+      for (const region of regions) {
+        await repo(EndpointHostedRegion).insert({ endpointId: id, region });
+      }
+      return id;
+    };
+    const stateOf = async (id: string) => {
+      const { label, hostedRegions, probeAssignments } =
+        await endpoints.findOne(id, 'ann');
+      return {
+        label,
+        regions: hostedRegions.map((r) => r.region).sort(),
+        probes: probeAssignments.map((a) => a.probeId).sort(),
+      };
+    };
+
+    beforeEach(async () => {
+      await addProbe('ann-probe', 'ann');
+      await addProbe('bob-probe', 'bob');
+    });
+
+    it('keeps regions that are sent again, also past the plan limit', async () => {
+      await addEndpoint('a.example', ['us-east-1']);
+      const id = await addEndpoint('b.example', ['us-east-1', 'eu-west-1']);
+      const before = await repo(EndpointHostedRegion).findBy({
+        endpointId: id,
+      });
+
+      await endpoints.update(id, 'ann', {
+        label: 'web',
+        hostedRegions: ['us-east-1', 'eu-west-1'],
+      });
+
+      expect(await stateOf(id)).toMatchObject({
+        label: 'web',
+        regions: ['eu-west-1', 'us-east-1'],
+      });
+      expect(
+        await repo(EndpointHostedRegion).findBy({ endpointId: id }),
+      ).toEqual(expect.arrayContaining(before));
+    });
+
+    it('changes nothing when a new region is refused', async () => {
+      await addEndpoint('a.example', ['us-east-1']);
+      const id = await addEndpoint('b.example', ['us-east-1']);
+
+      await expect(
+        endpoints.update(id, 'ann', {
+          label: 'web',
+          probeIds: ['ann-probe'],
+          hostedRegions: ['us-east-1', 'eu-west-1'],
+        }),
+      ).rejects.toMatchObject({ status: 403 });
+
+      expect(await stateOf(id)).toEqual({
+        label: null,
+        regions: ['us-east-1'],
+        probes: [],
+      });
+    });
+
+    it('swaps the only region', async () => {
+      const id = await addEndpoint('a.example', ['us-east-1']);
+      await endpoints.update(id, 'ann', { hostedRegions: ['eu-west-1'] });
+      expect((await stateOf(id)).regions).toEqual(['eu-west-1']);
+      await endpoints.update(id, 'ann', { hostedRegions: [] });
+      expect((await stateOf(id)).regions).toEqual([]);
+    });
+
+    it('replaces probes, and refuses ids it does not know', async () => {
+      const id = await addEndpoint('a.example', []);
+      await endpoints.update(id, 'ann', { probeIds: ['ann-probe'] });
+      await endpoints.update(id, 'ann', { probeIds: ['bob-probe'] });
+      expect((await stateOf(id)).probes).toEqual(['bob-probe']);
+
+      await expect(
+        endpoints.update(id, 'ann', { probeIds: ['no-such-probe'] }),
+      ).rejects.toMatchObject({
+        status: 400,
+        message: 'Unknown probe id: no-such-probe',
+      });
+      expect((await stateOf(id)).probes).toEqual(['bob-probe']);
+    });
+
+    it('holds the hosted limit for regions added at the same time', async () => {
+      const ids = [
+        await addEndpoint('a.example', []),
+        await addEndpoint('b.example', []),
+        await addEndpoint('c.example', []),
+      ];
+      await Promise.allSettled(
+        ids.map((id) => endpoints.addHostedRegion(id, 'ann', 'us-east-1')),
+      );
+      expect(await repo(EndpointHostedRegion).count()).toBe(1);
+    });
+
+    it('does not leave an endpoint behind when its region is refused', async () => {
+      await addEndpoint('a.example', ['us-east-1']);
+      await expect(
+        endpoints.create('ann', {
+          host: 'b.example',
+          hostedRegions: ['us-east-1'],
+        }),
+      ).rejects.toMatchObject({ status: 403 });
+      expect(await repo(Endpoint).countBy({ host: 'b.example' })).toBe(0);
+    });
+  });
 });

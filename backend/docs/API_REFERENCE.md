@@ -950,7 +950,7 @@ Get endpoint details.
 
 ### PATCH /endpoints/:id
 
-Update endpoint settings.
+Update endpoint settings: `sni`, `label`, `isActive`, `probeIds`, `hostedRegions`. `probeIds` and `hostedRegions` are whole lists: probes and regions missing from them are removed, new ones are added (new regions count toward the plan's limits), and the rest stays. An unknown probe id returns `400`. When any part is refused, nothing changes.
 
 ### DELETE /endpoints/:id
 

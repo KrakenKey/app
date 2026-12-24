@@ -1,12 +1,13 @@
 import { FunnelService } from '../funnel/funnel.service';
 import {
+  BadRequestException,
   Injectable,
   Logger,
   NotFoundException,
   HttpException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { EntityManager, In, Repository } from 'typeorm';
 import { Endpoint } from './entities/endpoint.entity';
 import { EndpointHostedRegion } from './entities/endpoint-hosted-region.entity';
 import { EndpointProbeAssignment } from './entities/endpoint-probe-assignment.entity';
@@ -108,24 +109,28 @@ export class EndpointsService {
     });
     if (existing) {
       // Scanned at once too, unless that was asked for recently
-      const { wait } = await this.scanCooldown(existing);
-      if (wait === 0) existing.lastScanRequestedAt = new Date();
-      if (dto.probeIds?.length) {
-        await this.assignProbes(existing.id, userId, dto.probeIds);
-      }
-      if (dto.hostedRegions?.length) {
-        for (const region of dto.hostedRegions) {
-          await this.addHostedRegion(existing.id, userId, region);
-        }
-      }
-      // Update label/sni if provided
-      if (dto.label !== undefined) existing.label = dto.label;
-      if (dto.sni !== undefined) existing.sni = dto.sni;
-      await this.endpointRepo.update(existing.id, {
-        label: existing.label,
-        sni: existing.sni,
-        lastScanRequestedAt: existing.lastScanRequestedAt,
-      });
+      const { wait, plan } = await this.scanCooldown(existing);
+      await underAccountLock(
+        this.endpointRepo.manager,
+        userId,
+        async (manager, memberIds) => {
+          await manager.getRepository(Endpoint).update(existing.id, {
+            // Label and SNI only if provided
+            label: dto.label === undefined ? existing.label : dto.label,
+            sni: dto.sni === undefined ? existing.sni : dto.sni,
+            lastScanRequestedAt:
+              wait === 0 ? new Date() : existing.lastScanRequestedAt,
+          });
+          await this.addProbes(manager, memberIds, existing.id, dto.probeIds);
+          await this.addRegions(
+            manager,
+            memberIds,
+            plan,
+            existing.id,
+            dto.hostedRegions,
+          );
+        },
+      );
       return this.findOne(existing.id, userId);
     }
 
@@ -156,7 +161,7 @@ export class EndpointsService {
             );
           }
         }
-        return endpoints.save(
+        const endpoint = await endpoints.save(
           endpoints.create({
             userId,
             host: dto.host,
@@ -166,20 +171,17 @@ export class EndpointsService {
             lastScanRequestedAt: new Date(), // trigger immediate scan
           }),
         );
+        await this.addProbes(manager, memberIds, endpoint.id, dto.probeIds);
+        await this.addRegions(
+          manager,
+          memberIds,
+          plan,
+          endpoint.id,
+          dto.hostedRegions,
+        );
+        return endpoint;
       },
     );
-
-    // Assign connected probes if specified
-    if (dto.probeIds?.length) {
-      await this.assignProbes(saved.id, userId, dto.probeIds);
-    }
-
-    // Assign hosted regions if specified
-    if (dto.hostedRegions?.length) {
-      for (const region of dto.hostedRegions) {
-        await this.addHostedRegion(saved.id, userId, region);
-      }
-    }
 
     void this.funnel.record('endpoint.created', userId, {
       hosted: (dto.hostedRegions?.length ?? 0) > 0,
@@ -207,32 +209,35 @@ export class EndpointsService {
   ): Promise<EndpointProbeAssignment[]> {
     await this.findOne(endpointId, userId); // access check
 
-    // Validate all probes belong to the user (or their org)
-    const memberIds = await this.getOrgMemberIds(userId);
-    const validIds = memberIds ?? [userId];
+    return underAccountLock(
+      this.endpointRepo.manager,
+      userId,
+      (manager, memberIds) =>
+        this.addProbes(manager, memberIds, endpointId, probeIds),
+    );
+  }
 
-    const probes = await this.probeRepo.find({
-      where: { id: In(probeIds), userId: In(validIds), mode: 'connected' },
+  /**
+   * Assigns the account's connected probes among `probeIds` and returns
+   * their assignments. Ids that aren't one of them are left out.
+   */
+  private async addProbes(
+    manager: EntityManager,
+    memberIds: string[],
+    endpointId: string,
+    probeIds: string[] = [],
+  ): Promise<EndpointProbeAssignment[]> {
+    if (probeIds.length === 0) return [];
+    const probes = await manager.getRepository(Probe).find({
+      where: { id: In(probeIds), userId: In(memberIds), mode: 'connected' },
     });
-
-    if (probes.length === 0) {
-      return [];
-    }
-
+    const repo = manager.getRepository(EndpointProbeAssignment);
     const assignments: EndpointProbeAssignment[] = [];
-    for (const probe of probes) {
-      const existing = await this.probeAssignmentRepo.findOne({
-        where: { endpointId, probeId: probe.id },
-      });
-      if (existing) {
-        assignments.push(existing);
-        continue;
-      }
-      const assignment = this.probeAssignmentRepo.create({
-        endpointId,
-        probeId: probe.id,
-      });
-      assignments.push(await this.probeAssignmentRepo.save(assignment));
+    for (const { id: probeId } of probes) {
+      assignments.push(
+        (await repo.findOne({ where: { endpointId, probeId } })) ??
+          (await repo.save(repo.create({ endpointId, probeId }))),
+      );
     }
     return assignments;
   }
@@ -352,36 +357,103 @@ export class EndpointsService {
     return endpoint;
   }
 
+  /**
+   * Updates the endpoint. `probeIds` and `hostedRegions` become the whole
+   * list: what is missing from them is removed, what is new is added, and
+   * the rest stays as it is. Applied together or, on an error, not at all.
+   */
   async update(
     id: string,
     userId: string,
     dto: UpdateEndpointDto,
   ): Promise<Endpoint> {
-    const endpoint = await this.findOne(id, userId);
+    await this.findOne(id, userId); // access check
+    const plan = dto.hostedRegions?.length
+      ? await this.billingService.resolveUserTier(userId)
+      : 'free';
 
-    // Update scalar fields
-    if (dto.sni !== undefined) endpoint.sni = dto.sni;
-    if (dto.label !== undefined) endpoint.label = dto.label;
-    if (dto.isActive !== undefined) endpoint.isActive = dto.isActive;
-    await this.endpointRepo.save(endpoint);
-
-    // Replace connected probe assignments if provided
-    if (dto.probeIds !== undefined) {
-      await this.probeAssignmentRepo.delete({ endpointId: id });
-      if (dto.probeIds.length > 0) {
-        await this.assignProbes(id, userId, dto.probeIds);
-      }
-    }
-
-    // Replace hosted regions if provided
-    if (dto.hostedRegions !== undefined) {
-      await this.hostedRegionRepo.delete({ endpointId: id });
-      for (const region of dto.hostedRegions) {
-        await this.addHostedRegion(id, userId, region);
-      }
-    }
+    await underAccountLock(
+      this.endpointRepo.manager,
+      userId,
+      async (manager, memberIds) => {
+        const { sni, label, isActive } = dto;
+        const changes = Object.fromEntries(
+          Object.entries({ sni, label, isActive }).filter(
+            ([, value]) => value !== undefined,
+          ),
+        );
+        if (Object.keys(changes).length > 0) {
+          await manager.getRepository(Endpoint).update(id, changes);
+        }
+        if (dto.probeIds) {
+          await this.replaceProbes(manager, memberIds, id, dto.probeIds);
+        }
+        if (dto.hostedRegions) {
+          await this.replaceRegions(
+            manager,
+            memberIds,
+            plan,
+            id,
+            dto.hostedRegions,
+          );
+        }
+      },
+    );
 
     return this.findOne(id, userId);
+  }
+
+  private async replaceProbes(
+    manager: EntityManager,
+    memberIds: string[],
+    endpointId: string,
+    probeIds: string[],
+  ): Promise<void> {
+    const repo = manager.getRepository(EndpointProbeAssignment);
+    const current = (await repo.find({ where: { endpointId } })).map(
+      (a) => a.probeId,
+    );
+    const added = [...new Set(probeIds)].filter((p) => !current.includes(p));
+    const assigned = await this.addProbes(
+      manager,
+      memberIds,
+      endpointId,
+      added,
+    );
+    const unknown = added.filter((p) => !assigned.some((a) => a.probeId === p));
+    if (unknown.length > 0) {
+      throw new BadRequestException(`Unknown probe id: ${unknown.join(', ')}`);
+    }
+    const removed = current.filter((p) => !probeIds.includes(p));
+    if (removed.length > 0) {
+      await repo.delete({ endpointId, probeId: In(removed) });
+    }
+  }
+
+  private async replaceRegions(
+    manager: EntityManager,
+    memberIds: string[],
+    plan: SubscriptionPlan,
+    endpointId: string,
+    regions: string[],
+  ): Promise<void> {
+    const repo = manager.getRepository(EndpointHostedRegion);
+    const current = (await repo.find({ where: { endpointId } })).map(
+      (r) => r.region,
+    );
+    // Removed first, so that one region can be swapped for another
+    const removed = current.filter((r) => !regions.includes(r));
+    if (removed.length > 0) {
+      await repo.delete({ endpointId, region: In(removed) });
+    }
+    await this.addRegions(
+      manager,
+      memberIds,
+      plan,
+      endpointId,
+      regions.filter((r) => !current.includes(r)),
+      current.length > 0,
+    );
   }
 
   async delete(id: string, userId: string): Promise<void> {
@@ -397,12 +469,60 @@ export class EndpointsService {
     userId: string,
     region: string,
   ): Promise<EndpointHostedRegion> {
-    const endpoint = await this.findOne(endpointId, userId);
-
-    // Check plan limits for hosted monitoring
-    const plan = (await this.billingService.resolveUserTier(
+    await this.findOne(endpointId, userId); // access check
+    const plan = await this.billingService.resolveUserTier(userId);
+    const [added] = await underAccountLock(
+      this.endpointRepo.manager,
       userId,
-    )) as SubscriptionPlan;
+      (manager, memberIds) =>
+        this.addRegions(manager, memberIds, plan, endpointId, [region]),
+    );
+    return added;
+  }
+
+  /**
+   * Adds the hosted regions the endpoint doesn't have yet, within the
+   * plan's limits, and returns the rows for all of `regions`. `wasHosted`:
+   * the endpoint already counts as a hosted one.
+   */
+  private async addRegions(
+    manager: EntityManager,
+    memberIds: string[],
+    plan: SubscriptionPlan,
+    endpointId: string,
+    regions: string[] = [],
+    wasHosted = false,
+  ): Promise<EndpointHostedRegion[]> {
+    if (regions.length === 0) return [];
+    const repo = manager.getRepository(EndpointHostedRegion);
+    const current = await repo.find({ where: { endpointId } });
+    const rows: EndpointHostedRegion[] = [];
+    for (const region of regions) {
+      let row = current.find((r) => r.region === region);
+      if (!row) {
+        await this.checkRegionLimits(
+          manager,
+          memberIds,
+          plan,
+          region,
+          wasHosted || current.length > 0,
+        );
+        row = await repo.save(repo.create({ endpointId, region }));
+        current.push(row);
+      }
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  /** Throws 403 when the plan doesn't allow one more region. */
+  private async checkRegionLimits(
+    manager: EntityManager,
+    memberIds: string[],
+    plan: SubscriptionPlan,
+    region: string,
+    isHosted: boolean,
+  ): Promise<void> {
     const limits = PLAN_LIMITS[plan] ?? PLAN_LIMITS.free;
 
     if (limits.hostedProbeRegions === 0) {
@@ -416,27 +536,18 @@ export class EndpointsService {
       );
     }
 
-    const memberIds =
-      limits.hostedMonitoredEndpoints !== Infinity ||
-      limits.hostedProbeRegions !== Infinity
-        ? await this.billingService.getResourceCountUserIds(userId)
-        : [];
-
     // Check hosted endpoint limit (endpoints with at least one hosted region).
     // getCount() on the endpoint alias counts distinct endpoints, so an
     // endpoint with several regions counts once.
-    if (limits.hostedMonitoredEndpoints !== Infinity) {
-      const hostedEndpointCount = await this.endpointRepo
+    // Only enforced when this endpoint doesn't have hosted regions yet.
+    if (!isHosted && limits.hostedMonitoredEndpoints !== Infinity) {
+      const hostedEndpointCount = await manager
+        .getRepository(Endpoint)
         .createQueryBuilder('e')
         .innerJoin('endpoint_hosted_region', 'ehr', 'ehr."endpointId" = e.id')
         .where('e."userId" IN (:...memberIds)', { memberIds })
         .getCount();
-      // Only enforce if this endpoint doesn't already have hosted regions
-      const existingRegions = endpoint.hostedRegions?.length ?? 0;
-      if (
-        existingRegions === 0 &&
-        hostedEndpointCount >= limits.hostedMonitoredEndpoints
-      ) {
+      if (hostedEndpointCount >= limits.hostedMonitoredEndpoints) {
         throw new HttpException(
           {
             message: 'Hosted endpoint limit reached',
@@ -453,7 +564,8 @@ export class EndpointsService {
     // Check distinct hosted regions in use across the account's endpoints.
     // A region already used by another endpoint doesn't count again.
     if (limits.hostedProbeRegions !== Infinity) {
-      const rows = await this.hostedRegionRepo
+      const rows = await manager
+        .getRepository(EndpointHostedRegion)
         .createQueryBuilder('ehr')
         .select('DISTINCT ehr.region', 'region')
         .innerJoin('endpoint', 'e', 'e.id = ehr."endpointId"')
@@ -476,20 +588,6 @@ export class EndpointsService {
         );
       }
     }
-
-    // Check for duplicate
-    const existing = await this.hostedRegionRepo.findOne({
-      where: { endpointId: endpoint.id, region },
-    });
-    if (existing) {
-      return existing;
-    }
-
-    const hostedRegion = this.hostedRegionRepo.create({
-      endpointId: endpoint.id,
-      region,
-    });
-    return this.hostedRegionRepo.save(hostedRegion);
   }
 
   async removeHostedRegion(
