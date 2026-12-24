@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import type { OrgChangeImpact } from '@krakenkey/shared';
 import { test, expect, authenticateAs, api } from './fixtures/auth';
 import {
   mockOrg,
@@ -6,6 +7,18 @@ import {
   orgMemberUser,
   orgMixedDomains,
 } from './fixtures/mock-data';
+
+/** What the API says a change does; the dialogs show it before confirming. */
+function mockChangeImpact(page: Page, impact: OrgChangeImpact) {
+  return page.route(
+    api('/organizations/' + mockOrg.id + '/change-impact?*'),
+    (route) =>
+      new URL(route.request().url()).searchParams.get('change') ===
+      impact.change
+        ? route.fulfill({ status: 200, json: impact })
+        : route.fallback(),
+  );
+}
 
 test.describe('Organizations — free plan (upsell)', () => {
   test('shows upgrade prompt for free users without an org', async ({
@@ -135,6 +148,12 @@ test.describe('Organizations — owner managing org', () => {
 
   test('can remove a member', async ({ page }) => {
     let removeCalled = false;
+    await mockChangeImpact(page, {
+      change: 'member_leaves',
+      domains: ['shop.example.com'],
+      certificates: 2,
+      connectorCertificates: [],
+    });
     await page.route('**/organizations/*/members/usr_member_003', (route) => {
       if (route.request().method() === 'DELETE') {
         removeCalled = true;
@@ -151,10 +170,11 @@ test.describe('Organizations — owner managing org', () => {
       .getByRole('button', { name: /more actions/i })
       .click();
     await page.getByRole('menuitem', { name: /remove/i }).click();
-    await page
-      .getByRole('dialog', { name: 'Remove member?' })
-      .getByRole('button', { name: 'Remove member' })
-      .click();
+    const dialog = page.getByRole('dialog', { name: 'Remove member?' });
+    await expect(dialog).toContainText(
+      '1 domain (shop.example.com) and 2 certificates',
+    );
+    await dialog.getByRole('button', { name: 'Remove member' }).click();
 
     await expect.poll(() => removeCalled).toBe(true);
   });
@@ -204,6 +224,18 @@ test.describe('Organizations — owner managing org', () => {
 
   test('can delete the organization with confirmation', async ({ page }) => {
     let deleteCalled = false;
+    await mockChangeImpact(page, {
+      change: 'organization_deleted',
+      domains: ['shop.example.com'],
+      certificates: 1,
+      connectorCertificates: [
+        {
+          certificateId: 7,
+          name: 'shop.example.com',
+          connectorName: 'web-01',
+        },
+      ],
+    });
     await page.route(api('/organizations/' + mockOrg.id), (route) => {
       if (route.request().method() === 'DELETE') {
         deleteCalled = true;
@@ -217,6 +249,13 @@ test.describe('Organizations — owner managing org', () => {
       .getByRole('button', { name: /delete/i })
       .first()
       .click();
+
+    await expect(
+      page.getByText(
+        'Moving to your account: 1 domain (shop.example.com) and 1 certificate.',
+      ),
+    ).toBeVisible();
+    await expect(page.getByText('shop.example.com (web-01)')).toBeVisible();
 
     // Type org name to confirm
     const confirmInput = page.locator('dialog input').first();
