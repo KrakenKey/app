@@ -49,6 +49,7 @@ From 1.0.0 on, releases follow [Semantic Versioning](https://semver.org/) and ar
 - `GET /endpoints/results/latest` returns the latest scan result per probe for all of the caller's endpoints in one request (#173): a flat list of the same results as `GET /endpoints/:id/results/latest`, with the same access rules (the organization's endpoints are pooled, a key limited to specific domains only gets hosts under them, `endpoints:read` scope, one read against the rate limit). It takes a fixed number of queries whatever the number of endpoints. `API_ROUTES.ENDPOINTS.ALL_LATEST_RESULTS` in `@krakenkey/shared`; the per-endpoint route is unchanged.
 
 ### Changed
+- On phones, each endpoint on the Endpoints page and each host in a report is a card with its status, expiry and issuer or source, instead of a table row that hides columns or scrolls sideways. The sort buttons stay above a report's cards.
 - Organization owners and admins can revoke any certificate of their organization with `POST /certs/tls/:id/revoke`, and viewers can delete share links of their own reports.
 - Assignments between endpoints and connected probes of different members are removed when one of them leaves the organization or it is deleted.
 - Inviting a user who is in another organization or has a paid plan of their own gives one `409` message for both.
@@ -70,6 +71,7 @@ From 1.0.0 on, releases follow [Semantic Versioning](https://semver.org/) and ar
 - `DELETE /auth/api-keys/:id` revokes the key instead of deleting the row. A revoked key stops working immediately and frees its plan slot, and a revoked key presented for auth is logged. `GET /auth/api-keys?includeRevoked=true` lists keys revoked in the last 30 days (without the flag only active keys are returned, so existing clients are unaffected), and a daily job at 04:30 deletes older ones. The dashboard's Delete button is now Revoke, and revoked keys stay visible, dimmed, with the date. See [API_REFERENCE.md](../backend/docs/API_REFERENCE.md#delete-authapi-keysid).
 
 ### Fixed
+- A long host name no longer pushes the other columns off a printed report, or the Scan button out of the Endpoints table when a row is open.
 - **A dashboard page whose data fails to load says so.** Domains, certificates, endpoints, scan results, connectors, API keys, alert channels, trust policies, reports and the organization page showed an empty list ("No certificates yet") after a failed request. They now say what couldn't be loaded and offer a retry. A connector or report is only called missing, and a shared report link expired or revoked, when the API says so, not after any failed request; a report that is already shown stays when a progress check fails.
 - An endpoint whose latest scan could not be loaded shows "Unknown" on the Endpoints page instead of "Not scanned".
 - The Endpoints page no longer replaces the whole list with "Loading endpoints..." on Refresh and every 10 seconds after a scan request, which also closed the open row and the "Add endpoint" dialog. Certificates, connectors and API keys stay on screen while they reload too. After requesting scans for two endpoints, the page follows both.

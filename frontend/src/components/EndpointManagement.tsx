@@ -642,8 +642,8 @@ export default function EndpointManagement() {
             action={addButton}
           />
         ) : (
-          <Table className="md:min-w-[860px]">
-            <TableHeader>
+          <Table stacked className="md:min-w-[860px]">
+            <TableHeader className="max-sm:sr-only">
               <TableHead className="w-10 pl-5 pr-0" />
               <TableHead className="pl-1">Endpoint</TableHead>
               <TableHead className="hidden sm:table-cell">Status</TableHead>
@@ -654,7 +654,7 @@ export default function EndpointManagement() {
               <TableHead className="hidden md:table-cell">Last scan</TableHead>
               <TableHead className="text-right pr-5">Actions</TableHead>
             </TableHeader>
-            <tbody>
+            <tbody role="rowgroup">
               {endpoints.map((ep) => {
                 const summary = getSummary(ep);
                 const isExpanded = expandedId === ep.id;
@@ -664,22 +664,23 @@ export default function EndpointManagement() {
                 return (
                   <Fragment key={ep.id}>
                     <TableRow
+                      stacked
                       {...linked.rowProps(
                         ep.id,
                         `cursor-pointer ${isExpanded ? 'bg-white/[0.025]' : ''} ${!ep.isActive ? 'opacity-60' : ''}`,
                       )}
                       onClick={() => toggleExpand(ep.id)}
                     >
-                      <TableCell className="w-10 pl-5 pr-0">
+                      <TableCell className="w-10 pl-5 pr-0 max-sm:hidden">
                         {isExpanded ? (
                           <ChevronDown className="w-4 h-4 text-zinc-500" />
                         ) : (
                           <ChevronRight className="w-4 h-4 text-zinc-500" />
                         )}
                       </TableCell>
-                      <TableCell className="pl-1 max-w-[210px] sm:max-w-[320px]">
+                      <TableCell className="pl-1 sm:max-w-[320px] lg:max-w-[240px] 2xl:max-w-[320px]">
                         <div
-                          className="truncate whitespace-nowrap font-medium text-zinc-100"
+                          className="font-medium text-zinc-100 max-sm:wrap-anywhere sm:truncate"
                           title={`${ep.host}:${ep.port}`}
                         >
                           <span>{ep.host}</span>
@@ -694,13 +695,7 @@ export default function EndpointManagement() {
                             {ep.label}
                           </div>
                         )}
-                        <div className="mt-1.5 flex items-center gap-2 text-xs md:hidden">
-                          <span className="sm:hidden">
-                            <EndpointStatusBadge
-                              summary={summary}
-                              unknown={!latest.data}
-                            />
-                          </span>
+                        <div className="mt-1.5 hidden items-center gap-2 text-xs sm:flex md:hidden">
                           {summary.worstExpiry != null && (
                             <ExpiryDays days={summary.worstExpiry} />
                           )}
@@ -711,13 +706,16 @@ export default function EndpointManagement() {
                           )}
                         </div>
                       </TableCell>
-                      <TableCell className="hidden sm:table-cell">
+                      <TableCell>
                         <EndpointStatusBadge
                           summary={summary}
                           unknown={!latest.data}
                         />
                       </TableCell>
-                      <TableCell className="hidden lg:table-cell">
+                      <TableCell
+                        label="Source"
+                        className="sm:hidden lg:table-cell"
+                      >
                         <div className="flex items-center gap-3 text-xs text-zinc-400 whitespace-nowrap">
                           {regions > 0 && (
                             <span
@@ -754,14 +752,20 @@ export default function EndpointManagement() {
                           )}
                         </div>
                       </TableCell>
-                      <TableCell className="hidden md:table-cell text-right">
+                      <TableCell
+                        label="Expiry"
+                        className="text-right sm:hidden md:table-cell"
+                      >
                         {summary.worstExpiry != null ? (
                           <ExpiryDays days={summary.worstExpiry} />
                         ) : (
                           <span className="text-zinc-600">&mdash;</span>
                         )}
                       </TableCell>
-                      <TableCell className="hidden md:table-cell whitespace-nowrap text-xs text-zinc-400">
+                      <TableCell
+                        label="Last scan"
+                        className="whitespace-nowrap text-xs text-zinc-400 sm:hidden md:table-cell"
+                      >
                         {summary.latestScan ? (
                           <span
                             title={new Date(
@@ -775,7 +779,7 @@ export default function EndpointManagement() {
                         )}
                       </TableCell>
                       <TableCell
-                        className="pr-5"
+                        className="pr-5 max-sm:col-span-full"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="flex items-center justify-end gap-1.5">
@@ -791,7 +795,7 @@ export default function EndpointManagement() {
                             disabled={scanningIds.has(ep.id) || !ep.isActive}
                             aria-label={`Scan ${ep.host}`}
                           >
-                            <span className="hidden sm:inline">Scan</span>
+                            Scan
                           </Button>
                           <RowMenu
                             label={`More actions for ${ep.host}`}
@@ -821,10 +825,11 @@ export default function EndpointManagement() {
                       </TableCell>
                     </TableRow>
                     {isExpanded && (
-                      <tr>
+                      <tr role="row" className="max-sm:block">
                         <td
+                          role="cell"
                           colSpan={7}
-                          className="bg-bg/40 border-b border-border-subtle"
+                          className="max-sm:block bg-bg/40 border-b border-border-subtle"
                         >
                           <div className="flex flex-wrap gap-x-6 gap-y-2 px-5 pt-4 pb-1 text-xs">
                             {summary.error && (
@@ -871,7 +876,11 @@ export default function EndpointManagement() {
                                 </span>
                               )}
                           </div>
-                          <ScanResultsPanel endpointId={ep.id} />
+                          {/* Scrolls on its own: its width must not stretch
+                              the endpoints table and push out the actions */}
+                          <div className="contain-inline-size">
+                            <ScanResultsPanel endpointId={ep.id} />
+                          </div>
                         </td>
                       </tr>
                     )}

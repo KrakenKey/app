@@ -305,25 +305,30 @@ export function ReportView({
       </div>
 
       <Card className="p-0 overflow-hidden">
-        <Table>
-          <TableHeader>
+        <Table stacked>
+          {/* On phones: buttons to sort the cards below */}
+          <TableHeader className="max-sm:block max-sm:px-2 max-sm:[&>tr]:flex max-sm:[&>tr]:flex-wrap">
             {sortHead('host', 'Host')}
             {sortHead('severity', 'Status')}
             {sortHead('daysLeft', 'Days left')}
             {sortHead('issuer', 'Issuer')}
-            <TableHead>Problems</TableHead>
+            <TableHead className="max-sm:sr-only">Problems</TableHead>
           </TableHeader>
-          <tbody>
+          <tbody role="rowgroup">
             {rows.length === 0 && (
-              <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-zinc-500">
+              <tr role="row" className="max-sm:block">
+                <td
+                  role="cell"
+                  colSpan={5}
+                  className="max-sm:block px-4 py-8 text-center text-zinc-500"
+                >
                   No hosts match this filter.
                 </td>
               </tr>
             )}
             {rows.map((h) => (
-              <TableRow key={`${h.host}:${h.port}`}>
-                <TableCell className="text-sm font-medium text-zinc-100 whitespace-nowrap">
+              <TableRow stacked key={`${h.host}:${h.port}`}>
+                <TableCell className="text-sm font-medium text-zinc-100 max-sm:wrap-anywhere sm:whitespace-nowrap print:min-w-52 print:wrap-anywhere print:whitespace-normal">
                   {hostLabel(h)}
                   {h.tlsVersion && (
                     <div className="text-xs font-normal text-zinc-500">
@@ -342,15 +347,15 @@ export function ReportView({
                     <Badge variant="neutral">Pending</Badge>
                   )}
                 </TableCell>
-                <TableCell>
+                <TableCell label="Days left">
                   <DaysLeft host={h} />
                 </TableCell>
-                <TableCell className="text-zinc-400">
+                <TableCell label="Issuer" className="text-zinc-400">
                   {h.issuerName ?? <span className="text-zinc-600">-</span>}
                 </TableCell>
-                <TableCell className="text-zinc-400">
+                <TableCell className="text-zinc-400 max-sm:col-span-full">
                   {h.problems.length === 0 ? (
-                    <span className="text-zinc-600">
+                    <span className="text-zinc-600 max-sm:hidden">
                       {h.severity ? 'None' : '-'}
                     </span>
                   ) : (
