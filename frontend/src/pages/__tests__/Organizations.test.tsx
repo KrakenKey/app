@@ -20,6 +20,7 @@ const { orgService, authUser } = vi.hoisted(() => ({
     declineInvitation: vi.fn(),
     fetchOrgInvitations: vi.fn(),
     revokeInvitation: vi.fn(),
+    fetchChangeImpact: vi.fn(),
   },
   authUser: {
     id: 'usr_owner',
@@ -101,6 +102,12 @@ describe('Organizations', () => {
     orgService.inviteMember.mockResolvedValue({ status: 'invited' });
     orgService.fetchOrgInvitations.mockResolvedValue([]);
     orgService.fetchMyInvitations.mockResolvedValue([]);
+    orgService.fetchChangeImpact.mockResolvedValue({
+      change: 'member_leaves',
+      domains: ['a.example', 'b.example'],
+      certificates: 1,
+      connectorCertificates: [],
+    });
     authUser.organizationId = 'org_1';
     authUser.plan = 'business';
   });
@@ -245,6 +252,41 @@ describe('Organizations', () => {
     );
   });
 
+  it('asks before making someone a viewer, naming what stops renewing', async () => {
+    orgService.fetchChangeImpact.mockResolvedValue({
+      change: 'member_becomes_viewer',
+      domains: [],
+      certificates: 0,
+      connectorCertificates: [
+        { certificateId: 1, name: 'www.a.example', connectorName: 'web-01' },
+      ],
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await user.selectOptions(
+      await screen.findByRole('combobox', { name: 'Role for Devon Price' }),
+      'viewer',
+    );
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Make this member a viewer?',
+    });
+    expect(dialog).toHaveTextContent(
+      'No longer renewed by a connector: www.a.example (web-01)',
+    );
+    expect(orgService.updateMemberRole).not.toHaveBeenCalled();
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Make viewer' }),
+    );
+    await waitFor(() =>
+      expect(orgService.updateMemberRole).toHaveBeenCalledWith(
+        'org_1',
+        'usr_devon',
+        'viewer',
+      ),
+    );
+  });
+
   it('removes a member from the row menu', async () => {
     const user = userEvent.setup();
     renderPage();
@@ -263,6 +305,17 @@ describe('Organizations', () => {
     const dialog = await screen.findByRole('dialog', {
       name: 'Remove member?',
     });
+    expect(orgService.fetchChangeImpact).toHaveBeenCalledWith(
+      'org_1',
+      'member_leaves',
+      'usr_devon',
+    );
+    expect(dialog).toHaveTextContent(
+      'Leaving with Devon Price: 2 domains (a.example, b.example) and 1 certificate.',
+    );
+    expect(dialog).toHaveTextContent(
+      "add it to another member's account and verify it there first",
+    );
     await user.click(
       within(dialog).getByRole('button', { name: 'Remove member' }),
     );
@@ -272,6 +325,66 @@ describe('Organizations', () => {
         'usr_devon',
       ),
     );
+  });
+
+  it('tells a member who leaves that their domains need verifying again', async () => {
+    authUser.role = 'viewer';
+    authUser.id = 'usr_alex';
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(
+      await screen.findByRole('button', { name: 'More actions for alex.chen' }),
+    );
+    await user.click(
+      screen.getByRole('menuitem', { name: 'Leave organization' }),
+    );
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Leave organization?',
+    });
+    expect(dialog).toHaveTextContent('You lose access to Harborline IT.');
+    expect(dialog).toHaveTextContent('You have to verify the domains again');
+  });
+
+  it('still asks when the affected domains could not be loaded', async () => {
+    orgService.fetchChangeImpact.mockRejectedValue(new Error('offline'));
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'More actions for Devon Price',
+      }),
+    );
+    await user.click(
+      screen.getByRole('menuitem', { name: 'Remove from organization' }),
+    );
+
+    expect(
+      await screen.findByRole('dialog', { name: 'Remove member?' }),
+    ).toHaveTextContent('Their domains and certificates leave');
+  });
+
+  it('shows what moves to the owner before the organization is deleted', async () => {
+    orgService.fetchChangeImpact.mockResolvedValue({
+      change: 'organization_deleted',
+      domains: ['a.example'],
+      certificates: 3,
+      connectorCertificates: [
+        { certificateId: 1, name: 'www.a.example', connectorName: 'web-01' },
+      ],
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: 'Delete' }));
+
+    expect(
+      await screen.findByText(/1 domain \(a\.example\) and 3 certificates/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /No longer renewed by a connector: www\.a\.example \(web-01\)/,
+      ),
+    ).toBeInTheDocument();
   });
 
   it('hides management controls from a viewer, except leaving', async () => {

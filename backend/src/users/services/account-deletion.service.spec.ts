@@ -81,6 +81,21 @@ describe('AccountDeletionService', () => {
       );
     });
 
+    it('also revokes a certificate that finished renewing meanwhile', async () => {
+      mockUsersRepo.findOne.mockResolvedValue({ id: userId });
+      mockTlsCrtRepo.find
+        .mockResolvedValueOnce([{ id: 1, crtPem: 'OLD', status: 'renewing' }])
+        .mockResolvedValue([{ id: 1, crtPem: 'NEW', status: 'issued' }]);
+
+      const result = await service.deleteAccount(userId);
+
+      expect(mockAcmeIssuer.revoke.mock.calls).toEqual([
+        ['OLD', 5],
+        ['NEW', 5],
+      ]);
+      expect(result.certsRevoked).toBe(2);
+    });
+
     it('should revoke issued certs and delete all user data', async () => {
       mockUsersRepo.findOne.mockResolvedValue({ id: userId });
       mockTlsCrtRepo.find.mockResolvedValue([

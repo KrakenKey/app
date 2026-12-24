@@ -84,6 +84,8 @@ export const API_ROUTES = {
       `/organizations/${id}/members/${userId}`,
     TRANSFER_OWNERSHIP: (id: string) =>
       `/organizations/${id}/transfer-ownership`,
+    /** What a member leaving, or deleting the organization, would change. */
+    CHANGE_IMPACT: (id: string) => `/organizations/${id}/change-impact`,
     /** Pending invitations for an organization (owner/admin). */
     INVITATIONS: (id: string) => `/organizations/${id}/invitations`,
     INVITATION: (id: string, invitationId: string) =>

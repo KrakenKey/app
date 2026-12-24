@@ -28,7 +28,7 @@ API keys work for domains, certificates and endpoints, but some routes only acce
 
 - `POST /auth/api-keys`, `DELETE /auth/api-keys/:id`
 - `PATCH /users/:id`, `DELETE /users/:id`
-- `POST /organizations` and every organization change: members, roles, settings, deletion, ownership transfer
+- `POST /organizations` and every organization change: members, roles, settings, deletion, ownership transfer, and `GET /organizations/:id/change-impact`
 - `POST /billing/checkout`, `POST /billing/portal`, `POST /billing/upgrade`
 - `POST /connectors`, `POST /connectors/:id/enrollment-token`, `PATCH /connectors/:id`, `DELETE /connectors/:id`
 
@@ -63,7 +63,7 @@ The dashboard and CLI offer presets: **read-only** (`certs:read`, `domains:read`
 - only those domains are listed, the rest return `404`, and `POST /domains` is refused
 - endpoints are visible, and can be created, only for hosts under those domains
 
-**Certificates.** `allowedCertIds` limits the key to those certificates; others return `404`. Such a key cannot request new certificates. Renewal keeps the certificate id, so the limit survives renewals.
+**Certificates.** `allowedCertIds` limits the key to those certificates; others return `404`. Such a key cannot request new certificates. Without a domain limit it can read domains and endpoints but gets `403` on the routes that change them (`domains:write`, `endpoints:write`). Renewal keeps the certificate id, so the limit survives renewals.
 
 When a key has both, a certificate must satisfy both. Keys limited to domains or certificates cannot use the probe routes, since a probe sees every endpoint assigned to it.
 
@@ -426,6 +426,7 @@ Submit a Certificate Signing Request for issuance, or create a [pending certific
 
 **Validation:**
 - PEM format, max 10,000 characters
+- At most 100 names (CN + SANs), as for `names`; more returns `400` `CSR must contain at most 100 names`
 - CSR signature verified against embedded public key
 - RSA (min 2048-bit) or ECDSA (P-256, P-384)
 - All domains (CN + SANs) must be verified in the user's account
@@ -614,6 +615,8 @@ Scope (`certs:renew`), roles, API key limits and rate limit category are the sam
 }
 ```
 
+**Restarting a failed certificate.** A `failed` certificate with `managedBy: "connector"` is issued again when `csrPem` is sent. The response is the one above, and the checks and plan limits are those of [retry](#post-certstlsidretry), but the new CSR is used: the connector no longer has the key of the one that failed. The names must equal the certificate's. `certs:renew` is enough. This works once an hour for each certificate; sooner gets `409` with the time from which it works again. While it keeps failing, the owner gets at most one failure email a day.
+
 **Query parameters:**
 
 | Name | Type | Default | Description |
@@ -671,7 +674,7 @@ After a failed renewal, `ifDue=true` also skips as `not_due` until the next auto
 }
 ```
 
-**Errors:** `400` when the certificate is `pending`, `issuing`, `failed`, `revoking` or `revoked`, has no stored CSR and none was sent, or the CSR is invalid or has other names; `404` when it doesn't exist or the API key can't see it; `409` when a renewal of it is already running or waiting (status `renewing`, without `ifDue`), when another request started one at the same moment, or when another request completed the `awaiting_csr` certificate; `402` only when completing an `awaiting_csr` certificate; `429` past the `renewal` rate limit.
+**Errors:** `400` when the certificate is `pending`, `issuing`, `failed` (unless a connector restarts it, see above), `revoking` or `revoked`, has no stored CSR and none was sent, or the CSR is invalid or has other names; `404` when it doesn't exist or the API key can't see it; `409` when a renewal of it is already running or waiting (status `renewing`, without `ifDue`), when another request started one at the same moment, or when another request completed the `awaiting_csr` certificate, or when a connector restarted the `failed` certificate less than an hour ago; `402` only when completing an `awaiting_csr` certificate or restarting a `failed` one; `429` past the `renewal` rate limit.
 
 A request whose job is lost (for example Redis lost its data, or the job stalled more often than the worker allows) doesn't stay in flight for good. After 30 minutes with no waiting, active or delayed job, a renewal is queued again, keeping its current certificate meanwhile, at most twice; the third time it loses its job it is stopped and recorded as a failed renewal (`issued` with `renewalFailedAt`, or `failed` once the certificate has expired). A new certificate goes to `failed` with a `failureReason` saying it was interrupted and the usual failure email, so `POST /certs/tls/:id/retry` works.
 
@@ -685,7 +688,7 @@ For an `issued` certificate whose last renewal failed (`renewalFailedAt` set), r
 
 ### POST /certs/tls/:id/revoke
 
-Revoke an issued certificate via ACME.
+Revoke an issued certificate via ACME. Organization owners and admins can revoke any certificate of their organization; everyone else only their own (`404` otherwise). The certificate's owner gets the `cert.revoked` email and alert.
 
 **Request:**
 ```json
@@ -698,9 +701,11 @@ Revoke an issued certificate via ACME.
 
 A certificate whose renewal is still waiting for a slot (status `renewing`, `renewalQueuedAt` set) can be revoked too: its current certificate is revoked and the waiting renewal is dropped. If the CA refuses the revocation (`500`), the waiting renewal stays queued at its place. Once a renewal has started, revoke returns `400` until it finishes. If the certificate changes state while the request runs (for example its waiting renewal starts, or another revoke wins), the response is `409`.
 
+A certificate the CA has already revoked counts as revoked. If the API process stops in the middle of a revocation, the certificate stays `revoking` and the revocation is finished within about half an hour, with the same `reason`. After three failed attempts (or when the certificate has expired meanwhile) it goes back to `issued`, with the CA's answer in `failureReason`.
+
 ### DELETE /certs/tls/:id
 
-Delete a certificate record. Only `failed`, `revoked` or `awaiting_csr` certificates can be deleted.
+Delete a certificate record. Only `failed`, `revoked` or `awaiting_csr` certificates can be deleted. A deleted certificate that had been issued still counts toward that month's limit.
 
 ### Certificate Status Values
 
@@ -796,7 +801,20 @@ Create a new organization. Requires Team+ plan. The creating user becomes the ow
 
 ### GET /organizations/:id
 
-Get organization details with member list.
+The organization and its members, for any member. `PATCH /organizations/:id` returns the same.
+
+```json
+{
+  "id": "0b9f...",
+  "name": "Acme",
+  "ownerId": "user-id",
+  "status": "active",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "members": [
+    { "id": "user-id", "username": "ann", "email": "ann@example.com", "displayName": "Ann", "role": "owner" }
+  ]
+}
+```
 
 ### POST /organizations/:id/members
 
@@ -812,7 +830,7 @@ Invite a user. Requires `owner` or `admin` role. Creates a pending invitation (7
 
 **Response (201):** `{ "status": "invited", "invitation": { ... } }` or `{ "status": "role_updated" }`. The emailed link is never in the response.
 
-**Errors:** `404` when no account has this address. `409` when more than one account matches it, or the user is in another organization or has an active paid plan. `402` when the organization has no free seat. `503` when the invitation email couldn't be sent or email isn't set up: nobody is invited, so try again later. When this was a second invitation, the first one is gone too.
+**Errors:** `404` when no account has this address. `409` when more than one account matches it, or the user is in another organization or has an active paid plan (one message for both). `402` when the organization has no free seat. `503` when the invitation email couldn't be sent or email isn't set up: nobody is invited, so try again later. When this was a second invitation, the first one is gone too.
 
 ### GET /organizations/invitations
 
@@ -848,7 +866,11 @@ Withdraw a pending invitation. Requires `owner` or `admin` role. Dashboard sessi
 
 ### DELETE /organizations/:id/members/:userId
 
-Remove a member. Owners and admins can remove non-owners; members and viewers can only remove themselves (leave the organization), and get `403` for anyone else. The owner can't leave without transferring ownership first (`400`).
+Remove a member. Owners and admins can remove non-owners; members and viewers can only remove themselves (leave the organization), and get `403` for anyone else. The owner can't leave without transferring ownership first (`400`). The member keeps their domains and certificates, but the domains become unverified with a new verification code.
+
+### GET /organizations/:id/change-impact
+
+What a member leaving (`?change=member_leaves&userId=...`) or becoming a viewer (`?change=member_becomes_viewer&userId=...`), or deleting the organization (`?change=organization_deleted`), does to domains and certificates: `{ "change", "domains": ["example.com"], "certificates": 2, "connectorCertificates": [{ "certificateId", "name", "connectorName" }] }`. Dashboard session only. `403` when a member or viewer asks about someone else, or anyone but the owner about deleting. See [Organizations](./ORGANIZATIONS.md#preview-a-change).
 
 ### PATCH /organizations/:id
 
@@ -890,7 +912,7 @@ All endpoints require authentication.
 
 ### POST /endpoints
 
-Create a monitored endpoint.
+Create a monitored endpoint. For a host and port you already monitor, it updates that endpoint's label and SNI and adds the given probes and regions instead; a new scan is requested only when the last request is older than the plan's scan interval.
 
 **Request:**
 ```json
@@ -933,7 +955,7 @@ Get endpoint details.
 
 ### PATCH /endpoints/:id
 
-Update endpoint settings.
+Update endpoint settings: `sni`, `label`, `isActive`, `probeIds`, `hostedRegions`. `probeIds` and `hostedRegions` are whole lists: probes and regions missing from them are removed, new ones are added (new regions count toward the plan's limits), and the rest stays. An unknown probe id returns `400`. When any part is refused, nothing changes.
 
 ### DELETE /endpoints/:id
 
@@ -1163,7 +1185,7 @@ KRAKENKEY-CONNECTOR-TOKEN-V1
 
 `keyAlgorithm` is the algorithm stored for the connector. `keyAlgorithms` lists the algorithms accepted for a new key, preferred first. This is how a connector learns that the API supports P-384: when its own key is not the first algorithm in the list that it supports, it rotates to that one. APIs from before P-384 send neither field.
 
-The key lasts one hour and carries the connector's scopes, `allowedCertIds` and `allowedDomainIds`, enforced by the same guards as any other key. Like GitHub OIDC keys, it is not listed under `GET /auth/api-keys`, doesn't count toward the plan's key limit, and is deleted an hour after it expires.
+The key lasts one hour and carries the connector's scopes, `allowedCertIds` and `allowedDomainIds`, enforced by the same guards as any other key. When those were changed while the request ran, the response is `409` and no key is issued; ask again. Like GitHub OIDC keys, it is not listed under `GET /auth/api-keys`, doesn't count toward the plan's key limit, and is deleted an hour after it expires.
 
 ### POST /connectors/rotate
 
@@ -1333,7 +1355,7 @@ Same credential as `PUT`. Clears the stored summary, hash and time. **Response `
 - `deploy.failed`: as above. Details: `connectorId`, `connectorName`, `clientLabel`, `certificateId`, `label`, `state`, `error`, `serial`; the resource is the certificate. Microsoft Teams cards backslash-escape Markdown characters in these values, so text from a connector can't add links or formatting.
 - `connector.stale`: an hourly job (at :45) finds enrolled, unrevoked connectors not seen for 24 hours and alerts once per connector. Any later contact (key exchange, rotation or report) re-arms it, so a connector that comes back and goes quiet again alerts again. Details: `connectorId`, `connectorName`, `clientLabel`, `lastSeenAt`, `version`; the resource is the connector. Emails are grouped, one per user per run.
 
-Both are also email notifications, on by default, that can be turned off in Settings (`deploy_failed`, `connector_stale`).
+Both are also email notifications, on by default, that can be turned off in Settings (`deploy_failed`, `connector_stale`). `connector_stale` also covers the email about certificates a connector stops renewing because an organization changed; there is no channel alert for that one.
 
 ---
 
@@ -1369,7 +1391,7 @@ URLs and webhook secrets are stored encrypted (AES-256-GCM, key derived from `KK
 | `cert.issued` | A new certificate was issued |
 | `cert.renewed` | A certificate was renewed |
 | `cert.failed` | Issuance or renewal failed after all retries |
-| `cert.expiring` | The daily expiry check found a certificate inside its renewal window |
+| `cert.expiring` | The daily expiry check found a certificate inside its plan's renewal window, whoever renews it. Daily until it expires; with auto-renewal off on the first day of the window and 14, 7, 3, 2, 1 and 0 days before expiry |
 | `cert.revoked` | A certificate was revoked |
 | `cert.replacement_requested` | The CA asked for early replacement (ACME ARI) |
 | `domain.verification_failed` | A verified domain failed its daily TXT re-check: the record is gone (`reason: TXT verification record not found`), or DNS lookups for it got no answer on 3 daily checks in a row (`reason` says it could not be checked, `dnsError` has the last DNS error code) |
@@ -1581,7 +1603,7 @@ The token is 32 random bytes, base64url encoded. Only its SHA-256 hash is stored
 
 ### DELETE /reports/:id/share
 
-Revoke the share link. Scope: `account:write`. Returns `204`.
+Revoke the share link of one of your reports. Open to organization viewers too. Scope: `account:write`. Returns `204`.
 
 ### GET /public/reports/:token
 
@@ -1615,7 +1637,7 @@ Update a user. Accessible to the user themselves or admins. Only an admin can ch
 
 ### DELETE /users/:id
 
-Delete a user account. Cascades: revokes all certificates, deletes domains, anonymizes feedback, deletes API keys. The sign-in account (email address, password, authenticators) is deleted shortly after.
+Delete a user account. Cascades: revokes every certificate that is still valid (also one that is being renewed), deletes domains, anonymizes feedback, deletes API keys. The sign-in account (email address, password, authenticators) is deleted shortly after.
 
 Accessible to the user themselves or admins.
 
@@ -1633,7 +1655,7 @@ Rate limits are applied per IP address, per user, and per API key. Limits vary b
 - **Key types**: RSA (min 2048-bit, recommended 4096) or ECDSA (P-256, P-384)
 - **Signature**: Must be self-signed with the corresponding private key
 - **Domains**: CN and/or SANs — all must be verified in your account
-- **Max size**: 10,000 characters
+- **Max size**: 10,000 characters, at most 100 names
 - **Wildcards**: Supported (e.g. `*.example.com`) — requires base domain verification
 
 See [Certificate Flow](./CERTIFICATE_FLOW.md) for CSR generation examples.

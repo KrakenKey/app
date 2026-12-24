@@ -1,3 +1,4 @@
+import { mockManager } from '../billing/limits/account-lock.testing';
 import { FunnelService } from '../funnel/funnel.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -62,9 +63,12 @@ describe('DomainsService', () => {
       create: jest.fn(),
       save: jest.fn(),
       delete: jest.fn(),
-      update: jest.fn(),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
       count: jest.fn().mockResolvedValue(0),
     };
+    Object.assign(mockRepository, {
+      manager: mockManager([Domain, mockRepository]),
+    });
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -244,16 +248,17 @@ describe('DomainsService', () => {
     it('marks domain as verified when TXT record found', async () => {
       mockRepository.findOne.mockResolvedValue({ ...mockDomain });
       mockResolveTxt.mockResolvedValue([[mockDomain.verificationCode]]);
-      mockRepository.save.mockResolvedValue({
-        ...mockDomain,
-        isVerified: true,
-      });
 
       const result = await service.verify(userId, 'domain-uuid-1');
 
       expect(result.isVerified).toBe(true);
-      expect(mockRepository.save).toHaveBeenCalledWith(
-        expect.objectContaining({ verifiedAt: expect.any(Date) }),
+      // Only while the code that was looked up is still the current one
+      expect(mockRepository.update).toHaveBeenCalledWith(
+        {
+          id: mockDomain.id,
+          verificationCode: mockDomain.verificationCode,
+        },
+        { isVerified: true, verifiedAt: expect.any(Date) },
       );
     });
 

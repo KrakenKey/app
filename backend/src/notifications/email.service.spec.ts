@@ -322,6 +322,39 @@ describe('EmailService', () => {
       );
     });
 
+    it('sendCertFailed leaves the retry to the connector when there is one', async () => {
+      await service.sendCertFailed({ ...certCtx, retryBy: 'connector' });
+
+      const { text } = mockSendMail.mock.calls[0][0];
+      expect(text).toMatch(/Your connector requests the certificate again/);
+      expect(text).not.toMatch(/cert retry/);
+    });
+
+    it.each([
+      [undefined, /KrakenKey renews this certificate before then/],
+      ['krakenkey', /KrakenKey renews this certificate before then/],
+      ['connector', /Your connector renews this certificate/],
+      ['paused', /auto-renewal on your account is paused until you confirm/],
+      ['off', /Auto-renewal is off for this certificate/],
+    ] as const)(
+      'sendCertExpiryWarning says who renews the certificate (%s)',
+      async (renewal, text) => {
+        await service.sendCertExpiryWarning({
+          ...certCtx,
+          daysUntilExpiry: 0,
+          renewal,
+        });
+
+        const mail = mockSendMail.mock.calls[0][0];
+        expect(mail.text).toMatch(text);
+        expect(mail.text).toMatch(/expires in less than a day/);
+        // Who has to act is told how
+        expect(/krakenkey cert renew \d+/.test(mail.text)).toBe(
+          renewal === 'paused' || renewal === 'off',
+        );
+      },
+    );
+
     it('sendCertFailed sends correct subject', async () => {
       await service.sendCertFailed({
         ...certCtx,
@@ -585,6 +618,63 @@ describe('EmailService', () => {
       expect(sent().text).toContain('db-01');
       expect(sent().text).toContain('never');
     });
+  });
+
+  it('lists the certificates a connector stopped renewing', async () => {
+    mockUserRepo.findOne.mockResolvedValue({ id: 'u1' });
+    const certificate = {
+      certificateName: 'www.example.com',
+      connectors: ['web-01', 'web-02'],
+    };
+    const ctx = {
+      userId: 'u1',
+      username: 'ann',
+      email: 'ann@example.com',
+      reason: 'you are no longer a member of Acme',
+      certificates: [certificate],
+    };
+    await service.sendConnectorAccessLost(ctx);
+    const [one] = mockSendMail.mock.calls[0] as [
+      { subject: string; text: string },
+    ];
+    expect(one.subject).toBe(
+      'No longer renewed by a connector: www.example.com',
+    );
+    expect(one.text).toContain(
+      'because you are no longer a member of Acme, this certificate can no longer be renewed',
+    );
+    expect(one.text).toContain('web-01, web-02');
+
+    mockSendMail.mockClear();
+    await service.sendConnectorAccessLost({
+      ...ctx,
+      certificates: Array.from({ length: 52 }, () => certificate),
+    });
+    const [many] = mockSendMail.mock.calls[0] as [
+      { subject: string; text: string },
+    ];
+    expect(many.subject).toBe(
+      '52 certificates are no longer renewed by a connector',
+    );
+    expect(many.text).toContain('And 2 more.');
+  });
+
+  it('asks a former member to verify a domain again, with the new code', async () => {
+    mockUserRepo.findOne.mockResolvedValue({ id: 'u1' });
+    await service.sendDomainVerificationFailed({
+      userId: 'u1',
+      username: 'ann',
+      email: 'ann@example.com',
+      hostname: 'example.com',
+      verificationCode: 'krakenkey-site-verification=new',
+      leftOrganization: 'Acme',
+    });
+    const [mail] = mockSendMail.mock.calls[0] as [
+      { subject: string; text: string },
+    ];
+    expect(mail.subject).toBe('Verify your domain again: example.com');
+    expect(mail.text).toContain('no longer a member of Acme');
+    expect(mail.text).toContain('krakenkey-site-verification=new');
   });
 
   describe('content and branding', () => {

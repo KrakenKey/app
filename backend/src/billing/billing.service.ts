@@ -18,8 +18,13 @@ import Stripe from 'stripe';
 import { Subscription } from './entities/subscription.entity';
 import { User } from '../users/entities/user.entity';
 import { Organization } from '../organizations/entities/organization.entity';
-import { Domain } from '../domains/entities/domain.entity';
 import { TlsCrt } from '../certs/tls/entities/tls-crt.entity';
+import {
+  emailConnectorAccessLoss,
+  findConnectorAccessLoss,
+} from '../connectors/connector-access-loss';
+import { removeSharedProbeAssignments } from '../endpoints/shared-probe-assignments';
+import { moveDomainsToOwner } from './dissolution/move-domains';
 import type { OrgDissolutionJobPayload } from './processors/org-dissolution.processor';
 import { EmailService } from '../notifications/email.service';
 import {
@@ -1027,7 +1032,11 @@ export class BillingService {
       ? manager.getRepository(Subscription)
       : this.subscriptionRepository;
 
-    const sub = await repo.findOne({ where: { userId } });
+    const sub = await repo.findOne({
+      where: { userId },
+      // A webhook writing the plan at the same moment waits its turn
+      ...(manager && { lock: { mode: 'pessimistic_write' as const } }),
+    });
     if (!sub) return;
 
     sub.organizationId = organizationId;
@@ -1066,6 +1075,11 @@ export class BillingService {
   /**
    * Queues an org dissolution job. Used by webhook handlers and org deletion.
    * The job handles resource transfer, member cleanup, and org deletion.
+   *
+   * BullMQ ignores a second add() while a job for the organization is
+   * waiting or running, `cancelSubscription` included. So a caller whose
+   * subscription has ended resets the row first: what the job does with the
+   * plan then follows from the row, whichever job runs.
    */
   async queueDissolution(
     organizationId: string,
@@ -1079,6 +1093,7 @@ export class BillingService {
     const jobId = `dissolve-${organizationId}`;
     const previous = await this.dissolutionQueue.getJob(jobId);
     if (previous && (await previous.isFailed())) {
+      cancelSubscription ||= previous.data?.cancelSubscription === true;
       await previous.remove();
       this.logger.warn(
         `Removed failed dissolution job before re-queueing: org=${organizationId} reason=${previous.failedReason}`,
@@ -1107,6 +1122,7 @@ export class BillingService {
     organizationId: string,
     cancelSubscription = false,
   ): Promise<void> {
+    let notify: (() => Promise<void>) | undefined;
     await this.orgRepository.manager.transaction(async (manager) => {
       const org = await manager.findOne(Organization, {
         where: { id: organizationId },
@@ -1123,13 +1139,27 @@ export class BillingService {
         .map((m) => m.id);
 
       if (nonOwnerIds.length > 0) {
+        const losses = await findConnectorAccessLoss(
+          manager,
+          members,
+          'organization_deleted',
+        );
+        notify = () =>
+          emailConnectorAccessLoss(
+            this.orgRepository.manager,
+            this.emailService,
+            losses,
+            {
+              change: 'organization_deleted',
+              organization: org.name,
+              newOwnerId: org.ownerId,
+            },
+          );
+
+        await removeSharedProbeAssignments(manager, nonOwnerIds);
+
         // Transfer all non-owner resources to the org owner
-        await manager
-          .createQueryBuilder()
-          .update(Domain)
-          .set({ userId: org.ownerId })
-          .where('userId IN (:...ids)', { ids: nonOwnerIds })
-          .execute();
+        await moveDomainsToOwner(manager, org.ownerId, nonOwnerIds);
 
         await manager
           .createQueryBuilder()
@@ -1153,6 +1183,8 @@ export class BillingService {
       // Convert org subscription back to owner's personal subscription
       let sub = await manager.findOne(Subscription, {
         where: { organizationId },
+        // A webhook writing the plan at the same moment waits its turn
+        lock: { mode: 'pessimistic_write' },
       });
 
       // A user may hold only one personal subscription
@@ -1178,6 +1210,13 @@ export class BillingService {
           this.logger.log(
             `Replaced owner's inactive subscription: sub=${personalSub.id} with org sub=${sub.id}`,
           );
+        } else if (!isBillingLive(sub)) {
+          // The org's subscription ended after the job was queued.
+          await manager.delete(Subscription, sub.id);
+          this.logger.log(
+            `Dropped ended org subscription: sub=${sub.id} org=${organizationId}, owner keeps sub=${personalSub.id}`,
+          );
+          sub = null;
         } else {
           // Both are still billed. Deleting either row would orphan a
           // subscription that is still billing, so leave it for manual review.
@@ -1213,6 +1252,13 @@ export class BillingService {
         `Organization dissolved: org=${organizationId} owner=${org.ownerId} transferredFrom=${nonOwnerIds.length} members`,
       );
     });
+
+    // The organization is gone; a failed email must not run the job again
+    await notify?.().catch((err: unknown) =>
+      this.logger.error(
+        `Could not email about connectors of organization ${organizationId}: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -1747,22 +1793,26 @@ export class BillingService {
     });
     if (!sub) return;
 
-    // If this is an org subscription, queue dissolution (handles resource
-    // transfer, member cleanup, sub conversion, and org deletion)
+    // The plan ends here, also for an organization: its limits must not wait
+    // for the dissolution job. Only these columns are written, so a job that
+    // moves the row to the owner at the same moment isn't undone.
+    await this.subscriptionRepository.update(sub.id, {
+      plan: 'free',
+      billingInterval: null,
+      status: 'canceled',
+      stripeSubscriptionId: null,
+      currentPeriodEnd: null,
+      cancelAtPeriodEnd: false,
+      pastDueSince: null,
+    });
+
+    // The job moves the members' resources to the owner, frees the members
+    // and deletes the organization
     if (sub.organizationId) {
+      this.logger.log(`Subscription canceled: org=${sub.organizationId}`);
       await this.queueDissolution(sub.organizationId, true);
       return;
     }
-
-    sub.plan = 'free';
-    sub.billingInterval = null;
-    sub.status = 'canceled';
-    sub.stripeSubscriptionId = null;
-    sub.currentPeriodEnd = null;
-    sub.cancelAtPeriodEnd = false;
-    sub.pastDueSince = null;
-
-    await this.subscriptionRepository.save(sub);
     this.logger.log(`Subscription canceled: user=${sub.userId}`);
   }
 

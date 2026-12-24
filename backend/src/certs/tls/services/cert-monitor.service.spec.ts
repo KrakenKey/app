@@ -206,24 +206,16 @@ describe('CertMonitorService', () => {
       expect(mockTlsService.renewInternal).toHaveBeenCalledWith(1);
     });
 
-    it('queries for issued or renewing auto-renew or connector-managed certs expiring within 30 days', async () => {
+    it('queries for all issued or renewing certs expiring within 30 days, whoever renews them', async () => {
       mockRepository.find.mockResolvedValue([]);
 
       await service.checkExpiringCertificates();
 
       expect(mockRepository.find).toHaveBeenCalledWith({
-        where: [
-          {
-            status: In([CertStatus.ISSUED, CertStatus.RENEWING]),
-            autoRenew: true,
-            expiresAt: expect.any(Object), // LessThan(threshold)
-          },
-          {
-            status: In([CertStatus.ISSUED, CertStatus.RENEWING]),
-            managedBy: 'connector',
-            expiresAt: expect.any(Object),
-          },
-        ],
+        where: {
+          status: In([CertStatus.ISSUED, CertStatus.RENEWING]),
+          expiresAt: expect.any(Object), // LessThan(threshold)
+        },
         relations: ['user'],
       });
     });
@@ -314,6 +306,112 @@ describe('CertMonitorService', () => {
         autoRenewalReminderSentAt: expect.any(Date),
       });
       expect(mockUserRepository.save).not.toHaveBeenCalled();
+    });
+
+    describe('certificates nobody renews', () => {
+      const DAY = 24 * 60 * 60 * 1000;
+      const inDays = (n: number) => new Date(Date.now() + n * DAY + 60_000);
+      let email: Record<string, jest.Mock>;
+      beforeEach(() => {
+        email = module.get(EmailService);
+        mockAlerts.emit.mockClear();
+      });
+
+      it('warns when the free owner has not confirmed auto-renewal, and does not renew', async () => {
+        const user = {
+          ...mockUser,
+          autoRenewalConfirmedAt: null,
+          autoRenewalReminderSentAt: new Date(Date.now() - 5 * DAY),
+        };
+        mockRepository.find.mockResolvedValue([{ ...expiringCert, user }]);
+
+        await service.checkExpiringCertificates();
+
+        expect(email.sendAutoRenewalPaused).not.toHaveBeenCalled();
+        expect(email.sendCertExpiryWarning).toHaveBeenCalledTimes(1);
+        expect(email.sendCertExpiryWarning).toHaveBeenCalledWith(
+          expect.objectContaining({ certId: 1, renewal: 'paused' }),
+        );
+        expect(mockAlerts.emit).toHaveBeenCalledTimes(1);
+        expect(mockTlsService.renewInternal).not.toHaveBeenCalled();
+      });
+
+      it('sends one email on the day of the paused reminder, and the alert', async () => {
+        const user = { ...mockUser, autoRenewalConfirmedAt: null };
+        mockRepository.find.mockResolvedValue([
+          { ...expiringCert, user },
+          { ...expiringCert, id: 2, user },
+        ]);
+
+        await service.checkExpiringCertificates();
+
+        expect(email.sendAutoRenewalPaused).toHaveBeenCalledTimes(1);
+        expect(email.sendCertExpiryWarning).not.toHaveBeenCalled();
+        expect(mockAlerts.emit).toHaveBeenCalledTimes(2);
+      });
+
+      it('warns when auto-renewal is off, on some of the days, and does not renew', async () => {
+        module
+          .get<Record<string, jest.Mock>>(BillingService)
+          .resolveUserTier.mockResolvedValue('pro');
+        const days = [31, 30, 29, 15, 14, 13, 7, 6, 3, 2, 1, 0];
+        mockRepository.find.mockResolvedValue(
+          days.map((n) => ({
+            ...expiringCert,
+            id: 100 + n,
+            autoRenew: false,
+            expiresAt: inDays(n),
+          })),
+        );
+
+        await service.checkExpiringCertificates();
+
+        expect(
+          email.sendCertExpiryWarning.mock.calls.map(([c]) => [
+            c.certId - 100,
+            c.renewal,
+          ]),
+        ).toEqual([30, 14, 7, 3, 2, 1, 0].map((n) => [n, 'off']));
+        expect(mockAlerts.emit).toHaveBeenCalledTimes(7);
+        expect(mockTlsService.renewInternal).not.toHaveBeenCalled();
+        // They may expire on purpose, so they don't set the expiry gauge
+        expect(
+          module.get<any>(MetricsService).certExpiryDays.set,
+        ).not.toHaveBeenCalled();
+      });
+
+      it('stops warning once a certificate has expired', async () => {
+        const expired = {
+          ...expiringCert,
+          expiresAt: new Date(Date.now() - 1000),
+        };
+        mockRepository.find.mockResolvedValue([
+          { ...expired, id: 1, autoRenew: false },
+          { ...expired, id: 2, managedBy: 'connector' },
+          { ...expired, id: 3 },
+        ]);
+
+        await service.checkExpiringCertificates();
+
+        expect(email.sendCertExpiryWarning).not.toHaveBeenCalled();
+        expect(mockAlerts.emit).not.toHaveBeenCalled();
+        // KrakenKey still tries to replace the one it renews
+        expect(mockTlsService.renewInternal.mock.calls).toEqual([[3]]);
+      });
+
+      it('says that a renewal is on its way when one is already running', async () => {
+        mockRepository.find.mockResolvedValue([
+          {
+            ...expiringCert,
+            autoRenew: false,
+            status: CertStatus.RENEWING,
+          },
+        ]);
+        await service.checkExpiringCertificates();
+        expect(email.sendCertExpiryWarning).toHaveBeenCalledWith(
+          expect.objectContaining({ renewal: 'krakenkey' }),
+        );
+      });
     });
 
     it('handles no expiring certs', async () => {

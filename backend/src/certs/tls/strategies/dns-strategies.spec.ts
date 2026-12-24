@@ -216,6 +216,25 @@ describe('CloudflareDnsStrategy', () => {
     ]);
   });
 
+  it('takes a value that is already published as published', async () => {
+    // Left by an interrupted order that the CA hands out again
+    const create = jest.spyOn(fake.client.dns.records, 'create');
+    const refuse = (code: number) =>
+      create.mockImplementationOnce(() => {
+        throw Object.assign(new Error('400'), { errors: [{ code }] });
+      });
+
+    refuse(81058);
+    await expect(
+      strategy.createRecord('_acme-challenge.example.com', 'token-1'),
+    ).resolves.toBeUndefined();
+
+    refuse(1004);
+    await expect(
+      strategy.createRecord('_acme-challenge.example.com', 'token-1'),
+    ).rejects.toThrow('400');
+  });
+
   it('matches a value Cloudflare returns in quotes', async () => {
     fake.add(`example-com.${AUTH_ZONE}`, '"token-1"');
     fake.add(`example-com.${AUTH_ZONE}`, '"other"');

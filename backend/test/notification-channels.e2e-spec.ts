@@ -109,6 +109,7 @@ describe('Notification channels (e2e)', () => {
           {
             findOne: async () => ({ id: MOCK_USER.userId }),
             manager: {
+              getRepository: () => ({ findOne: async () => null }),
               transaction: (cb: (m: unknown) => unknown) =>
                 cb({ query: async () => [], getRepository: () => repo }),
             },

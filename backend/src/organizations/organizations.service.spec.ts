@@ -13,6 +13,8 @@ import { OrganizationsService } from './organizations.service';
 import { Organization } from './entities/organization.entity';
 import { OrganizationInvitation } from './entities/organization-invitation.entity';
 import { EmailService } from '../notifications/email.service';
+import { AlertsService } from '../notifications/channels/alerts.service';
+import { OrganizationImpactService } from './organization-impact.service';
 import { FunnelService } from '../funnel/funnel.service';
 import { User } from '../users/entities/user.entity';
 import { BillingService } from '../billing/billing.service';
@@ -31,6 +33,7 @@ describe('OrganizationsService', () => {
   let mockInvRepo: Record<string, jest.Mock>;
   let mockEmail: { isConfigured: boolean; sendOrgInvitation: jest.Mock };
   let mockFunnel: { carryFirstPaid: jest.Mock };
+  let mockImpact: { describe: jest.Mock };
 
   const ownerId = 'user-owner';
   const orgId = 'org-1';
@@ -39,7 +42,14 @@ describe('OrganizationsService', () => {
     const mockManager = {
       create: jest.fn(),
       save: jest.fn(),
-      update: jest.fn(),
+      // Inside a transaction: the same users and organizations
+      update: jest.fn((entity: unknown, ...args: unknown[]) =>
+        entity === User ? mockUserRepo.update(...args) : undefined,
+      ),
+      findOne: jest.fn((entity: unknown, opts: unknown) =>
+        (entity === Organization ? mockOrgRepo : mockUserRepo).findOne(opts),
+      ),
+      find: jest.fn().mockResolvedValue([]),
     };
 
     mockOrgRepo = {
@@ -62,6 +72,7 @@ describe('OrganizationsService', () => {
       convertToOrgSubscription: jest.fn(),
       getSubscription: jest.fn(),
       queueDissolution: jest.fn(),
+      expireOpenCheckouts: jest.fn().mockResolvedValue(undefined),
     };
 
     mockInvRepo = {
@@ -106,6 +117,11 @@ describe('OrganizationsService', () => {
         },
         { provide: EmailService, useValue: mockEmail },
         { provide: FunnelService, useValue: mockFunnel },
+        { provide: AlertsService, useValue: { emit: jest.fn() } },
+        {
+          provide: OrganizationImpactService,
+          useValue: (mockImpact = { describe: jest.fn() }),
+        },
       ],
     }).compile();
 
@@ -522,6 +538,37 @@ describe('OrganizationsService', () => {
       ).rejects.toThrow(ConflictException);
     });
 
+    it('gives the same answer for another organization and a paid plan', async () => {
+      mockUserRepo.findOne.mockReset().mockResolvedValue({
+        id: ownerId,
+        organizationId: orgId,
+        role: 'owner',
+      });
+      const refusal = (organizationId: string | null, plan: string) => {
+        mockUserRepo.find.mockResolvedValueOnce([
+          { id: 'target', organizationId, role: null },
+        ]);
+        mockBillingService.getSubscription.mockResolvedValue({
+          plan,
+          status: 'active',
+          cancelAtPeriodEnd: false,
+        });
+        return service
+          .inviteMember(orgId, ownerId, 'someone@example.com', 'member')
+          .catch((err: ConflictException) => err.getResponse());
+      };
+
+      const answers = [
+        await refusal('other-org', 'free'),
+        await refusal(null, 'pro'),
+        await refusal(null, 'business'),
+      ];
+
+      expect(answers[0]).toMatchObject({ statusCode: 409 });
+      expect(answers[1]).toEqual(answers[0]);
+      expect(answers[2]).toEqual(answers[0]);
+    });
+
     it('should throw if target is past_due within the grace period', async () => {
       mockUserRepo.find.mockResolvedValueOnce([
         {
@@ -597,6 +644,32 @@ describe('OrganizationsService', () => {
         expiresAt: expect.anything(),
       });
       expect(mockInvRepo.delete).toHaveBeenCalledWith({ userId: invitee });
+    });
+
+    it("closes the user's open checkouts once they have joined", async () => {
+      mockInvRepo.findOne.mockResolvedValue(pending());
+      const join = mockPlanLimits.addMemberWithinLimit.getMockImplementation()!;
+      mockPlanLimits.addMemberWithinLimit.mockImplementation(
+        async (...args: unknown[]) => {
+          await join(...args);
+          expect(mockBillingService.expireOpenCheckouts).not.toHaveBeenCalled();
+        },
+      );
+
+      await service.acceptInvitation(invitee, token);
+
+      expect(mockBillingService.expireOpenCheckouts.mock.calls).toEqual([
+        [invitee],
+      ]);
+    });
+
+    it('closes no checkouts when joining fails', async () => {
+      mockInvRepo.findOne.mockResolvedValue(pending());
+      mockUserRepo.update.mockResolvedValue({ affected: 0 });
+      await expect(service.acceptInvitation(invitee, token)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(mockBillingService.expireOpenCheckouts).not.toHaveBeenCalled();
     });
 
     it('404s for an unknown or expired token, or another user', async () => {
@@ -946,6 +1019,46 @@ describe('OrganizationsService', () => {
         organizationId: null,
         role: null,
       });
+    });
+  });
+
+  describe('changeImpact', () => {
+    const as = (id: string, role: string, organizationId = orgId) => {
+      mockUserRepo.findOne.mockResolvedValue({ id, organizationId, role });
+      mockOrgRepo.findOne.mockResolvedValue({ id: orgId, status: 'active' });
+      mockImpact.describe.mockResolvedValue('impact');
+    };
+
+    it('lets a member ask about leaving, but not about someone else', async () => {
+      as('viewer', 'viewer');
+      await expect(
+        service.changeImpact(orgId, 'viewer', 'member_leaves', 'viewer'),
+      ).resolves.toBe('impact');
+      await expect(
+        service.changeImpact(orgId, 'viewer', 'member_leaves', 'other'),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('lets an admin ask about a member, and only the owner about deleting', async () => {
+      as('admin', 'admin');
+      await expect(
+        service.changeImpact(orgId, 'admin', 'member_leaves', 'other'),
+      ).resolves.toBe('impact');
+      await expect(
+        service.changeImpact(orgId, 'admin', 'organization_deleted'),
+      ).rejects.toThrow(ForbiddenException);
+      as(ownerId, 'owner');
+      await expect(
+        service.changeImpact(orgId, ownerId, 'organization_deleted'),
+      ).resolves.toBe('impact');
+    });
+
+    it('answers 404 to anyone outside the organization', async () => {
+      as('stranger', 'owner', 'other-org');
+      await expect(
+        service.changeImpact(orgId, 'stranger', 'organization_deleted'),
+      ).rejects.toThrow(NotFoundException);
+      expect(mockImpact.describe).not.toHaveBeenCalled();
     });
   });
 

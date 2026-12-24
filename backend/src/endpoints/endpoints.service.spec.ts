@@ -1,3 +1,4 @@
+import { mockManager } from '../billing/limits/account-lock.testing';
 import { FunnelService } from '../funnel/funnel.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -53,6 +54,7 @@ describe('EndpointsService', () => {
     };
 
     hostedRegionRepo = {
+      find: jest.fn().mockResolvedValue([]),
       findOne: jest.fn(),
       create: jest.fn((dto) => ({
         id: 'ehr-uuid-1',
@@ -68,6 +70,14 @@ describe('EndpointsService', () => {
         getRawMany: jest.fn().mockResolvedValue([]),
       }),
     };
+
+    Object.assign(endpointRepo, {
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      manager: mockManager(
+        [Endpoint, endpointRepo],
+        [EndpointHostedRegion, hostedRegionRepo],
+      ),
+    });
 
     scanResultRepo = {
       findAndCount: jest.fn().mockResolvedValue([[], 0]),
@@ -259,14 +269,16 @@ describe('EndpointsService', () => {
 
   describe('update', () => {
     it('should update an endpoint', async () => {
-      endpointRepo.findOne.mockResolvedValue({ ...mockEndpoint });
-      endpointRepo.save.mockImplementation((e) => Promise.resolve(e));
+      endpointRepo.findOne.mockResolvedValue(mockEndpoint);
 
-      const result = await service.update('ep-uuid-1', userId, {
+      await expect(
+        service.update('ep-uuid-1', userId, { label: 'New Label' }),
+      ).resolves.toEqual(mockEndpoint);
+
+      // Only what was sent
+      expect(endpointRepo.update).toHaveBeenCalledWith('ep-uuid-1', {
         label: 'New Label',
       });
-
-      expect(result.label).toBe('New Label');
     });
   });
 
@@ -360,7 +372,6 @@ describe('EndpointsService', () => {
   describe('addHostedRegion', () => {
     it('allows one hosted endpoint on the free plan', async () => {
       endpointRepo.findOne.mockResolvedValue(mockEndpoint);
-      hostedRegionRepo.findOne.mockResolvedValue(null);
 
       await expect(
         service.addHostedRegion('ep-uuid-1', userId, 'us-east-1'),
@@ -370,7 +381,6 @@ describe('EndpointsService', () => {
     it('should allow for business plan users', async () => {
       endpointRepo.findOne.mockResolvedValue(mockEndpoint);
       billingService.resolveUserTier.mockResolvedValue('business');
-      hostedRegionRepo.findOne.mockResolvedValue(null);
 
       const result = await service.addHostedRegion(
         'ep-uuid-1',
@@ -390,7 +400,7 @@ describe('EndpointsService', () => {
         region: 'us-east-1',
         createdAt: new Date(),
       };
-      hostedRegionRepo.findOne.mockResolvedValue(existingRegion);
+      hostedRegionRepo.find.mockResolvedValue([existingRegion]);
 
       const result = await service.addHostedRegion(
         'ep-uuid-1',
@@ -449,12 +459,13 @@ describe('EndpointsService', () => {
           ),
         ),
       }));
-      hostedRegionRepo.findOne.mockImplementation(
-        ({ where }: { where: { endpointId: string; region: string } }) =>
+      hostedRegionRepo.find.mockImplementation(
+        ({ where }: { where: { endpointId: string } }) =>
           Promise.resolve(
-            state.get(where.endpointId)?.includes(where.region)
-              ? { endpointId: where.endpointId, region: where.region }
-              : null,
+            state.get(where.endpointId)!.map((region) => ({
+              endpointId: where.endpointId,
+              region,
+            })),
           ),
       );
       hostedRegionRepo.save.mockImplementation(

@@ -8,6 +8,7 @@ import type {
   ApiKeyExpiredUseContext,
   OrgInvitationContext,
   DeployFailedContext,
+  ConnectorAccessLostContext,
   ConnectorStaleContext,
   PaymentFailedContext,
 } from '../email.service';
@@ -319,12 +320,32 @@ export function certRenewedTemplate(
   );
 }
 
+/** What the owner of an expiring certificate has to do, if anything. */
+function expiryAdvice(ctx: CertEmailContext): string {
+  const renewNow = `renew it from the dashboard or run \`krakenkey cert renew ${ctx.certId}\``;
+  switch (ctx.renewal) {
+    case 'connector':
+      return "Your connector renews this certificate, and normally does so well before this point. Check that it is running and that the dashboard doesn't show an error for it.";
+    case 'paused':
+      return `KrakenKey won't renew this certificate: auto-renewal on your account is paused until you confirm it in the dashboard. Confirm it there, or ${renewNow}.`;
+    case 'off':
+      return `Auto-renewal is off for this certificate, so KrakenKey won't renew it. If you still use it, ${renewNow}.`;
+    default:
+      return "KrakenKey renews this certificate before then and you don't need to do anything. If the renewal fails, we'll email you.";
+  }
+}
+
 export function certExpiryWarningTemplate(
   ctx: CertEmailContext,
   brand: EmailBranding,
 ): EmailContent {
   const days = ctx.daysUntilExpiry ?? 0;
-  const when = days === 1 ? 'tomorrow' : `in ${days} days`;
+  const when =
+    days < 1
+      ? 'in less than a day'
+      : days === 1
+        ? 'tomorrow'
+        : `in ${days} days`;
   return render(
     {
       tone: 'warning',
@@ -336,9 +357,7 @@ export function certExpiryWarningTemplate(
           `Hi ${ctx.username}, your TLS certificate expires ${when}. Once it expires, browsers and API clients will refuse to connect.`,
         ),
         certRows(ctx, 'Expires'),
-        para(
-          `If auto-renewal is on for this certificate, KrakenKey renews it before then and you don't need to do anything. Otherwise, renew it from the dashboard or run \`krakenkey cert renew ${ctx.certId}\`.`,
-        ),
+        para(expiryAdvice(ctx)),
         button('Review certificate', `${brand.appUrl}/dashboard/certificates`),
       ],
       reason: CERT_REASON,
@@ -352,12 +371,15 @@ export function certFailedTemplate(
   ctx: CertEmailContext,
   brand: EmailBranding,
 ): EmailContent {
+  const connector = ctx.retryBy === 'connector';
   return render(
     {
       tone: 'danger',
       label: 'Issuance failed',
       title: `We couldn't issue a certificate for ${ctx.commonName}`,
-      preheader: 'Automatic retries didn’t succeed. Check DNS, then retry.',
+      preheader: connector
+        ? 'Automatic retries didn’t succeed. Check DNS.'
+        : 'Automatic retries didn’t succeed. Check DNS, then retry.',
       blocks: [
         para(
           `Hi ${ctx.username}, we tried several times to issue your TLS certificate and each attempt failed.`,
@@ -368,10 +390,12 @@ export function certFailedTemplate(
           ['Error', ctx.errorMessage, true],
         ),
         para(
-          `Check that the \`_acme-challenge\` CNAME record for this domain is still in place, then retry from the dashboard or run \`krakenkey cert retry ${ctx.certId}\`.`,
+          connector
+            ? 'Check that the `_acme-challenge` CNAME record for this domain is still in place. Your connector requests the certificate again on its own, on one of its next checks.'
+            : `Check that the \`_acme-challenge\` CNAME record for this domain is still in place, then retry from the dashboard or run \`krakenkey cert retry ${ctx.certId}\`.`,
         ),
         button(
-          'Retry from dashboard',
+          connector ? 'Review certificate' : 'Retry from dashboard',
           `${brand.appUrl}/dashboard/certificates`,
         ),
       ],
@@ -501,6 +525,37 @@ export function domainVerificationFailedTemplate(
   ctx: DomainVerificationFailedContext,
   brand: EmailBranding,
 ): EmailContent {
+  if (ctx.leftOrganization) {
+    return render(
+      {
+        tone: 'warning',
+        label: 'Verification needed',
+        title: `Verify ${ctx.hostname} again`,
+        preheader:
+          'You left an organization. Your certificates for this domain will not renew until it is verified again.',
+        blocks: [
+          para(
+            `Hi ${ctx.username}, you are no longer a member of ${ctx.leftOrganization}. The domain ${ctx.hostname} stays in your account, but you have to show again that you control it, with a new TXT record.`,
+          ),
+          para(
+            'Your existing certificates keep working. They are not renewed, and you cannot request new ones for this domain, until it is verified again.',
+          ),
+          details(
+            ['Domain', ctx.hostname, true],
+            ['Record type', 'TXT'],
+            ['New value', ctx.verificationCode, true],
+          ),
+          para(
+            'Replace the old record in your DNS with the new value, then verify the domain. If the domain is not yours to manage any more, delete it from your account.',
+          ),
+          button('Go to domains', `${brand.appUrl}/dashboard/domains`),
+        ],
+        reason: ACCOUNT_REASON,
+        manageable: true,
+      },
+      brand,
+    );
+  }
   if (ctx.dnsError) {
     const days = ctx.failedChecks ?? 3;
     return render(
@@ -848,6 +903,48 @@ export function deployFailedTemplate(
         button('View certificates', `${brand.appUrl}/dashboard/certificates`),
       ],
       reason: CONNECTOR_REASON,
+      manageable: true,
+    },
+    brand,
+  );
+}
+
+/** Certificates listed in one connector access email. */
+const MAX_LOST_CERTIFICATES = 50;
+
+export function connectorAccessLostTemplate(
+  ctx: ConnectorAccessLostContext,
+  brand: EmailBranding,
+): EmailContent {
+  const one = ctx.certificates.length === 1;
+  const more = ctx.certificates.length - MAX_LOST_CERTIFICATES;
+  return render(
+    {
+      tone: 'warning',
+      label: 'Renewal stopped',
+      title: one
+        ? 'A certificate is no longer renewed by its connector'
+        : `${ctx.certificates.length} certificates are no longer renewed by their connectors`,
+      preheader: 'Set up another connector for them before they expire.',
+      blocks: [
+        para(
+          `Hi ${ctx.username}, because ${ctx.reason}, ${one ? 'this certificate can no longer be renewed by the connector that managed it' : 'these certificates can no longer be renewed by the connectors that managed them'}:`,
+        ),
+        ...ctx.certificates
+          .slice(0, MAX_LOST_CERTIFICATES)
+          .map((c) =>
+            details(
+              ['Certificate', c.certificateName, true],
+              ['Connector', c.connectors.join(', ')],
+            ),
+          ),
+        ...(more > 0 ? [para(`And ${more} more.`)] : []),
+        para(
+          `${one ? 'It stays' : 'They stay'} valid until ${one ? 'it expires' : 'they expire'}. To keep ${one ? 'it' : 'them'} renewed, add ${one ? 'it' : 'them'} to a connector in your account.`,
+        ),
+        button('View certificates', `${brand.appUrl}/dashboard/certificates`),
+      ],
+      reason: ACCOUNT_REASON,
       manageable: true,
     },
     brand,

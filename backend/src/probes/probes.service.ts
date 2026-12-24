@@ -72,6 +72,17 @@ export const PREVIOUS_RESULTS_SQL = `
 /** An endpoint's SNI as probes scan it: its own, or its host. */
 const SNI_MATCH = `COALESCE(NULLIF(e.sni, ''), e.host) = :sni`;
 
+/**
+ * Endpoints a connected probe may scan: its owner's, and those of the other
+ * members of the owner's organization. They can assign the probe to their
+ * endpoints too, and only assigned endpoints are scanned.
+ */
+const SHARES_PROBE = `e."userId" IN (
+  SELECT member.id FROM "user" owner
+  JOIN "user" member ON member.id = owner.id
+    OR member."organizationId" = owner."organizationId"
+  WHERE owner.id = :probeOwnerId)`;
+
 /** How long an on-demand scan request keeps `scanNow` set for probes. */
 const SCAN_NOW_WINDOW_MS = 5 * 60 * 1000;
 
@@ -556,7 +567,7 @@ export class ProbesService {
     const endpoints = await this.endpointRepo
       .createQueryBuilder('e')
       .innerJoin(EndpointProbeAssignment, 'epa', 'epa."endpointId" = e.id')
-      .where('e."userId" = :userId', { userId })
+      .where(SHARES_PROBE, { probeOwnerId: userId })
       .andWhere('e."isActive" = true')
       .andWhere('epa."probeId" = :probeId', { probeId })
       .getMany();
@@ -574,7 +585,8 @@ export class ProbesService {
   /**
    * Resolve scan result to one or more endpoints.
    * Hosted mode can match multiple users' endpoints for the same host:port.
-   * Connected mode matches exactly one (the user's).
+   * Connected mode matches endpoints assigned to the probe, which can be
+   * the same host:port for several members of an organization.
    */
   private async resolveEndpoints(
     result: ScanResultDto,
@@ -589,18 +601,17 @@ export class ProbesService {
     if (port < 1 || port > 65535) return [];
     if (cleanScanText(host) !== host || cleanScanText(sni) !== sni) return [];
 
-    // A connected probe's results count only for the owner's endpoints
-    // that are assigned to this probe
+    // A connected probe's results count only for the endpoints of its owner,
+    // or the owner's organization, that are assigned to this probe
     if (probeMode === 'connected' && probe.userId) {
-      const ep = await this.endpointRepo
+      return this.endpointRepo
         .createQueryBuilder('e')
         .innerJoin(EndpointProbeAssignment, 'epa', 'epa."endpointId" = e.id')
-        .where('e."userId" = :userId', { userId: probe.userId })
+        .where(SHARES_PROBE, { probeOwnerId: probe.userId })
         .andWhere('e.host = :host AND e.port = :port', { host, port })
         .andWhere(SNI_MATCH, { sni })
         .andWhere('epa."probeId" = :probeId', { probeId: probe.id })
-        .getOne();
-      return ep ? [ep] : [];
+        .getMany();
     }
 
     // A hosted probe's results count for endpoints with a hosted region

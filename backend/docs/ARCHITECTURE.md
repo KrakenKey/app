@@ -261,14 +261,16 @@ CertIssuerConsumer.process()
 
 ```
 CertMonitorService (daily 06:00 UTC)
-  ├─ Query: status=issued, autoRenew=true, expiring within window
+  ├─ Query: status=issued or renewing, expiring within window
   ├─ Filter by user tier (free: 10 days, paid: 30 days)
-  ├─ For each cert: TlsService.renewInternal()
+  ├─ Send expiry warning emails and alerts, whoever renews the certificate
+  ├─ For each cert KrakenKey renews: TlsService.renewInternal()
   │  ├─ Claim: UPDATE ... SET status 'renewing', renewalQueuedAt now WHERE status 'issued'
   │  └─ startQueuedRenewals(): under a per-account advisory lock, start waiting
   │     renewals oldest first while the account has concurrent pending room
   │     (clear renewalQueuedAt, enqueue tlsCertRenewal BullMQ job)
-  └─ Send expiry warning emails
+  └─ Not renewed: managed by a connector, autoRenew off, or free plan without
+     a current auto-renewal confirmation
 
 Waiting renewals also start when any issuance or renewal job ends, and from
 RenewalQueueService's sweep every minute.
@@ -283,7 +285,7 @@ OrganizationsService.delete()
         │
         ▼
 OrgDissolutionProcessor.process()
-  ├─ Transfer non-owner member resources to owner
+  ├─ Transfer non-owner member resources to owner (merging domains with the same hostname)
   ├─ Clear member org associations
   ├─ Convert org subscription → personal subscription
   └─ Delete organization record
@@ -302,12 +304,13 @@ OrgDissolutionProcessor.process()
 | `ChallengeRecordSweeperService` | `50 * * * *` | hourly | Remove ACME challenge TXT values left in the auth zone (key authorization shape, at least an hour old, not at the record of a certificate in flight); at most 100 records a run |
 | `ActivationReminderService` | `0 10 * * *` | 10:00 UTC | Remind users who haven't added a domain after a day |
 | `AwsMarketplaceReconciler` | `25 * * * *` | hourly | Re-check pending and active AWS Marketplace licenses with `GetEntitlements`; warn about entitled licenses never linked; delete expired registrations. Runs with or without `KK_AWS_MARKETPLACE_ENABLED` (needs `KK_AWS_MARKETPLACE_ROLE_ARN` when the flag is off) |
-| `RenewalQueueService` | `* * * * *` | every minute | Recover certificates stuck in flight with no live job (after 30 minutes), then start renewals waiting for a concurrent pending slot |
+| `DissolutionRecoveryService` | `35 * * * *` | hourly | Queue the dissolution again for organizations still in `dissolving` whose job failed an hour or more ago or is gone |
+| `RenewalQueueService` | `* * * * *` | every minute | Recover certificates stuck in flight with no live job (after 30 minutes), finish revocations that were interrupted, then start renewals waiting for a concurrent pending slot |
 | `FunnelJobsService` | `*/5 * * * *` | every 5 minutes | Refresh the `funnel_users` gauges, and record accounts' first paid plan from active paid subscriptions |
 | `FunnelJobsService` | `45 4 * * *` | 04:45 UTC | Delete `funnel_events` rows older than 400 days |
 | `FunnelJobsService` | `30 7 * * 1` | Mondays 07:30 UTC | Email the digest of recent sign-ups to `KK_OPS_NOTIFY_EMAIL`, if set |
 
-**Several API processes**: during a blue/green deploy, or with more than one replica, every process fires every `@Cron`. The jobs above that send email or alerts or renew (`DomainMonitorService`, both `CertMonitorService` jobs, `AriMonitorService`, `ActivationReminderService`, `AwsMarketplaceReconciler`, the `FunnelJobsService` digest), the `funnel_events` cleanup and `ChallengeRecordSweeperService` run through `ScheduledJobLock` (`common/scheduling/`): the first process to `SET cron-lock:<job>:<start of the UTC hour> NX EX 1800` in Redis runs the job and the others skip it. If Redis is unreachable the job runs anyway, as before. On shutdown, Nest runs every `onModuleDestroy`, then every `beforeApplicationShutdown` (the lock's may run before `@nestjs/schedule` stops its timers), then closes the database and BullMQ in `onApplicationShutdown`. So the lock stops claiming runs in `onModuleDestroy` (a cron firing later runs nothing; the new container runs it), waits up to 45 seconds, under the 60 second stop grace period, in `beforeApplicationShutdown` for runs it already claimed, and disconnects Redis in `onApplicationShutdown`. `AriMonitorService` and `ChallengeRecordSweeperService` also skip an hourly run while their previous one is still going. `RenewalQueueService` needs no lock: starting a renewal is a conditional update under a per-account advisory lock. Neither do the five-minute funnel jobs: the gauges are per process, and a first payment is recorded only by the process whose conditional update sets it. The other jobs are safe to run twice (purges, cleanup, atomic claims).
+**Several API processes**: during a blue/green deploy, or with more than one replica, every process fires every `@Cron`. The jobs above that send email or alerts or renew (`DomainMonitorService`, both `CertMonitorService` jobs, `AriMonitorService`, `ActivationReminderService`, `AwsMarketplaceReconciler`, `DissolutionRecoveryService`, the `FunnelJobsService` digest), the `funnel_events` cleanup and `ChallengeRecordSweeperService` run through `ScheduledJobLock` (`common/scheduling/`): the first process to `SET cron-lock:<job>:<start of the UTC hour> NX EX 1800` in Redis runs the job and the others skip it. If Redis is unreachable the job runs anyway, as before. On shutdown, Nest runs every `onModuleDestroy`, then every `beforeApplicationShutdown` (the lock's may run before `@nestjs/schedule` stops its timers), then closes the database and BullMQ in `onApplicationShutdown`. So the lock stops claiming runs in `onModuleDestroy` (a cron firing later runs nothing; the new container runs it), waits up to 45 seconds, under the 60 second stop grace period, in `beforeApplicationShutdown` for runs it already claimed, and disconnects Redis in `onApplicationShutdown`. `AriMonitorService` and `ChallengeRecordSweeperService` also skip an hourly run while their previous one is still going. `RenewalQueueService` needs no lock: starting a renewal is a conditional update under a per-account advisory lock. Neither do the five-minute funnel jobs: the gauges are per process, and a first payment is recorded only by the process whose conditional update sets it. The other jobs are safe to run twice (purges, cleanup, atomic claims).
 
 **Ordering**: Domain re-verification runs at 2AM so revoked domains block cert operations before the 6AM cert monitor runs.
 

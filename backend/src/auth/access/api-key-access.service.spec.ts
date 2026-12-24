@@ -205,11 +205,18 @@ describe('ApiKeyAccessService', () => {
       ).rejects.toThrow(NotFoundException);
     });
 
-    it('does not limit domains or endpoints', async () => {
+    it('sees domains and endpoints but cannot change them', () => {
       expect(service.filterDomains(user, domains)).toHaveLength(2);
-      await expect(
-        service.assertCanMonitorHost(user, 'anything.net'),
-      ).resolves.toBeUndefined();
+      expect(() => service.assertCanChange(user, 'domains')).toThrow(
+        'This API key is limited to specific certificates and cannot change domains.',
+      );
+      expect(() =>
+        service.assertCanChange(
+          key({ allowedCertIds: [2], allowedDomainIds: ['dom-ex'] }),
+          'domains',
+        ),
+      ).not.toThrow();
+      expect(() => service.assertCanChange(key(), 'domains')).not.toThrow();
     });
   });
 

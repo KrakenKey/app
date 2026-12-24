@@ -8,6 +8,7 @@ import { BillingService } from './billing.service';
 import { BillingController } from './billing.controller';
 import { SubscriptionTierResolver } from './services/subscription-tier-resolver.service';
 import { OrgDissolutionProcessor } from './processors/org-dissolution.processor';
+import { DissolutionRecoveryService } from './dissolution/dissolution-recovery.service';
 import { MarketplaceOperation } from './marketplace/entities/marketplace-operation.entity';
 import { MarketplaceConfig } from './marketplace/marketplace.config';
 import { MarketplaceController } from './marketplace/marketplace.controller';
@@ -51,6 +52,7 @@ import { GithubOidcTrust } from '../auth/entities/github-oidc-trust.entity';
     BillingService,
     SubscriptionTierResolver,
     OrgDissolutionProcessor,
+    DissolutionRecoveryService,
     MarketplaceConfig,
     MarketplaceFulfillmentClient,
     MarketplaceWebhookVerifier,

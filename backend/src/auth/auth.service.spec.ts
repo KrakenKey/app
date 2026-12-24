@@ -1,3 +1,4 @@
+import { mockManager } from '../billing/limits/account-lock.testing';
 import { FunnelService } from '../funnel/funnel.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
@@ -69,6 +70,9 @@ describe('AuthService', () => {
       update: jest.fn().mockResolvedValue({ affected: 1 }),
       count: jest.fn().mockResolvedValue(0),
     };
+    Object.assign(mockUserApiKeyRepo, {
+      manager: mockManager([UserApiKey, mockUserApiKeyRepo]),
+    });
     mockUserRepo = {
       findOne: jest.fn(),
       findOneBy: jest.fn(),

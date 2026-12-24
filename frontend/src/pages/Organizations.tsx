@@ -27,7 +27,8 @@ import {
   PLAN_LABELS,
   canHaveOrganization,
 } from '@krakenkey/shared';
-import type { OrgRole } from '@krakenkey/shared';
+import type { OrgChangeImpact, OrgRole } from '@krakenkey/shared';
+import { OrgChangeImpactNote } from '../components/OrgChangeImpactNote';
 import { Card, CardHeader } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
@@ -127,6 +128,9 @@ export default function Organizations() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const [deleteImpact, setDeleteImpact] = useState<OrgChangeImpact | null>(
+    null,
+  );
 
   // Per-member actions
   const removingIds = useActionSet<string>();
@@ -255,16 +259,21 @@ export default function Organizations() {
   async function handleRemove(memberId: string, memberName: string) {
     if (!org) return;
     const leaving = memberId === user?.id;
+    const impact = await orgService
+      .fetchChangeImpact(org.id, 'member_leaves', memberId)
+      .catch(() => null);
     const ok = await confirm({
       title: leaving ? 'Leave organization?' : 'Remove member?',
       body: leaving ? (
         <>
           You lose access to <strong className="text-text">{org.name}</strong>.
+          <OrgChangeImpactNote impact={impact} who="you" />
         </>
       ) : (
         <>
           Remove <strong className="text-text">{memberName}</strong> from{' '}
           <strong className="text-text">{org.name}</strong>?
+          <OrgChangeImpactNote impact={impact} who={memberName} />
         </>
       ),
       confirmLabel: leaving ? 'Leave organization' : 'Remove member',
@@ -333,6 +342,19 @@ export default function Organizations() {
     }
   }
 
+  async function openDelete() {
+    if (!org) return;
+    setDeleteImpact(null);
+    setDeleteOpen(true);
+    try {
+      setDeleteImpact(
+        await orgService.fetchChangeImpact(org.id, 'organization_deleted'),
+      );
+    } catch {
+      // The general text in the dialog still applies
+    }
+  }
+
   async function handleDeleteOrg(e: React.SyntheticEvent) {
     e.preventDefault();
     if (!org || deleteConfirm !== org.name) return;
@@ -356,9 +378,28 @@ export default function Organizations() {
 
   async function handleRoleChange(
     memberId: string,
+    memberName: string,
     role: Exclude<OrgRole, 'owner'>,
   ) {
     if (!org) return;
+    if (role === 'viewer') {
+      const impact = await orgService
+        .fetchChangeImpact(org.id, 'member_becomes_viewer', memberId)
+        .catch(() => null);
+      const ok = await confirm({
+        title: 'Make this member a viewer?',
+        body: (
+          <>
+            <strong className="text-text">{memberName}</strong> can then only
+            view things in <strong className="text-text">{org.name}</strong>,
+            and their connectors stop renewing certificates.
+            {impact && <OrgChangeImpactNote impact={impact} who={memberName} />}
+          </>
+        ),
+        confirmLabel: 'Make viewer',
+      });
+      if (!ok) return;
+    }
     try {
       updatingRoleIds.add(memberId);
       await orgService.updateMemberRole(org.id, memberId, role);
@@ -524,6 +565,7 @@ export default function Organizations() {
                     onChange={(e) =>
                       handleRoleChange(
                         member.id,
+                        name,
                         e.target.value as Exclude<OrgRole, 'owner'>,
                       )
                     }
@@ -679,11 +721,7 @@ export default function Organizations() {
                   title="Delete organization"
                   description="Permanently deletes the organization and removes all members"
                 >
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={() => setDeleteOpen(true)}
-                  >
+                  <Button size="sm" variant="danger" onClick={openDelete}>
                     Delete
                   </Button>
                 </SettingRow>
@@ -869,8 +907,14 @@ export default function Organizations() {
           <p className="text-sm text-zinc-400">
             This will permanently delete{' '}
             <span className="text-zinc-200 font-medium">{org?.name}</span> and
-            remove all members. This cannot be undone.
+            remove all members. Domains and certificates of other members move
+            to your account. This cannot be undone.
           </p>
+          {deleteImpact && (
+            <div className="text-sm text-zinc-400">
+              <OrgChangeImpactNote impact={deleteImpact} who="you" />
+            </div>
+          )}
           <div>
             <label className="block text-sm text-zinc-400 mb-1.5">
               Type{' '}

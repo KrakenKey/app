@@ -2,6 +2,8 @@ import api from './api';
 import { API_ROUTES } from '@krakenkey/shared';
 import type {
   InviteMemberResponse,
+  OrgChange,
+  OrgChangeImpact,
   OrgInvitation,
   OrgRole,
   PendingInvitation,
@@ -124,6 +126,19 @@ export async function removeMember(
   userId: string,
 ): Promise<void> {
   await api.delete(API_ROUTES.ORGANIZATIONS.MEMBER(orgId, userId));
+}
+
+/** What a member leaving, or deleting the organization, would change. */
+export async function fetchChangeImpact(
+  orgId: string,
+  change: OrgChange,
+  userId?: string,
+): Promise<OrgChangeImpact> {
+  const response = await api.get<OrgChangeImpact>(
+    API_ROUTES.ORGANIZATIONS.CHANGE_IMPACT(orgId),
+    { params: { change, userId } },
+  );
+  return response.data;
 }
 
 export async function updateOrganization(

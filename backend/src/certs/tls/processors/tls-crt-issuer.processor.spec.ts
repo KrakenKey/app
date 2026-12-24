@@ -1,5 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
-import { CertIssuerConsumer } from './tls-crt-issuer.processor';
+import { DelayedError } from 'bullmq';
+import {
+  CertIssuerConsumer,
+  RECHECK_AFTER_MS,
+} from './tls-crt-issuer.processor';
 import { MetricsService } from '../../../metrics/metrics.service';
 import { EmailService } from '../../../notifications/email.service';
 import { TlsService } from '../tls.service';
@@ -36,6 +40,7 @@ describe('CertIssuerConsumer', () => {
       findOneInternal: jest.fn().mockResolvedValue(mockCsrRecord),
       updateInternal: jest.fn().mockResolvedValue({}),
       startQueuedRenewalsSafely: jest.fn().mockResolvedValue([]),
+      reasonToWait: jest.fn().mockResolvedValue(null),
       beginProcessing: jest.fn().mockResolvedValue(true),
       finishProcessing: jest.fn().mockResolvedValue(true),
       // The names the owner may still get, read from the stored CSR
@@ -94,6 +99,30 @@ describe('CertIssuerConsumer', () => {
   });
 
   describe('process', () => {
+    it('gives its slot back when it has to wait, without using an attempt', async () => {
+      mockTlsService.reasonToWait.mockResolvedValue('busy');
+      const moveToDelayed = jest.fn().mockResolvedValue(undefined);
+      const job = {
+        id: '7',
+        name: 'tlsCertIssuance',
+        data: { certId: 1 },
+        moveToDelayed,
+      } as any;
+
+      const before = Date.now();
+      await expect(processor.process(job, 'lock')).rejects.toBeInstanceOf(
+        DelayedError,
+      );
+
+      expect(mockTlsService.reasonToWait).toHaveBeenCalledWith('7', 1);
+      const [until, token] = moveToDelayed.mock.calls[0];
+      expect(until).toBeGreaterThanOrEqual(before + RECHECK_AFTER_MS);
+      expect(token).toBe('lock');
+      expect(mockTlsService.beginProcessing).not.toHaveBeenCalled();
+      expect(mockTlsService.finishProcessing).not.toHaveBeenCalled();
+      expect(mockAcme.issue).not.toHaveBeenCalled();
+    });
+
     it('issues a new certificate', async () => {
       const job = {
         name: 'tlsCertIssuance',
@@ -169,6 +198,25 @@ describe('CertIssuerConsumer', () => {
         'cert.renewed',
         'owner-1',
         { first: false },
+      );
+    });
+
+    it('revokes a certificate that arrives after its account was deleted', async () => {
+      mockAcme.revoke = jest.fn().mockResolvedValue(undefined);
+      mockTlsService.finishProcessing.mockResolvedValue(false);
+      const job = { name: 'tlsCertRenewal', data: { certId: 1 } } as any;
+
+      // Taken over by another job: the row is still there
+      await processor.process(job);
+      expect(mockAcme.revoke).not.toHaveBeenCalled();
+
+      mockTlsService.findOneInternal
+        .mockResolvedValueOnce(mockCsrRecord)
+        .mockResolvedValueOnce(null);
+      await expect(processor.process(job)).resolves.toEqual({ success: false });
+      expect(mockAcme.revoke).toHaveBeenCalledWith(
+        expect.stringContaining('BEGIN CERTIFICATE'),
+        5,
       );
     });
 

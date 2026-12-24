@@ -126,6 +126,7 @@ openssl req -new -key domain.key -out domain.csr \
 | Key types | RSA (min 2048-bit, recommended 4096) or ECDSA (P-256, P-384) |
 | Signature | CSR must be self-signed with the corresponding private key |
 | Max size | 10,000 characters |
+| Names | At most 100 (CN + SANs), Let's Encrypt's own limit per certificate |
 | Subject | At most one Common Name (CN) |
 | Extensions | At most one extension request, no extension repeated, and subjectAltName entries must be DNS names (no IP addresses, emails or URIs) |
 | Domains | All domains in the CSR (CN + SANs) must be verified in your account, when the certificate is requested and again on every issuance, renewal and retry |
@@ -191,7 +192,7 @@ The BullMQ job processor handles issuance asynchronously:
 ```
 ┌──────────────┐     ┌──────────────┐     ┌──────────────────┐
 │  Check CNAME │────▶│  Create ACME │────▶│  Create DNS      │
-│  Delegation  │     │    Order     │     │  TXT Record      │
+│  Delegation  │     │    Order     │     │  TXT Records     │
 └──────────────┘     └──────────────┘     └────────┬─────────┘
                                                    │
                                           15 attempts × 10s
@@ -199,7 +200,7 @@ The BullMQ job processor handles issuance asynchronously:
                                                    ▼
 ┌──────────────┐     ┌──────────────┐     ┌──────────────────┐
 │  Finalize    │◄────│  Complete    │◄────│  Wait for DNS    │
-│    Order     │     │  Challenge   │     │  Propagation     │
+│    Order     │     │  Challenges  │     │  Propagation     │
 └──────┬───────┘     └──────────────┘     └──────────────────┘
        │
        ▼
@@ -218,18 +219,33 @@ The BullMQ job processor handles issuance asynchronously:
 
 1. **Challenge delegation checked** for every domain in the CSR, before any order is created (see [Challenge delegation precheck](#challenge-delegation-precheck) below)
 2. **ACME order created** with Let's Encrypt for all domains in the CSR
-3. **For each domain**, a TXT record is created:
+3. **A TXT record is created for every domain** the CA hasn't already validated, all of them before the next step:
    - Record name: `_acme-challenge.{domain}` (dots flattened to dashes in the hostname)
    - Record value: ACME challenge token
    - TTL: 60 seconds
    - Zone: The configured `KK_ACME_AUTH_ZONE_DOMAIN`
-4. **DNS propagation polling**: Up to 15 attempts at 10-second intervals
-5. **Challenge completed** with the ACME server
+4. **DNS propagation polling**: Up to 15 attempts at 10-second intervals, until every record is visible, then one 30-second cooldown for the whole order
+5. **Challenges completed** with the ACME server, then their results are awaited
 6. **Order finalized** with the original CSR
 7. **Certificate PEM** retrieved and stored
 8. **DNS TXT records cleaned up**: each challenge removes only its own value, so other orders publishing at the same record keep theirs
 
 A value whose order never cleaned it up (the worker died mid-order, for example during a redeploy, or the cleanup failed) is removed by `ChallengeRecordSweeperService`, hourly at :50. It removes values in the auth zone that look like a key authorization (43 base64url characters), are at least an hour old (Cloudflare's `created_on`; on Route53, which keeps no creation time, the first run that saw the value, stored in `acme_challenge_txt_seen`) and are not at the record of a certificate that is `pending`, `issuing` or a started `renewing`. It cleans at most 100 records a run. Removal goes through the DNS strategy, so on Route53 it is the same compare-and-swap batch an order uses.
+
+So a certificate with many names takes about as long as one with a single name.
+
+### Requests Running at Once
+
+Each API process runs five jobs at a time (`ISSUANCE_CONCURRENCY`). A job takes about a minute and spends nearly all of it waiting for DNS and the CA. The number follows from Let's Encrypt's limit on new orders for KrakenKey's one ACME account (300 per 3 hours, refilled at 100 an hour; renewals that name the certificate they replace are exempt), not from CPU or memory.
+
+A job that has just been picked up gives its slot back, and is looked at again 10 seconds later, while a job picked up before it (in any API process)
+
+- is for a certificate with a name in common. The CA answers two orders for the same names with one shared order, so running both would make them remove each other's TXT value; or
+- is one of two already running for the same account, organizations counted as one (`MAX_RUNNING_PER_ACCOUNT`), so one account with many requests can't take every slot.
+
+Waiting this way uses none of the job's attempts, and the certificate stays `pending` or `renewing`.
+
+When the CA answers a request with a rate limit, the job waits up to two minutes for it to clear. A longer limit, such as too many certificates for the same names, fails the job at once with the CA's message.
 
 ### Challenge delegation precheck
 
@@ -316,7 +332,8 @@ KrakenKey automatically monitors and renews certificates.
 - **CertMonitorService** runs daily at **06:00 UTC**
 - Finds all `issued` certificates with `autoRenew: true` that are expiring within the renewal window
 - Queues renewal jobs to the `tlsCertRenewal` BullMQ queue
-- Sends expiry warning emails for certificates approaching expiration
+- Sends an expiry warning email and a `cert.expiring` alert for every certificate inside the plan's renewal window, whoever is supposed to renew it. The email says who that is: KrakenKey, a connector, or nobody, because auto-renewal is paused (a Starter owner hasn't confirmed it in six months) or off for the certificate
+- Warns once a day until the certificate expires. With auto-renewal off, only on the first day of the window and 14, 7, 3, 2, 1 and 0 days before expiry. On the day the "auto-renewal is paused" email goes out, the owner doesn't get a second email for each certificate; the alert is still sent
 - Runs once even when two API processes are up (a blue/green deploy, or more than one replica): the first to claim `cron-lock:cert-monitor:<hour>` in Redis runs it. The ARI, domain re-verification and activation reminder jobs use the same lock. A run that crashes is not repeated in the same hour; the next scheduled run picks up what it missed
 - Connector-managed certificates (`managedBy: "connector"`) get the warning but are never renewed here; see [Connector-Managed Certificates](#connector-managed-certificates)
 
@@ -381,6 +398,8 @@ A customer-hosted connector can renew a certificate itself, so the private key n
 - For certificates KrakenKey renews, `renewAfter` is `expiresAt` minus the plan window, and only moves to `ariWindowStart` once `ariReplacementRequestedAt` is set, matching when the server actually renews.
 - The connector renews with `POST /certs/tls/:id/renew` and a body of `{"csrPem": "..."}` holding a CSR for a new key with the same names. The new CSR replaces the stored one. `?ifDue=true` treats the certificate as due once `renewAfter` has passed.
 
+- A certificate that ends `failed` (a first issuance that failed, or a renewal that failed after the certificate had expired) is requested again by the connector: `POST /certs/tls/:id/renew` with a new CSR issues it like a retry would, once an hour at most. So fixing the cause, such as a missing CNAME, is enough.
+
 `{"managedBy": null}` hands renewal back to KrakenKey, which then renews with the last CSR it stored.
 
 ### Pending Certificates
@@ -390,7 +409,7 @@ A connector can also issue a certificate the first time, so even the first key n
 1. `POST /certs/tls` with `{"names": ["example.com", "www.example.com"], "managedBy": "connector"}` (instead of `csrPem`). The names get the same checks a CSR's names get: verified domains, and the domain limits of the API key used. The certificate is created with status `awaiting_csr`, no CSR (`rawCsr` and `parsedCsr` are `null`), `requestedNames` set, `managedBy: "connector"` and `autoRenew: false`. Nothing is queued and nothing goes to the CA.
 2. The connector is given access to that certificate, for example with an API key limited to it (`allowedCertIds`, scopes `certs:read` and `certs:renew`). It sees the certificate as due: `renewAfter` is the creation time.
 3. The connector generates a key, builds a CSR for exactly the `requestedNames` (CN plus DNS SANs, any order and case) and sends it to `POST /certs/tls/:id/renew` as `{"csrPem": "..."}`. Without a CSR the response is `400` `This certificate is waiting for a CSR`; with different names it is `400` `CSR names must match the certificate`. The names are checked against the verified domains again, in case one lost its verification meanwhile.
-4. The CSR is stored and the certificate is issued like a new request: `pending` -> `issuing` -> `issued` through the issuance queue, with the usual `cert.issued` email and alert, or `failed` with a `failureReason` (and [retry](#retrying-failed-certificates) uses the connector's CSR). From then on it is an ordinary [connector-managed certificate](#connector-managed-certificates).
+4. The CSR is stored and the certificate is issued like a new request: `pending` -> `issuing` -> `issued` through the issuance queue, with the usual `cert.issued` email and alert, or `failed` with a `failureReason` (and the connector requests it again with a new CSR). From then on it is an ordinary [connector-managed certificate](#connector-managed-certificates).
 
 Limits: an `awaiting_csr` certificate counts toward the total active certificate limit and, since it is created that month, the monthly limit. It does not count toward concurrent pending requests, because nothing is in flight. When the connector completes it, the concurrent pending limit applies, and the certificate is not counted twice for the other two.
 
@@ -451,6 +470,8 @@ curl -X POST https://api.example.com/certs/tls/42/revoke \
 | 9 | Privilege withdrawn |
 | 10 | AA compromise |
 
+The answer from the CA decides the result. One it has already revoked, for example because the CA did so itself, counts as revoked too. If the API process stops half way, the certificate stays `revoking`; the every-minute sweep asks the CA again after 30 minutes, at most three times, and puts the certificate back to `issued` with a `failureReason` if that doesn't work.
+
 Revoked and failed certificates can be deleted from your account:
 
 ```bash
@@ -471,7 +492,7 @@ curl -X POST https://api.example.com/certs/tls/42/retry \
   -H "Authorization: Bearer $API_KEY"
 ```
 
-This re-queues the original CSR for another issuance attempt. For a [pending certificate](#pending-certificates) that failed, that is the CSR the connector sent.
+This re-queues the original CSR for another issuance attempt. For a [pending certificate](#pending-certificates) that failed, that is the CSR the connector sent, whose key the connector may have thrown away; leave the retry to the connector if one runs for it.
 
 On an `issued` certificate whose last renewal failed (`renewalFailedAt` set), retry renews it again instead, exactly like `POST /certs/tls/:id/renew`: status `renewing`, no plan limits, and `202` with `"queued": true` when it waits for a concurrent pending slot. A scoped API key needs `certs:issue` to retry a failed issuance and `certs:renew` to retry a failed renewal.
 
@@ -486,6 +507,8 @@ Certificate operations are subject to plan-based quotas:
 | Certificates per month | 5 | 100 | 1,000 | Custom |
 | Active certificates | 10 | 150 | 1,000 | Custom |
 | Concurrent pending | 2 | 10 | 50 | Custom |
+
+The monthly count takes every certificate created since the first of the month (UTC). Deleting one that was issued doesn't lower it (`certificate_usage` keeps the count); deleting a request that never got a certificate does.
 
 Active certificates are `issued` ones plus [pending certificates](#pending-certificates) still `awaiting_csr`.
 

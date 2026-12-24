@@ -7,7 +7,10 @@ import { TlsService } from '../tls.service';
 import { CertStatus } from '@krakenkey/shared';
 import type { SubscriptionPlan } from '@krakenkey/shared';
 import { MetricsService } from '../../../metrics/metrics.service';
-import { EmailService } from '../../../notifications/email.service';
+import {
+  EmailService,
+  type ExpiringCertRenewal,
+} from '../../../notifications/email.service';
 import { AlertsService } from '../../../notifications/channels/alerts.service';
 import { BillingService } from '../../../billing/billing.service';
 import {
@@ -20,6 +23,17 @@ import { certDisplayName } from '../util/cert-names';
 import { ScheduledJobLock } from '../../../common/scheduling/scheduled-job-lock.service';
 
 const WARNED_STATUSES = [CertStatus.ISSUED, CertStatus.RENEWING];
+/**
+ * Days before expiry on which a certificate with auto-renewal off is warned
+ * about, after the first day of the plan's window. Its owner may well be
+ * done with it, so not every day.
+ */
+const AUTO_RENEW_OFF_WARNING_DAYS = [14, 7, 3, 2, 1, 0];
+const NOT_RENEWED_BECAUSE = {
+  connector: 'managed by a connector',
+  paused: "the owner hasn't confirmed auto-renewal",
+  off: 'auto-renewal is off',
+};
 
 @Injectable()
 export class CertMonitorService {
@@ -40,13 +54,14 @@ export class CertMonitorService {
 
   /**
    * Runs daily at 6 AM. Finds all issued certificates expiring within their
-   * tier-specific renewal window and queues a renewal job for each via BullMQ.
+   * tier-specific renewal window, warns the owner about each, and queues a
+   * renewal job via BullMQ for those KrakenKey renews.
    * Free plan (Starter): 10-day window, paid plans: 30-day window.
    *
-   * Connector-managed certificates get the expiry warning but are never
-   * renewed here: the connector renews them with its own keys. They are
-   * checked whatever their autoRenew flag, which only controls server-side
-   * renewal.
+   * The warning doesn't depend on who renews the certificate. Not renewed
+   * here are connector-managed certificates (the connector renews them with
+   * its own keys, whatever their autoRenew flag), those with autoRenew off,
+   * and those of a free owner whose auto-renewal confirmation lapsed.
    *
    * Runs once across API processes (see ScheduledJobLock), so each expiry
    * warning goes out once.
@@ -70,23 +85,16 @@ export class CertMonitorService {
     // Renewing certificates (started or waiting for a slot) still get the
     // warning: the renewal may not finish before expiry
     const expiring = await this.tlsCrtRepository.find({
-      where: [
-        {
-          status: In(WARNED_STATUSES),
-          autoRenew: true,
-          expiresAt: LessThan(threshold),
-        },
-        {
-          status: In(WARNED_STATUSES),
-          managedBy: 'connector',
-          expiresAt: LessThan(threshold),
-        },
-      ],
+      where: { status: In(WARNED_STATUSES), expiresAt: LessThan(threshold) },
       relations: ['user'],
     });
 
-    // Update nearest expiry gauge
-    const withExpiry = expiring.filter((c) => c.expiresAt !== null);
+    // Update nearest expiry gauge. Certificates nobody is supposed to renew
+    // are left out: they may expire on purpose
+    const withExpiry = expiring.filter(
+      (c) =>
+        c.expiresAt !== null && (c.autoRenew || c.managedBy === 'connector'),
+    );
     if (withExpiry.length > 0) {
       const nearest = withExpiry.reduce((min, c) =>
         c.expiresAt! < min.expiresAt! ? c : min,
@@ -103,6 +111,8 @@ export class CertMonitorService {
     // Cache plan lookups and lapsed status to avoid redundant calls per user
     const planCache = new Map<string, SubscriptionPlan>();
     const lapsedCache = new Map<string, boolean>();
+    // Owners who got the "auto-renewal is paused" email in this run
+    const reminded = new Set<string>();
 
     for (const cert of expiring) {
       if (!cert.expiresAt) continue;
@@ -122,10 +132,15 @@ export class CertMonitorService {
       // Skip certs outside this user's renewal window
       if (daysLeft > windowDays) continue;
 
-      const connector = cert.managedBy === 'connector';
+      let renewal: ExpiringCertRenewal =
+        cert.managedBy === 'connector'
+          ? 'connector'
+          : cert.autoRenew
+            ? 'krakenkey'
+            : 'off';
 
       // Free-tier auto-renewal confirmation check (server-side renewal only)
-      if (userPlan === 'free' && !connector) {
+      if (userPlan === 'free' && renewal === 'krakenkey') {
         let lapsed = lapsedCache.get(cert.userId);
         if (lapsed === undefined) {
           const user =
@@ -133,24 +148,45 @@ export class CertMonitorService {
             (await this.userRepository.findOneBy({ id: cert.userId }));
           lapsed = confirmationLapsed(user);
           lapsedCache.set(cert.userId, lapsed);
-          if (lapsed && user) {
-            await this.maybeSendRenewalPausedReminder(user);
+          if (
+            lapsed &&
+            user &&
+            (await this.maybeSendRenewalPausedReminder(user))
+          ) {
+            reminded.add(cert.userId);
           }
         }
-        if (lapsed) continue;
+        if (lapsed) renewal = 'paused';
       }
 
-      if (cert.user) {
+      // An expired certificate has had its warnings. One with auto-renewal
+      // off stays issued for good, so it would be warned about forever.
+      const warn =
+        cert.expiresAt.getTime() > Date.now() &&
+        (renewal !== 'off' ||
+          daysLeft === windowDays ||
+          AUTO_RENEW_OFF_WARNING_DAYS.includes(daysLeft));
+
+      if (warn && cert.user) {
         const commonName = certDisplayName(cert);
-        await this.emailService.sendCertExpiryWarning({
-          userId: cert.user.id,
-          username: cert.user.username,
-          email: cert.user.email,
-          certId: cert.id,
-          commonName,
-          expiresAt: cert.expiresAt,
-          daysUntilExpiry: daysLeft,
-        });
+        // Not on top of today's "auto-renewal is paused" email: the warning
+        // for each certificate follows from tomorrow on
+        if (renewal !== 'paused' || !reminded.has(cert.userId)) {
+          await this.emailService.sendCertExpiryWarning({
+            userId: cert.user.id,
+            username: cert.user.username,
+            email: cert.user.email,
+            certId: cert.id,
+            commonName,
+            expiresAt: cert.expiresAt,
+            daysUntilExpiry: daysLeft,
+            // A renewal that is already running finishes whatever the settings
+            renewal:
+              cert.status === CertStatus.RENEWING && renewal !== 'connector'
+                ? 'krakenkey'
+                : renewal,
+          });
+        }
         await this.alerts.emit(cert.user.id, 'cert.expiring', {
           subject: commonName,
           resource: { type: 'certificate', id: cert.id },
@@ -171,9 +207,9 @@ export class CertMonitorService {
         continue;
       }
 
-      if (connector) {
+      if (renewal !== 'krakenkey') {
         this.logger.log(
-          `Not renewing certificate #${cert.id}: managed by a connector`,
+          `Not renewing certificate #${cert.id}: ${NOT_RENEWED_BECAUSE[renewal]}`,
         );
         continue;
       }
@@ -266,14 +302,15 @@ export class CertMonitorService {
     }
   }
 
-  private async maybeSendRenewalPausedReminder(user: User): Promise<void> {
+  /** At most once every 30 days per owner. Returns whether it went out. */
+  private async maybeSendRenewalPausedReminder(user: User): Promise<boolean> {
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
     if (
       user.autoRenewalReminderSentAt &&
       user.autoRenewalReminderSentAt > thirtyDaysAgo
     ) {
-      return;
+      return false;
     }
     await this.emailService.sendAutoRenewalPaused({
       userId: user.id,
@@ -286,6 +323,7 @@ export class CertMonitorService {
     await this.userRepository.update(user.id, {
       autoRenewalReminderSentAt: user.autoRenewalReminderSentAt,
     });
+    return true;
   }
 }
 

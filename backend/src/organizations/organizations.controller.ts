@@ -6,6 +6,7 @@ import {
   Get,
   Body,
   Param,
+  Query,
   UseGuards,
   Request,
   HttpCode,
@@ -25,6 +26,7 @@ import { InviteMemberDto } from './dto/invite-member.dto';
 import { InvitationTokenDto } from './dto/invitation-token.dto';
 import { UpdateOrgDto } from './dto/update-org.dto';
 import { UpdateMemberRoleDto } from './dto/update-member-role.dto';
+import { ChangeImpactQueryDto } from './dto/change-impact-query.dto';
 import { TransferOwnershipDto } from './dto/transfer-ownership.dto';
 import { JwtOrApiKeyGuard } from '../auth/guards/jwt-or-api-key.guard';
 import { RoleGuard } from '../auth/guards/role.guard';
@@ -148,6 +150,41 @@ export class OrganizationsController {
   @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_READ)
   findOne(@Param('id') id: string, @Request() req: RequestWithUser) {
     return this.orgsService.findForMember(id, req.user.userId);
+  }
+
+  /**
+   * What a member leaving, or deleting the organization, would do to its
+   * domains and certificates. The dashboard shows it before confirming.
+   */
+  @Get(':id/change-impact')
+  @SessionOnly()
+  @ApiOperation({
+    summary: 'Show what a member leaving or deleting the organization changes',
+  })
+  @ApiParam({ name: 'id', description: 'Organization UUID' })
+  @ApiResponse({
+    status: 200,
+    description: 'Affected domains and certificates',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'Asking about someone else needs the owner or admin role; about deleting the organization, the owner role',
+  })
+  @ApiResponse({ status: 404, description: 'Organization not found' })
+  @Roles('owner', 'admin', 'member', 'viewer')
+  @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_READ)
+  changeImpact(
+    @Param('id') orgId: string,
+    @Query() query: ChangeImpactQueryDto,
+    @Request() req: RequestWithUser,
+  ) {
+    return this.orgsService.changeImpact(
+      orgId,
+      req.user.userId,
+      query.change,
+      query.userId,
+    );
   }
 
   /**

@@ -4,7 +4,8 @@ import { TlsService } from '../tls.service';
 
 /**
  * Every minute: recovers certificates stuck in flight with no live job
- * (TlsService.recoverStuck), then starts queued renewals (past an
+ * (TlsService.recoverStuck), finishes interrupted revocations
+ * (TlsService.finishRevocations), then starts queued renewals (past an
  * account's concurrent pending limit) once there is room. Most start right
  * away when an earlier job finishes; this sweep catches the rest, for
  * example a slot freed by a deleted certificate, or a start that failed
@@ -30,6 +31,13 @@ export class RenewalQueueService {
     } catch (err) {
       this.logger.warn(
         `Stuck certificate recovery failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    try {
+      await this.tlsService.finishRevocations();
+    } catch (err) {
+      this.logger.warn(
+        `Interrupted revocation check failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
     try {

@@ -110,7 +110,7 @@ CREATE TABLE "tls_crt" (
   "renewalCount" INTEGER DEFAULT 0,
   "lastRenewalAttemptAt" TIMESTAMP,
   "renewalQueuedAt" TIMESTAMP,                    -- Set while a renewal waits for a concurrent pending slot
-  "inFlightSince" TIMESTAMP,                      -- When the current issuance/renewal job was queued; job fencing token
+  "inFlightSince" TIMESTAMP,                      -- When the current issuance/renewal job was queued (job fencing token), or the revocation started
   "recoveryCount" INTEGER DEFAULT 0,              -- Times the current request was recovered after losing its job
   "revocationReason" INTEGER,                     -- RFC 5280 reason code (0-10)
   "failureReason" TEXT,                           -- Why the last issuance or renewal failed
@@ -163,6 +163,21 @@ CREATE INDEX "IDX_tls_crt_inFlight" ON tls_crt("inFlightSince") WHERE status IN 
 
 **Relationships:**
 - Belongs to `User`
+
+---
+
+### CertificateUsage
+
+Certificates that were issued and then deleted, per user and month. They still count toward that month's plan limit.
+
+```sql
+CREATE TABLE "certificate_usage" (
+  "userId" TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  "month" DATE NOT NULL,                          -- first day of the month (UTC)
+  "deleted" INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY ("userId", "month")
+);
+```
 
 ---
 

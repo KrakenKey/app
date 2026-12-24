@@ -3,6 +3,7 @@
  * run against an in-memory tls_crt table instead of call-by-call mocks, so
  * concurrent callers really race for the same rows.
  */
+import { TlsCrt } from './entities/tls-crt.entity';
 import {
   ConflictException,
   HttpException,
@@ -11,6 +12,7 @@ import {
 import { FindOperator } from 'typeorm';
 import type { ParsedCsr, RenewTlsCertResponse } from '@krakenkey/shared';
 import {
+  CONNECTOR_RESTART_INTERVAL_MS,
   MAX_RECOVERIES,
   QUEUE_ADD_TIMEOUT_MS,
   STUCK_AFTER_MS,
@@ -154,7 +156,17 @@ class FakeCertTable {
     return { ...this.insert(entity) };
   }
 
+  /** The table itself, and no organizations or deleted certificates. */
+  private repository = (entity: unknown) =>
+    entity === TlsCrt
+      ? this
+      : {
+          findOne: () => Promise.resolve(null),
+          sum: () => Promise.resolve(null),
+        };
+
   manager = {
+    getRepository: this.repository,
     transaction: <T>(run: (m: unknown) => Promise<T>): Promise<T> => {
       const result = this.txQueue.then(async () => {
         const snapshot = new Map(
@@ -163,7 +175,7 @@ class FakeCertTable {
         try {
           return await run({
             query: () => Promise.resolve([]),
-            getRepository: () => this,
+            getRepository: this.repository,
           });
         } catch (err) {
           this.rows = snapshot;
@@ -1059,6 +1071,120 @@ describe('Renewal claims and queue', () => {
       expect(alerts.emit).not.toHaveBeenCalled();
     });
   });
+  describe('a connector sending a CSR for a failed certificate', () => {
+    const csrPem = 'connector-csr';
+    const failed = (extra: Partial<Row> = {}) =>
+      table.insert({
+        userId: 'u1',
+        status: 'failed',
+        managedBy: 'connector',
+        rawCsr: 'csr-of-a-lost-key',
+        parsedCsr: parsedFor(['example.com']),
+        requestedNames: ['example.com'],
+        failureReason: 'ACME challenge delegation missing',
+        recoveryCount: 2,
+        ...extra,
+      }).id;
+
+    it('issues it with the new CSR', async () => {
+      const id = failed();
+
+      await expect(service.renew(id, 'u1', { csrPem })).resolves.toEqual({
+        id,
+        status: 'pending',
+        skipped: false,
+      });
+
+      expect(table.row(id)).toMatchObject({
+        status: 'pending',
+        rawCsr: 'new-csr',
+        failureReason: null,
+        recoveryCount: 0,
+      });
+      expect(queue.jobs).toEqual([
+        expect.objectContaining({
+          name: 'tlsCertIssuance',
+          data: {
+            certId: id,
+            inFlightSince: table.row(id).inFlightSince.getTime(),
+          },
+        }),
+      ]);
+    });
+
+    it('does so at most once an hour', async () => {
+      const id = failed();
+      await service.renew(id, 'u1', { csrPem });
+      await table.update(id, { status: 'failed' });
+
+      await expect(service.renew(id, 'u1', { csrPem })).rejects.toThrow(
+        /can request it again after/,
+      );
+      expect(table.row(id).status).toBe('failed');
+
+      await table.update(id, {
+        lastRenewalAttemptAt: new Date(
+          Date.now() - CONNECTOR_RESTART_INTERVAL_MS,
+        ),
+      });
+      await service.renew(id, 'u1', { csrPem });
+      expect(queue.jobs).toHaveLength(2);
+    });
+
+    it('takes one of two CSRs that arrive at once', async () => {
+      const id = failed();
+      const results = await Promise.allSettled([
+        service.renew(id, 'u1', { csrPem }),
+        service.renew(id, 'u1', { csrPem }),
+      ]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(queue.jobs).toHaveLength(1);
+    });
+
+    it('keeps the checks and limits of a retry', async () => {
+      const id = failed();
+      table.insert({ userId: 'u1', status: 'pending' });
+      table.insert({ userId: 'u1', status: 'pending' });
+      await expect(service.renew(id, 'u1', { csrPem })).rejects.toMatchObject({
+        status: 402,
+      });
+
+      const other = failed({ parsedCsr: parsedFor(['other.example.com']) });
+      await expect(service.renew(other, 'u1', { csrPem })).rejects.toThrow(
+        'CSR names must match the certificate',
+      );
+      expect(queue.jobs).toEqual([]);
+    });
+
+    it('still refuses without a CSR, or when no connector manages it', async () => {
+      await expect(service.renew(failed(), 'u1')).rejects.toThrow(
+        /Current status: failed/,
+      );
+      await expect(
+        service.renew(failed({ managedBy: null }), 'u1', { csrPem }),
+      ).rejects.toThrow(/Current status: failed/);
+    });
+
+    it('emails about its failures at most once a day', async () => {
+      const id = failed();
+      const fail = (hoursLater: number) =>
+        service.notifyFailure(table.row(id) as any, {
+          renewal: false,
+          error: 'no CNAME',
+          failedAt: new Date(Date.now() + hoursLater * 3600_000),
+        });
+      await fail(0);
+      await fail(6);
+      expect(email.sendCertFailed).toHaveBeenCalledTimes(1);
+      expect(email.sendCertFailed).toHaveBeenCalledWith(
+        expect.objectContaining({ retryBy: 'connector' }),
+      );
+      await fail(25);
+      expect(email.sendCertFailed).toHaveBeenCalledTimes(2);
+      expect(alerts.emit).toHaveBeenCalledTimes(3);
+    });
+  });
+
   describe('a renewal that fails while the certificate is still valid', () => {
     const DAY = 86_400_000;
     const inDays = (n: number) => new Date(Date.now() + n * DAY);

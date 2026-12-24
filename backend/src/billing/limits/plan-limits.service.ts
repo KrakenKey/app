@@ -1,4 +1,4 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, IsNull, Repository } from 'typeorm';
 import { PLAN_LIMITS } from '@krakenkey/shared';
@@ -7,23 +7,11 @@ import { User } from '../../users/entities/user.entity';
 import { Connector } from '../../connectors/entities/connector.entity';
 import { NotificationChannel } from '../../notifications/channels/entities/notification-channel.entity';
 import { GithubOidcTrust } from '../../auth/entities/github-oidc-trust.entity';
+import { lockAccount, underAccountLock } from './account-lock';
 import { planLimitExceeded, type CountedLimit } from './plan-limit-error';
 
 /** Resources counted across an account's resource owners. */
 export type PooledLimit = Exclude<CountedLimit, 'orgMembers'>;
-
-/**
- * Advisory lock namespace ("KKPL") for plan limit checks, taken per account
- * (organization or user) so two requests can't both pass the count and
- * insert past the limit. Distinct from the renewal queue's namespace.
- */
-export const PLAN_LIMIT_LOCK_NAMESPACE = 0x4b4b504c;
-
-/** Longest wait for the per-account lock. */
-const LOCK_WAIT = '5s';
-
-/** Postgres lock_not_available, raised when lock_timeout runs out. */
-const LOCK_NOT_AVAILABLE = '55P03';
 
 const ENTITIES = {
   connectors: Connector,
@@ -72,38 +60,23 @@ export class PlanLimitsService {
     limit: PooledLimit,
     save: (manager: EntityManager) => Promise<T>,
   ): Promise<T> {
-    // Everything outside the transaction runs before it opens, and
-    // everything inside goes through its manager: a second pool connection
-    // taken while holding the lock could exhaust the pool under load.
     const plan = await this.billing.resolveUserTier(userId);
     const max = PLAN_LIMITS[plan][limit];
-    const user = await this.users.findOne({
-      where: { id: userId },
-      select: { id: true, organizationId: true },
-    });
-    const organizationId = user?.organizationId ?? null;
-    const lockKey = organizationId ? `org:${organizationId}` : `user:${userId}`;
-    return this.users.manager.transaction(async (manager) => {
-      await this.lock(manager, lockKey);
-      // Members are read under the lock, so the pool is current
-      const userIds = organizationId
-        ? (
-            await manager.getRepository(User).find({
-              where: { organizationId },
-              select: { id: true },
-            })
-          ).map((u) => u.id)
-        : [userId];
-      const current = await countIn(
-        manager.getRepository(ENTITIES[limit]) as Repository<{
-          userId: string;
-        }>,
-        limit,
-        userIds,
-      );
-      if (current >= max) throw planLimitExceeded(limit, plan, current);
-      return save(manager);
-    });
+    return underAccountLock(
+      this.users.manager,
+      userId,
+      async (manager, userIds) => {
+        const current = await countIn(
+          manager.getRepository(ENTITIES[limit]) as Repository<{
+            userId: string;
+          }>,
+          limit,
+          userIds,
+        );
+        if (current >= max) throw planLimitExceeded(limit, plan, current);
+        return save(manager);
+      },
+    );
   }
 
   /**
@@ -118,7 +91,7 @@ export class PlanLimitsService {
     const plan = await this.billing.resolveUserTier(actorId);
     const max = PLAN_LIMITS[plan].orgMembers;
     return this.users.manager.transaction(async (manager) => {
-      await this.lock(manager, `org:${organizationId}`);
+      await lockAccount(manager, `org:${organizationId}`);
       if (Number.isFinite(max)) {
         const current = await manager
           .getRepository(User)
@@ -129,27 +102,6 @@ export class PlanLimitsService {
       }
       return save(manager);
     });
-  }
-
-  /**
-   * Takes the per-account lock, waiting at most LOCK_WAIT. A request that
-   * can't get it in time is told to retry instead of holding a connection.
-   */
-  private async lock(manager: EntityManager, key: string): Promise<void> {
-    await manager.query(`SET LOCAL lock_timeout = '${LOCK_WAIT}'`);
-    try {
-      await manager.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
-        PLAN_LIMIT_LOCK_NAMESPACE,
-        key,
-      ]);
-    } catch (err) {
-      if ((err as { code?: string }).code === LOCK_NOT_AVAILABLE) {
-        throw new ConflictException(
-          'Another change to this account is in progress. Try again in a moment.',
-        );
-      }
-      throw err;
-    }
   }
 
   /**

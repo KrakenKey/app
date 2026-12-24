@@ -24,6 +24,7 @@ import {
   MoreThanOrEqual,
   Not,
   Repository,
+  type EntityManager,
   type FindOptionsWhere,
 } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
@@ -49,7 +50,9 @@ import { AlertsService } from '../../notifications/channels/alerts.service';
 import { MetricsService } from '../../metrics/metrics.service';
 import { BillingService } from '../../billing/billing.service';
 import { PLAN_LIMITS } from '../../billing/constants/plan-limits';
-import type { SubscriptionPlan } from '@krakenkey/shared';
+import { underAccountLock } from '../../billing/limits/account-lock';
+import { CertificateUsage } from './entities/certificate-usage.entity';
+import type { OrgRole, SubscriptionPlan } from '@krakenkey/shared';
 import {
   certRenewalWindowDays,
   daysUntilExpiry,
@@ -60,6 +63,7 @@ import {
 import { certDnsNames, nameCovered } from '../../auth/api-key-restrictions';
 import {
   certDisplayName,
+  certNames,
   normalizeRequestedNames,
   normalizedNames,
   sameNames,
@@ -83,11 +87,22 @@ export type TlsCrtResponse = TlsCrt & {
  * - failed: ACME challenge or issuance failed, or a renewal failed once the
  *   certificate had expired
  * - renewing: Certificate renewal in progress
+ * - revoking: Revocation requested, not yet confirmed by the CA
+ * - revoked: Revoked at the CA
  */
 /** How long a create request stays idempotent (seconds). */
 const IDEMPOTENCY_TTL_SECONDS = 15 * 60;
 /** Placeholder stored while the original request is still being processed. */
 const IDEMPOTENCY_PENDING = '__pending__';
+
+/** Which plan limits apply to a request; see TlsService.enforceCertLimits. */
+interface CertLimitOptions {
+  concurrentPending?: boolean;
+  excludeCertId?: number;
+}
+
+/** The first day of the month (UTC) a date is in, as YYYY-MM-DD. */
+const monthOf = (date: Date) => `${date.toISOString().slice(0, 7)}-01`;
 
 const RENEWAL_IN_PROGRESS =
   'A renewal of this certificate is already in progress';
@@ -104,6 +119,8 @@ export const QUEUE_ADD_TIMEOUT_MS = 10_000;
 export const STUCK_AFTER_MS = 30 * 60_000;
 /** A renewal recovered this many times is marked failed, not re-queued. */
 export const MAX_RECOVERIES = 3;
+/** How often a connector may restart a failed certificate. */
+export const CONNECTOR_RESTART_INTERVAL_MS = 60 * 60_000;
 /** At most one renewal-failed email per certificate in this interval. */
 export const RENEWAL_FAILED_EMAIL_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const IN_FLIGHT_STATUSES: CertStatus[] = [
@@ -119,6 +136,12 @@ const LIVE_JOB_STATES: JobType[] = [
   'paused',
   'waiting-children',
 ];
+
+/**
+ * How many of an account's jobs may run at once, over all API processes.
+ * Below ISSUANCE_CONCURRENCY, so one account can't take every worker slot.
+ */
+export const MAX_RUNNING_PER_ACCOUNT = 2;
 
 /** BullMQ options for issuance and renewal jobs. */
 const CERT_JOB_OPTS = {
@@ -221,16 +244,16 @@ export class TlsService {
       userId,
       async () => {
         // Plan-based limit checks
-        await this.enforceCertLimits(userId);
-
         const inFlightSince = new Date();
-        const savedCsr = await this.TlsCrtRepository.save({
-          rawCsr: csr.raw,
-          parsedCsr: csr.parsed,
-          status: CertStatus.PENDING,
-          inFlightSince,
-          userId,
-        });
+        const savedCsr = await this.withinCertLimits(userId, {}, (certs) =>
+          certs.save({
+            rawCsr: csr.raw,
+            parsedCsr: csr.parsed,
+            status: CertStatus.PENDING,
+            inFlightSince,
+            userId,
+          }),
+        );
         // Queue background job for ACME issuance
         await this.queueIssuance(savedCsr.id, inFlightSince);
         return savedCsr;
@@ -260,18 +283,18 @@ export class TlsService {
     return this.createOnce(
       `tls:idem:${userId}:names:${namesHash}`,
       userId,
-      async () => {
-        await this.enforceCertLimits(userId, { concurrentPending: false });
-        return this.TlsCrtRepository.save({
-          rawCsr: null,
-          parsedCsr: null,
-          requestedNames,
-          status: CertStatus.AWAITING_CSR,
-          managedBy: 'connector',
-          autoRenew: false,
-          userId,
-        });
-      },
+      () =>
+        this.withinCertLimits(userId, { concurrentPending: false }, (certs) =>
+          certs.save({
+            rawCsr: null,
+            parsedCsr: null,
+            requestedNames,
+            status: CertStatus.AWAITING_CSR,
+            managedBy: 'connector',
+            autoRenew: false,
+            userId,
+          }),
+        ),
     );
   }
 
@@ -575,8 +598,11 @@ export class TlsService {
   }
 
   async revoke(id: number, userId: string, reason?: number) {
+    // Owners and admins can revoke for their whole organization, e.g. when
+    // a member's key has leaked and the member can't be reached
+    const adminOf = await this.getOrgMemberIds(userId, ['owner', 'admin']);
     const cert = await this.TlsCrtRepository.findOne({
-      where: { id, userId },
+      where: { id, userId: adminOf ? In(adminOf) : userId },
       relations: ['user'],
     });
     if (!cert) {
@@ -602,7 +628,9 @@ export class TlsService {
     }
 
     // Claimed in one conditional update, so a renewal starting or another
-    // revoke at the same moment can't both act on it
+    // revoke at the same moment can't both act on it. The reason and time
+    // let the sweep finish it if this process dies (finishRevocations).
+    const inFlightSince = new Date();
     const claimed = await this.TlsCrtRepository.update(
       queuedRenewal
         ? {
@@ -613,8 +641,10 @@ export class TlsService {
         : { id: cert.id, status: CertStatus.ISSUED },
       {
         status: CertStatus.REVOKING,
+        revocationReason: reason ?? 0,
         renewalQueuedAt: null,
-        inFlightSince: null,
+        inFlightSince,
+        recoveryCount: 0,
       },
     );
     if ((claimed?.affected ?? 0) === 0) {
@@ -627,31 +657,6 @@ export class TlsService {
 
     try {
       await this.acmeIssuerStrategy.revoke(cert.crtPem, reason);
-
-      await this.TlsCrtRepository.update(cert.id, {
-        status: CertStatus.REVOKED,
-        revocationReason: reason ?? 0,
-        revokedAt: new Date(),
-        // A revoked certificate has no renewal to report on
-        renewalFailedAt: null,
-        failureReason: null,
-      });
-
-      if (cert.user) {
-        const commonName = certDisplayName(cert);
-        await this.emailService.sendCertRevoked({
-          userId: cert.user.id,
-          username: cert.user.username,
-          email: cert.user.email,
-          certId: cert.id,
-          commonName,
-        });
-        await this.alerts.emit(cert.user.id, 'cert.revoked', {
-          subject: commonName,
-          resource: { type: 'certificate', id: cert.id },
-          details: { certificateId: cert.id, reason: reason ?? 0 },
-        });
-      }
     } catch (err) {
       this.logger.error(
         `ACME revocation failed for cert #${cert.id}: ${err instanceof Error ? err.message : String(err)}`,
@@ -659,23 +664,73 @@ export class TlsService {
       // Back as it was: an issued certificate, or one whose renewal was
       // waiting (at its old place in the queue, so it isn't lost)
       await this.TlsCrtRepository.update(
-        cert.id,
-        queuedRenewal
-          ? {
-              status: CertStatus.RENEWING,
-              renewalQueuedAt: cert.renewalQueuedAt,
-            }
-          : { status: CertStatus.ISSUED },
+        { id: cert.id, status: CertStatus.REVOKING, inFlightSince },
+        {
+          revocationReason: null,
+          inFlightSince: null,
+          ...(queuedRenewal
+            ? {
+                status: CertStatus.RENEWING,
+                renewalQueuedAt: cert.renewalQueuedAt,
+              }
+            : { status: CertStatus.ISSUED }),
+        },
       );
       if (queuedRenewal) await this.startQueuedRenewalsSafely(cert.userId);
       throw new InternalServerErrorException('Certificate revocation failed');
     }
+    await this.recordRevoked(cert, inFlightSince, reason ?? 0);
 
     const response: RevokeTlsCertResponse = {
       id: cert.id,
       status: CertStatus.REVOKED,
     };
     return response;
+  }
+
+  /**
+   * The CA has revoked the certificate: records it and tells the owner. Does
+   * nothing unless the row is still `revoking` with this inFlightSince.
+   */
+  private async recordRevoked(
+    cert: TlsCrt,
+    inFlightSince: Date,
+    reason: number,
+  ): Promise<void> {
+    const result = await this.TlsCrtRepository.update(
+      { id: cert.id, status: CertStatus.REVOKING, inFlightSince },
+      {
+        status: CertStatus.REVOKED,
+        revocationReason: reason,
+        revokedAt: new Date(),
+        inFlightSince: null,
+        recoveryCount: 0,
+        // A revoked certificate has no renewal to report on
+        renewalFailedAt: null,
+        failureReason: null,
+      },
+    );
+    if ((result?.affected ?? 0) === 0 || !cert.user) return;
+
+    const commonName = certDisplayName(cert);
+    try {
+      await this.emailService.sendCertRevoked({
+        userId: cert.user.id,
+        username: cert.user.username,
+        email: cert.user.email,
+        certId: cert.id,
+        commonName,
+      });
+      await this.alerts.emit(cert.user.id, 'cert.revoked', {
+        subject: commonName,
+        resource: { type: 'certificate', id: cert.id },
+        details: { certificateId: cert.id, reason },
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Could not announce that cert #${cert.id} was revoked: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /**
@@ -696,7 +751,18 @@ export class TlsService {
       );
     }
 
-    await this.TlsCrtRepository.delete(cert.id);
+    await this.TlsCrtRepository.manager.transaction(async (manager) => {
+      const { affected } = await manager.getRepository(TlsCrt).delete(cert.id);
+      // One that was issued still counts toward its month's limit
+      if (affected && cert.crtPem) {
+        await manager.query(
+          `INSERT INTO "certificate_usage" AS u ("userId", "month", "deleted")
+           VALUES ($1, $2, 1)
+           ON CONFLICT ("userId", "month") DO UPDATE SET "deleted" = u."deleted" + 1`,
+          [cert.userId, monthOf(cert.createdAt)],
+        );
+      }
+    });
     return { id: cert.id };
   }
 
@@ -721,7 +787,8 @@ export class TlsService {
    * renew from a daily timer without re-issuing every day.
    *
    * An awaiting_csr certificate is issued for the first time instead; see
-   * completeAwaitingCsr.
+   * completeAwaitingCsr. A failed connector-managed certificate is issued
+   * again; see restartFailed.
    */
   async renew(
     id: number,
@@ -748,6 +815,14 @@ export class TlsService {
         };
       }
       throw new ConflictException(RENEWAL_IN_PROGRESS);
+    }
+
+    if (
+      cert.status === CertStatus.FAILED &&
+      cert.managedBy === 'connector' &&
+      options.csrPem
+    ) {
+      return this.restartFailed(cert, userId, options.csrPem);
     }
 
     if (cert.status !== CertStatus.ISSUED) {
@@ -843,34 +918,86 @@ export class TlsService {
       throw new BadRequestException('This certificate is waiting for a CSR');
     }
 
+    return this.issueWithCsr(cert, userId, csrPem, {
+      limits: { excludeCertId: cert.id },
+      conflict: 'This certificate is no longer waiting for a CSR',
+    });
+  }
+
+  /**
+   * Issues a failed connector-managed certificate again with the CSR its
+   * connector sends. A retry can't do that: it uses the stored CSR, and the
+   * connector throws the key away once the issuance has failed. The names
+   * must equal the certificate's, and the checks and plan limits are those
+   * of a retry.
+   *
+   * A connector tries on every check, which can be every minute, while the
+   * cause (a missing CNAME, a CAA record) may take someone days to fix. So
+   * it gets 409 until CONNECTOR_RESTART_INTERVAL_MS after its last restart.
+   */
+  private async restartFailed(
+    cert: TlsCrt,
+    userId: string,
+    csrPem: string,
+  ): Promise<RenewTlsCertResponse> {
+    const now = new Date();
+    const allowedAt =
+      (cert.lastRenewalAttemptAt?.getTime() ?? 0) +
+      CONNECTOR_RESTART_INTERVAL_MS;
+    if (allowedAt > now.getTime()) {
+      throw new ConflictException(
+        `This certificate failed a short time ago; its connector can request it again after ${new Date(allowedAt).toISOString()}`,
+      );
+    }
+    return this.issueWithCsr(cert, userId, csrPem, {
+      changes: { lastRenewalAttemptAt: now, recoveryCount: 0 },
+      conflict: 'This certificate changed state meanwhile; check its status',
+    });
+  }
+
+  /**
+   * Checks a connector's CSR like that of a new request, stores it and queues
+   * the issuance. Only while the certificate is still in the status it was
+   * read with, so one of two CSRs arriving at once wins.
+   */
+  private async issueWithCsr(
+    cert: TlsCrt,
+    userId: string,
+    csrPem: string,
+    opts: {
+      limits?: CertLimitOptions;
+      changes?: QueryDeepPartialEntity<TlsCrt>;
+      conflict: string;
+    },
+  ): Promise<RenewTlsCertResponse> {
     const csr = await this.csrUtilService.validateAndParse(csrPem);
-    if (!sameNames(certDnsNames(csr.parsed), cert.requestedNames ?? [])) {
+    if (!sameNames(certDnsNames(csr.parsed), certNames(cert))) {
       throw new BadRequestException('CSR names must match the certificate');
     }
 
     // A domain may have lost its verification since the certificate was created
-    await this.authorizeNames(userId, csr.domains);
+    await this.authorizeNames(cert.userId, csr.domains);
 
-    await this.enforceCertLimits(userId, { excludeCertId: cert.id });
-
-    // Only one CSR can complete it, even if two arrive at once
+    // Counted and stored under the account's lock, like a new request
     const inFlightSince = new Date();
-    const result = await this.TlsCrtRepository.update(
-      { id: cert.id, status: CertStatus.AWAITING_CSR },
-      {
-        rawCsr: csr.raw,
-        // ParsedCsr has `unknown` values, which QueryDeepPartialEntity rejects
-        parsedCsr: csr.parsed as QueryDeepPartialEntity<ParsedCsr>,
-        status: CertStatus.PENDING,
-        failureReason: null,
-        inFlightSince,
-      },
+    const result = await this.withinCertLimits(
+      userId,
+      opts.limits ?? {},
+      (certs) =>
+        certs.update(
+          { id: cert.id, status: cert.status },
+          {
+            ...opts.changes,
+            rawCsr: csr.raw,
+            // ParsedCsr has `unknown` values, which QueryDeepPartialEntity rejects
+            parsedCsr: csr.parsed as QueryDeepPartialEntity<ParsedCsr>,
+            status: CertStatus.PENDING,
+            failureReason: null,
+            inFlightSince,
+          },
+        ),
     );
-    if (result?.affected === 0) {
-      throw new ConflictException(
-        'This certificate is no longer waiting for a CSR',
-      );
-    }
+    if (result?.affected === 0) throw new ConflictException(opts.conflict);
 
     await this.queueIssuance(cert.id, inFlightSince);
 
@@ -996,14 +1123,14 @@ export class TlsService {
     await this.assertCsrAuthorized(cert.userId, cert.rawCsr);
 
     // Plan-based limit checks (retries consume the same quota as new certs)
-    await this.enforceCertLimits(userId);
-
     const inFlightSince = new Date();
-    await this.TlsCrtRepository.update(cert.id, {
-      status: CertStatus.PENDING,
-      inFlightSince,
-      recoveryCount: 0,
-    });
+    await this.withinCertLimits(userId, {}, (certs) =>
+      certs.update(cert.id, {
+        status: CertStatus.PENDING,
+        inFlightSince,
+        recoveryCount: 0,
+      }),
+    );
 
     await this.queueIssuance(cert.id, inFlightSince);
 
@@ -1075,6 +1202,66 @@ export class TlsService {
   ) {
     await this.TlsCrtRepository.update(id, { ...updateTlsCrtDto, status });
     return this.findOneInternal(id);
+  }
+
+  /**
+   * @internal
+   * For the worker: why a job that was just picked up should give its slot
+   * back and run later, or null when it may run now. It waits for the jobs
+   * that became active before it, in any API process:
+   * - one for a certificate with a name in common. The CA gives orders for
+   *   the same names one shared order, so two at once would remove each
+   *   other's challenge value and finalize the same order twice. Run one
+   *   after the other, the later one also finds the shared names already
+   *   validated;
+   * - MAX_RUNNING_PER_ACCOUNT of the same account (organization or user).
+   *
+   * Only earlier jobs count, so the first active job always runs and no two
+   * jobs can wait for each other. Redis keeps the active list in the order
+   * the jobs were picked up. If it can't be read, the job runs.
+   */
+  async reasonToWait(jobId: string, certId: number): Promise<string | null> {
+    try {
+      const active = (
+        await withTimeout(
+          this.tlsCertQueue.getJobs(['active'], 0, -1, true),
+          QUEUE_ADD_TIMEOUT_MS,
+          'Listing active jobs',
+        )
+      ).filter((j): j is NonNullable<typeof j> => !!j);
+      const position = active.findIndex((j) => j.id === jobId);
+      if (position <= 0) return null;
+      const earlier = active
+        .slice(0, position)
+        .map((j) => (j.data as TlsCertJobPayload).certId);
+
+      const certs = await this.TlsCrtRepository.find({
+        where: { id: In([certId, ...earlier]) },
+        relations: { user: true },
+      });
+      const byId = new Map(certs.map((c) => [c.id, c]));
+      const cert = byId.get(certId);
+      if (!cert) return null;
+      const names = new Set(normalizedNames(certNames(cert)));
+
+      let running = 0;
+      for (const id of earlier) {
+        const other = byId.get(id);
+        if (!other) continue;
+        if (normalizedNames(certNames(other)).some((n) => names.has(n))) {
+          return `certificate #${id} has a name in common and is being issued`;
+        }
+        if (accountKey(other) === accountKey(cert)) running++;
+      }
+      return running >= MAX_RUNNING_PER_ACCOUNT
+        ? `the account already has ${running} requests running`
+        : null;
+    } catch (err) {
+      this.logger.warn(
+        `Could not check the running jobs before cert #${certId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
   }
 
   /**
@@ -1437,6 +1624,77 @@ export class TlsService {
   }
 
   /**
+   * Finishes revocations whose request died half way (the process was
+   * stopped between claiming the certificate and recording the result).
+   * Whether the CA got to see it is unknown, so it is asked again; a
+   * certificate it already revoked counts as done. Runs from
+   * RenewalQueueService's sweep, for rows `revoking` for STUCK_AFTER_MS;
+   * each attempt is claimed first, so several processes can run it.
+   *
+   * After MAX_RECOVERIES failed attempts, or once the certificate has
+   * expired, it goes back to `issued` with the reason in failureReason.
+   * Returns the ids now revoked.
+   */
+  async finishRevocations(now = new Date()): Promise<number[]> {
+    // Rows from before revocations recorded when they started
+    await this.TlsCrtRepository.update(
+      { status: CertStatus.REVOKING, inFlightSince: IsNull() },
+      { inFlightSince: now },
+    );
+    const stale = await this.TlsCrtRepository.find({
+      where: {
+        status: CertStatus.REVOKING,
+        inFlightSince: LessThan(new Date(now.getTime() - STUCK_AFTER_MS)),
+      },
+      relations: { user: true },
+    });
+
+    const revoked: number[] = [];
+    for (const cert of stale) {
+      const attempts = (cert.recoveryCount ?? 0) + 1;
+      const claimed = await this.TlsCrtRepository.update(
+        {
+          id: cert.id,
+          status: CertStatus.REVOKING,
+          inFlightSince: cert.inFlightSince!,
+        },
+        { inFlightSince: now, recoveryCount: attempts },
+      );
+      if ((claimed?.affected ?? 0) === 0) continue;
+
+      const reason = cert.revocationReason ?? 0;
+      try {
+        if (!hasValidCert(cert, now)) {
+          throw new Error('the certificate has expired');
+        }
+        await this.acmeIssuerStrategy.revoke(cert.crtPem!, reason);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(
+          `Could not finish revoking cert #${cert.id} (attempt ${attempts}/${MAX_RECOVERIES}): ${message}`,
+        );
+        if (attempts >= MAX_RECOVERIES || !hasValidCert(cert, now)) {
+          await this.TlsCrtRepository.update(
+            { id: cert.id, status: CertStatus.REVOKING, inFlightSince: now },
+            {
+              status: CertStatus.ISSUED,
+              revocationReason: null,
+              inFlightSince: null,
+              recoveryCount: 0,
+              failureReason: `The certificate was not revoked: ${message}`,
+            },
+          );
+        }
+        continue;
+      }
+      await this.recordRevoked(cert, now, reason);
+      this.logger.log(`Finished revoking cert #${cert.id}`);
+      revoked.push(cert.id);
+    }
+    return revoked;
+  }
+
+  /**
    * Worker 'failed' event for a job that won't be retried. Normally the
    * job has already marked its certificate failed; this covers a final
    * failure that couldn't (for example the database was unreachable). Only
@@ -1595,7 +1853,8 @@ export class TlsService {
    * in place until then; that email goes out at most once per certificate
    * per day (claimRenewalFailedEmail), while the cert.failed alert goes to
    * opted-in channels on every failure. A failure that ends 'failed' is
-   * always emailed. Emails never throw (EmailService logs delivery
+   * always emailed, except that repeated failures of a connector's requests
+   * for one certificate share the same daily limit. Emails never throw (EmailService logs delivery
    * errors); an alert queuing error is passed on to the caller.
    */
   async notifyFailure(
@@ -1647,8 +1906,17 @@ export class TlsService {
             }),
           });
         }
-      } else {
+      } else if (cert.managedBy !== 'connector' || failure.renewal) {
         await this.emailService.sendCertFailed(ctx);
+      } else if (
+        // Its connector keeps requesting it until the cause is fixed: at
+        // most one email a day, as for a failing renewal
+        await this.claimRenewalFailedEmail(cert.id, failure.failedAt)
+      ) {
+        await this.emailService.sendCertFailed({
+          ...ctx,
+          retryBy: 'connector',
+        });
       }
     }
     await this.alerts.emit(owner?.id ?? cert.userId, 'cert.failed', {
@@ -1672,6 +1940,28 @@ export class TlsService {
   // --- Plan Limit Helpers ---
 
   /**
+   * Runs `save` only while the user's account is within its certificate
+   * limits. Counted and saved under the account's lock, so requests at the
+   * same time can't both take the last place; `save` must write through the
+   * repository it is given and not wait for anything else.
+   */
+  private async withinCertLimits<T>(
+    userId: string,
+    opts: CertLimitOptions,
+    save: (certs: Repository<TlsCrt>) => Promise<T>,
+  ): Promise<T> {
+    const plan = await this.billingService.resolveUserTier(userId);
+    return underAccountLock(
+      this.TlsCrtRepository.manager,
+      userId,
+      async (manager, memberIds) => {
+        await this.enforceCertLimits(manager, plan, memberIds, opts);
+        return save(manager.getRepository(TlsCrt));
+      },
+    );
+  }
+
+  /**
    * Enforces all cert-related plan limits for a user.
    * Counts are pooled across org members when applicable.
    * Throws HttpException(402) if any limit is exceeded.
@@ -1684,17 +1974,13 @@ export class TlsService {
    * startQueuedRenewals).
    */
   private async enforceCertLimits(
-    userId: string,
-    opts: {
-      concurrentPending?: boolean;
-      excludeCertId?: number;
-    } = {},
+    manager: EntityManager,
+    plan: SubscriptionPlan,
+    memberIds: string[],
+    opts: CertLimitOptions,
   ): Promise<void> {
-    const plan = (await this.billingService.resolveUserTier(
-      userId,
-    )) as SubscriptionPlan;
     const limits = PLAN_LIMITS[plan] ?? PLAN_LIMITS.free;
-    const memberIds = await this.billingService.getResourceCountUserIds(userId);
+    const certs = manager.getRepository(TlsCrt);
 
     // Concurrent pending check (awaiting_csr and queued renewals are not in
     // flight, so not counted)
@@ -1702,7 +1988,7 @@ export class TlsService {
       opts.concurrentPending !== false &&
       limits.concurrentPending !== Infinity
     ) {
-      const pendingCount = await this.TlsCrtRepository.count({
+      const pendingCount = await certs.count({
         where: inFlight(memberIds),
       });
       if (pendingCount >= limits.concurrentPending) {
@@ -1722,7 +2008,7 @@ export class TlsService {
     // Total active certs check: issued, plus awaiting_csr, which hold a
     // place until the connector completes or the user deletes them
     if (limits.totalActiveCerts !== Infinity) {
-      const activeCount = await this.TlsCrtRepository.count({
+      const activeCount = await certs.count({
         where: {
           userId: In(memberIds),
           status: In([CertStatus.ISSUED, CertStatus.AWAITING_CSR]),
@@ -1748,6 +2034,7 @@ export class TlsService {
     // Monthly cert count check (new certificates only)
     if (limits.certsPerMonth !== Infinity) {
       const monthlyCount = await this.countCertsThisMonth(
+        manager,
         memberIds,
         opts.excludeCertId,
       );
@@ -1766,12 +2053,16 @@ export class TlsService {
     }
   }
 
-  private async getOrgMemberIds(userId: string): Promise<string[] | null> {
+  private async getOrgMemberIds(
+    userId: string,
+    roles?: OrgRole[],
+  ): Promise<string[] | null> {
     const user = await this.userRepo.findOne({
       where: { id: userId },
-      select: { id: true, organizationId: true },
+      select: { id: true, organizationId: true, role: true },
     });
     if (!user?.organizationId) return null;
+    if (roles && (!user.role || !roles.includes(user.role))) return null;
     const members = await this.userRepo.find({
       where: { organizationId: user.organizationId },
       select: { id: true },
@@ -1779,22 +2070,32 @@ export class TlsService {
     return members.map((m) => m.id);
   }
 
+  /** Certificates created this month, including issued ones deleted since. */
   private async countCertsThisMonth(
+    manager: EntityManager,
     userIds: string[],
     excludeCertId?: number,
   ): Promise<number> {
-    const startOfMonth = new Date();
-    startOfMonth.setUTCDate(1);
-    startOfMonth.setUTCHours(0, 0, 0, 0);
-
-    return this.TlsCrtRepository.count({
+    const month = monthOf(new Date());
+    const existing = await manager.getRepository(TlsCrt).count({
       where: {
         userId: In(userIds),
-        createdAt: MoreThanOrEqual(startOfMonth),
+        createdAt: MoreThanOrEqual(new Date(month)),
         ...(excludeCertId !== undefined ? { id: Not(excludeCertId) } : {}),
       },
     });
+    const deleted = await manager
+      .getRepository(CertificateUsage)
+      .sum('deleted', { userId: In(userIds), month });
+    return existing + (deleted ?? 0);
   }
+}
+
+/** The account a certificate counts for: the owner's organization, or the owner. */
+function accountKey(cert: TlsCrt): string {
+  return cert.user?.organizationId
+    ? `org:${cert.user.organizationId}`
+    : `user:${cert.userId}`;
 }
 
 /**

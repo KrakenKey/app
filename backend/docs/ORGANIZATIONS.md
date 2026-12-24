@@ -21,7 +21,8 @@ Organizations allow teams to share domains, certificates, and endpoints under a 
 - Only owners can transfer ownership, delete the organization, or manage billing
 - Admins can invite/remove members and update settings but cannot change the owner or access billing
 - Members can create and manage resources (domains, certs, endpoints, portfolio reports, alert channels, connectors) but cannot manage the organization itself
-- Viewers have read-only access: they get `403` on every route that creates or changes those resources. They can still edit their own profile, manage their own API keys and GitHub trust policies, revoke their own connectors, and leave the organization
+- Viewers have read-only access: they get `403` on every route that creates or changes those resources. They can still edit their own profile, manage their own API keys and GitHub trust policies, revoke their own connectors, delete share links of their own reports, and leave the organization
+- Owners and admins can revoke any certificate of the organization. Members can revoke only their own
 
 ## API Endpoints
 
@@ -87,7 +88,7 @@ Inviting does not add the user. It creates a pending invitation, valid for 7 day
 
 - The invited user must already have an account (have logged in at least once). The email address is matched without regard to letter case; when more than one account matches, the invitation is refused (`409`)
 - The user must not belong to another organization
-- The user must not have an active paid subscription
+- The user must not have an active paid subscription. The answer (`409`) is the same as for a user in another organization, so it doesn't say which of the two applies
 - The organization must have a free member seat (checked again on accept)
 - Default role is `member` if not specified
 - Available roles for invitation: `admin`, `member`, `viewer`
@@ -139,6 +140,36 @@ DELETE /organizations/:id/members/:userId
 - Owners and admins can remove any non-owner member
 - Members and viewers can remove themselves (leave the organization), and nobody else (`403`)
 - The owner cannot be removed — use ownership transfer instead
+- The member's domains and certificates stay with the member. Their domains become unverified and get a new verification code, so they have to prove control again; the member gets the domain verification email and the `domain.verification_failed` alert for each domain that was verified. Certificates stay valid, but they can't be renewed until the domain is verified again
+- If the organization still needs a domain, add it to another member's account and verify it there before the member leaves
+- Assignments between the member's endpoints and other members' connected probes, and the other way round, are removed
+
+### Preview a Change
+
+```
+GET /organizations/:id/change-impact?change=member_leaves&userId=:userId
+GET /organizations/:id/change-impact?change=member_becomes_viewer&userId=:userId
+GET /organizations/:id/change-impact?change=organization_deleted
+```
+
+What the change would do to domains and certificates, shown in the dashboard before it is confirmed (dashboard session only). Members can ask about leaving themselves, owners and admins about anyone, and only the owner about deleting the organization.
+
+```json
+{
+  "change": "member_leaves",
+  "domains": ["example.com"],
+  "certificates": 2,
+  "connectorCertificates": [
+    { "certificateId": 12, "name": "www.example.com", "connectorName": "web-01" }
+  ]
+}
+```
+
+`domains` and `certificates` (failed and revoked ones not counted) are the ones that go with the member, or, for `organization_deleted`, the ones of other members that move to the owner. `connectorCertificates` are certificates with `managedBy: "connector"` that a connector stops renewing.
+
+### Connectors and Organization Changes
+
+A connector acts for the member who created it. It stops renewing a certificate when that member and the certificate's owner are no longer in the same organization, when the member becomes a viewer, and when the organization is deleted (certificates move to the owner, connectors stay with their members). The owner of each such certificate gets one email that names the certificates and connectors; it follows the `connector_stale` email preference.
 
 ### Update Organization
 
@@ -162,7 +193,7 @@ DELETE /organizations/:id
 ```
 
 Owner only. Queues an asynchronous dissolution process:
-1. Non-owner member resources (domains, certificates) are transferred to the owner. Members' API keys are not: they stay with the member, who keeps holding them
+1. Non-owner member resources (domains, certificates) are transferred to the owner, and domains keep their verification. A hostname that several members added becomes one domain. Endpoints and probes stay with their owners; assignments between different members are removed. Members' API keys are not: they stay with the member, who keeps holding them
 2. Member associations are cleared
 3. The organization subscription reverts to a personal subscription
 4. The organization record is deleted

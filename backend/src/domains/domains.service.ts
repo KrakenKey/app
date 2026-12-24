@@ -3,6 +3,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   HttpException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -16,6 +17,7 @@ import { resolveTxtAuthoritative } from '../common/net/authoritative-dns';
 import { MetricsService } from '../metrics/metrics.service';
 import { FunnelService } from '../funnel/funnel.service';
 import { BillingService } from '../billing/billing.service';
+import { underAccountLock } from '../billing/limits/account-lock';
 import { PLAN_LIMITS } from '../billing/constants/plan-limits';
 import type { SubscriptionPlan } from '@krakenkey/shared';
 
@@ -46,6 +48,11 @@ function dnsErrorCode(err: unknown): string {
   return 'UNKNOWN';
 }
 
+/** The TXT record value that proves control of a domain, new for each use. */
+export function newVerificationCode(): string {
+  return `krakenkey-site-verification=${randomBytes(16).toString('hex')}`;
+}
+
 @Injectable()
 export class DomainsService {
   private readonly logger = new Logger(DomainsService.name);
@@ -70,50 +77,53 @@ export class DomainsService {
     createDomainDto: CreateDomainDto,
   ): Promise<Domain> {
     // Check if the user has already added this domain
-    const existing = await this.domainsRepository.findOne({
-      where: { hostname: createDomainDto.hostname, userId },
-    });
-
+    const same = { hostname: createDomainDto.hostname, userId };
+    const existing = await this.domainsRepository.findOne({ where: same });
     if (existing) {
       return existing;
     }
 
-    // Plan-based domain limit check (pooled across org members)
+    // Plan-based domain limit check (pooled across org members), counted and
+    // saved under the account's lock
     const plan = (await this.billingService.resolveUserTier(
       userId,
     )) as SubscriptionPlan;
     const limits = PLAN_LIMITS[plan] ?? PLAN_LIMITS.free;
-    if (limits.domains !== Infinity) {
-      const memberIds =
-        await this.billingService.getResourceCountUserIds(userId);
-      const count = await this.domainsRepository.count({
-        where: { userId: In(memberIds) },
-      });
-      if (count >= limits.domains) {
-        throw new HttpException(
-          {
-            message: 'Domain limit reached',
-            code: 'plan_limit_exceeded',
-            limit: limits.domains,
-            current: count,
-            plan,
-          },
-          402,
-        );
-      }
-    }
-
-    // Generate a unique verification string (e.g., krakenkey-site-verification=...)
-    const verificationCode = `krakenkey-site-verification=${randomBytes(16).toString('hex')}`;
-
-    const domain = this.domainsRepository.create({
-      hostname: createDomainDto.hostname,
+    const { domain: saved, created } = await underAccountLock(
+      this.domainsRepository.manager,
       userId,
-      verificationCode,
-      isVerified: false,
-    });
+      async (manager, memberIds) => {
+        const domains = manager.getRepository(Domain);
+        // Added by a request at the same time
+        const added = await domains.findOne({ where: same });
+        if (added) return { domain: added, created: false };
 
-    const saved = await this.domainsRepository.save(domain);
+        if (limits.domains !== Infinity) {
+          const count = await domains.count({
+            where: { userId: In(memberIds) },
+          });
+          if (count >= limits.domains) {
+            throw new HttpException(
+              {
+                message: 'Domain limit reached',
+                code: 'plan_limit_exceeded',
+                limit: limits.domains,
+                current: count,
+                plan,
+              },
+              402,
+            );
+          }
+        }
+        const domain = domains.create({
+          ...same,
+          verificationCode: newVerificationCode(),
+          isVerified: false,
+        });
+        return { domain: await domains.save(domain), created: true };
+      },
+    );
+    if (!created) return saved;
 
     const first = await this.funnel.markFirst(userId, 'firstDomainAddedAt');
     void this.funnel.record('domain.added', userId, { first });
@@ -236,10 +246,21 @@ export class DomainsService {
       );
     }
 
+    // Only for the code that was looked up: it changes when the owner leaves
+    // an organization, which may have happened during the lookup
+    const verifiedAt = new Date();
+    const updated = await this.domainsRepository.update(
+      { id: domain.id, verificationCode: domain.verificationCode },
+      { isVerified: true, verifiedAt },
+    );
+    if (!updated.affected) {
+      throw new ConflictException(
+        'The verification code of this domain changed. Reload the domain, update the TXT record and try again.',
+      );
+    }
     domain.isVerified = true;
-    domain.verifiedAt = new Date();
+    domain.verifiedAt = verifiedAt;
     this.metricsService.domainsVerifiedTotal.inc({ status: 'verified' });
-    const saved = await this.domainsRepository.save(domain);
     // Milestones belong to the domain's owner, who may not be the caller
     // (an organization member can verify another member's domain).
     const first = await this.funnel.markFirst(
@@ -247,7 +268,7 @@ export class DomainsService {
       'firstDomainVerifiedAt',
     );
     void this.funnel.record('domain.verified', domain.userId, { first });
-    return saved;
+    return domain;
   }
 
   /**

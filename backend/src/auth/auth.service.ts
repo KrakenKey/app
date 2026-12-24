@@ -24,6 +24,7 @@ import { Domain } from '../domains/entities/domain.entity';
 import { TlsCrt } from '../certs/tls/entities/tls-crt.entity';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { BillingService } from '../billing/billing.service';
+import { underAccountLock } from '../billing/limits/account-lock';
 import { PlanLimitsService } from '../billing/limits/plan-limits.service';
 import { PLAN_LIMITS } from '../billing/constants/plan-limits';
 import { EmailService } from '../notifications/email.service';
@@ -449,7 +450,7 @@ export class AuthService implements OnModuleInit {
     restrictions: ApiKeyRestrictions = {},
   ) {
     const limits = await this.validateRestrictions(userId, restrictions);
-    await this.assertApiKeyLimit(userId);
+    const plan = await this.assertApiKeyLimit(userId);
 
     const rawKey = `kk_${randomBytes(24).toString('hex')}`;
     const hash = await this.hashNewKey(rawKey);
@@ -461,7 +462,17 @@ export class AuthService implements OnModuleInit {
       ...(expiresAt ? { expiresAt: new Date(expiresAt) } : {}),
       ...limits,
     });
-    await this.userApiKeyRepo.save(apiKey);
+    // Counted again under the account's lock, so that requests at the same
+    // time can't both take the last slot
+    await underAccountLock(
+      this.userApiKeyRepo.manager,
+      userId,
+      async (manager, userIds) => {
+        const keys = manager.getRepository(UserApiKey);
+        await this.checkApiKeyCount(keys, plan, userIds);
+        await keys.save(apiKey);
+      },
+    );
     void this.funnel.record('api_key.created', userId);
 
     const response: CreateApiKeyResponse = {
@@ -545,18 +556,29 @@ export class AuthService implements OnModuleInit {
   /**
    * Throws 402 when the user's plan has no API key slots left (pooled across
    * org members). Device login calls this at approval so the dashboard can
-   * show the error, before the key is created.
+   * show the error, before the key is created. Returns the plan.
    */
-  async assertApiKeyLimit(userId: string): Promise<void> {
+  async assertApiKeyLimit(userId: string): Promise<SubscriptionPlan> {
     const plan = (await this.billingService.resolveUserTier(
       userId,
     )) as SubscriptionPlan;
+    await this.checkApiKeyCount(
+      this.userApiKeyRepo,
+      plan,
+      await this.billingService.getResourceCountUserIds(userId),
+    );
+    return plan;
+  }
+
+  private async checkApiKeyCount(
+    keys: Repository<UserApiKey>,
+    plan: SubscriptionPlan,
+    memberIds: string[],
+  ): Promise<void> {
     const limits = PLAN_LIMITS[plan] ?? PLAN_LIMITS.free;
     if (limits.apiKeys !== Infinity) {
-      const memberIds =
-        await this.billingService.getResourceCountUserIds(userId);
       // Short-lived keys (GitHub OIDC, connectors) don't take a plan slot
-      const count = await this.userApiKeyRepo.count({
+      const count = await keys.count({
         where: { userId: In(memberIds), revokedAt: IsNull(), source: IsNull() },
       });
       if (count >= limits.apiKeys) {

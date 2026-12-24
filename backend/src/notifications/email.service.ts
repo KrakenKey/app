@@ -18,6 +18,7 @@ import {
   activationReminderTemplate,
   apiKeyExpiredUseTemplate,
   deployFailedTemplate,
+  connectorAccessLostTemplate,
   connectorStaleTemplate,
   paymentFailedTemplate,
   opsNotificationTemplate,
@@ -26,6 +27,13 @@ import {
 import type { EmailBranding, EmailContent } from './templates';
 import { User } from '../users/entities/user.entity';
 import { NotificationType } from '@krakenkey/shared';
+
+/**
+ * Who renews an expiring certificate: KrakenKey, a customer's connector, or
+ * nobody, because auto-renewal is paused for the account (Starter owners
+ * confirm it every six months) or off for the certificate.
+ */
+export type ExpiringCertRenewal = 'krakenkey' | 'connector' | 'paused' | 'off';
 
 export interface CertEmailContext {
   userId?: string;
@@ -36,6 +44,8 @@ export interface CertEmailContext {
   expiresAt?: Date;
   daysUntilExpiry?: number;
   errorMessage?: string;
+  /** Expiry warnings: who renews the certificate. */
+  renewal?: ExpiringCertRenewal;
   /** Renewal failures: the CA asked for early replacement (ARI). */
   replacementRequested?: boolean;
   /**
@@ -59,6 +69,11 @@ export interface DomainVerificationFailedContext {
    */
   dnsError?: string;
   failedChecks?: number;
+  /**
+   * Set when the domain has to be verified again, with this new code,
+   * because its owner left the organization of this name.
+   */
+  leftOrganization?: string;
 }
 
 export interface PlanLimitReachedContext {
@@ -145,6 +160,15 @@ export interface ConnectorStaleContext {
   username: string;
   email: string;
   connectors: StaleConnector[];
+}
+
+export interface ConnectorAccessLostContext {
+  userId?: string;
+  username: string;
+  email: string;
+  /** What happened, as in "Because <reason>, ...". */
+  reason: string;
+  certificates: { certificateName: string; connectors: string[] }[];
 }
 
 export interface PaymentFailedContext {
@@ -363,7 +387,9 @@ export class EmailService {
       return;
     await this.send(
       ctx.email,
-      `Domain verification failed: ${ctx.hostname}`,
+      ctx.leftOrganization
+        ? `Verify your domain again: ${ctx.hostname}`
+        : `Domain verification failed: ${ctx.hostname}`,
       domainVerificationFailedTemplate(ctx, this.brand),
     );
   }
@@ -435,6 +461,25 @@ export class EmailService {
       ctx.email,
       subject,
       connectorStaleTemplate(ctx, this.brand),
+    );
+  }
+
+  /**
+   * Certificates a connector stopped renewing because an organization
+   * changed. Goes with the connector emails in the preferences.
+   */
+  async sendConnectorAccessLost(
+    ctx: ConnectorAccessLostContext,
+  ): Promise<void> {
+    if (!(await this.shouldSend(ctx.userId, NotificationType.CONNECTOR_STALE)))
+      return;
+    const n = ctx.certificates.length;
+    await this.send(
+      ctx.email,
+      n === 1
+        ? `No longer renewed by a connector: ${ctx.certificates[0].certificateName}`
+        : `${n} certificates are no longer renewed by a connector`,
+      connectorAccessLostTemplate(ctx, this.brand),
     );
   }
 

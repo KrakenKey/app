@@ -836,7 +836,8 @@ describe('BillingService', () => {
         },
       } as any);
 
-      expect(mockRepository.save).toHaveBeenCalledWith(
+      expect(mockRepository.update).toHaveBeenCalledWith(
+        mockSubscription.id,
         expect.objectContaining({
           plan: 'free',
           status: 'canceled',
@@ -1287,7 +1288,8 @@ describe('BillingService', () => {
         event('customer.subscription.deleted', { id: 'sub_test123' }),
       );
 
-      expect(mockRepository.save).toHaveBeenCalledWith(
+      expect(mockRepository.update).toHaveBeenCalledWith(
+        mockSubscription.id,
         expect.objectContaining({
           plan: 'free',
           status: 'canceled',
@@ -2167,10 +2169,12 @@ describe('BillingService', () => {
         isFailed: jest.fn().mockResolvedValue(true),
         remove: jest.fn(),
         failedReason: 'boom',
+        data: { organizationId: orgId, cancelSubscription: true },
       };
       queue.getJob.mockResolvedValue(failed);
 
-      await service.queueDissolution(orgId, true);
+      // The failed job's cancelSubscription is kept
+      await service.queueDissolution(orgId);
 
       expect(queue.getJob).toHaveBeenCalledWith(`dissolve-${orgId}`);
       expect(failed.remove).toHaveBeenCalled();
@@ -2225,6 +2229,7 @@ describe('BillingService', () => {
         find: jest.fn().mockResolvedValue([{ id: ownerId, role: 'owner' }]),
         save: jest.fn(),
         delete: jest.fn(),
+        update: jest.fn(),
         createQueryBuilder: jest.fn().mockReturnValue({
           update: jest.fn().mockReturnThis(),
           set: jest.fn().mockReturnThis(),
@@ -2317,16 +2322,25 @@ describe('BillingService', () => {
 
     it("moves members' domains and certificates to the owner but leaves their API keys", async () => {
       setup(null);
-      manager.find.mockResolvedValue([
-        { id: ownerId, role: 'owner' },
-        { id: 'member-1', role: 'member' },
-      ]);
+      manager.find.mockImplementation((entity: unknown) =>
+        Promise.resolve(
+          entity === User
+            ? [
+                { id: ownerId, role: 'owner' },
+                { id: 'member-1', role: 'member' },
+              ]
+            : [],
+        ),
+      );
 
       await service.dissolveOrganization(orgId);
 
       const qb = manager.createQueryBuilder();
       const updated = (qb.update as jest.Mock).mock.calls.map((c) => c[0]);
-      expect(updated).toEqual(expect.arrayContaining([Domain, TlsCrt]));
+      expect(updated).toContain(TlsCrt);
+      expect(manager.update).toHaveBeenCalledWith(Domain, expect.anything(), {
+        userId: ownerId,
+      });
       // A member's key moved to the owner would act as the owner
       expect(updated).not.toContain(UserApiKey);
       expect(qb.set).toHaveBeenCalledWith({ userId: ownerId });

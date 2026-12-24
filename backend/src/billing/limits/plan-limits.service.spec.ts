@@ -1,10 +1,8 @@
 import { HttpException } from '@nestjs/common';
 import { FindOperator } from 'typeorm';
 import { PLAN_LIMITS } from '@krakenkey/shared';
-import {
-  PLAN_LIMIT_LOCK_NAMESPACE,
-  PlanLimitsService,
-} from './plan-limits.service';
+import { PLAN_LIMIT_LOCK_NAMESPACE } from './account-lock';
+import { PlanLimitsService } from './plan-limits.service';
 import { planLimitMessage } from './plan-limit-error';
 
 function countRepo(n: number) {
@@ -20,7 +18,7 @@ describe('PlanLimitsService', () => {
     count: jest.Mock;
     find: jest.Mock;
     findOne: jest.Mock;
-    manager: { transaction: jest.Mock };
+    manager: { transaction: jest.Mock; getRepository: jest.Mock };
   };
   // What runs inside the transaction: the lock, then counts and saves
   let calls: string[];
@@ -52,7 +50,7 @@ describe('PlanLimitsService', () => {
       count: jest.fn().mockResolvedValue(0),
       findOne: jest.fn().mockResolvedValue({ id: 'u1', organizationId: null }),
       find: jest.fn().mockResolvedValue([{ id: 'u1' }, { id: 'u2' }]),
-      manager: { transaction: jest.fn() },
+      manager: { transaction: jest.fn(), getRepository: jest.fn(() => users) },
     };
     manager = {
       query: jest.fn(async (sql: string, params?: unknown[]) => {

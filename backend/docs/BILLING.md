@@ -30,6 +30,8 @@ Plan ids are `free`, `pro`, `business` and `enterprise`. The free plan is called
 
 ### Per-plan feature limits
 
+Domains, API keys, monitored endpoints and certificates are counted and created by their own services; each does it in `underAccountLock()` (`src/billing/limits/account-lock.ts`), a transaction holding a per-account advisory lock, so requests at the same time can't go past a limit. `PlanLimitsService` uses the same lock.
+
 Connectors (active, not revoked), alert channels, GitHub OIDC trust policies and organization members are limited by plan (`connectors`, `alertChannels`, `githubOidcTrusts` and `orgMembers` in `PLAN_LIMITS`). `PlanLimitsService` (`src/billing/limits/`) checks them:
 
 - **Pooled like domains.** Connectors, channels and trust policies are counted across every member of the user's organization (`getResourceCountUserIds`), or the user alone. Members are counted per organization, owner included.
@@ -297,7 +299,7 @@ Organizations have their own billing relationship:
 - When a user creates an organization (requires the Pro plan or higher; Pro allows 3 members, owner included), their personal subscription is converted to an organization subscription
 - The organization owner controls billing — non-owners cannot access billing endpoints
 - If an organization is downgraded to a plan that can't back one, the organization is automatically dissolved:
-  1. Non-owner member resources (domains, certificates) are transferred to the organization owner
+  1. Non-owner member resources (domains, certificates) are transferred to the organization owner. Where the owner and members, or two members, added the same hostname, one domain is kept (a verified one if there is any, then the owner's, then the oldest), and API keys, connectors and GitHub trust policies limited to the others are pointed at it
   2. Member associations are cleared
   3. The subscription reverts to a personal subscription
   4. The organization is deleted
@@ -308,6 +310,10 @@ Dissolution runs as an `orgDissolution` BullMQ job, keyed `dissolve-<organizatio
 
 The job runs up to 3 attempts (the first try plus 2 retries) with exponential backoff from a 5-second base.
 
+A second request while a job is waiting or running is ignored too, along with its `cancelSubscription`. So the plan never depends on the job: when a subscription ends (`customer.subscription.deleted`, or the marketplace equivalent), its row is set to `free` / `canceled` before the dissolution is queued, and the members have Starter limits from then on. A failed job that is replaced passes its `cancelSubscription` on.
+
+`DissolutionRecoveryService` runs hourly (`35 * * * *`) and queues the dissolution again for organizations still in `dissolving` whose job failed an hour or more ago, or is gone from Redis.
+
 ### Owner subscription conflicts
 
 Step 3 above reassigns the organization's subscription row to the owner. A user may hold only one personal subscription (enforced by the `UQ_subscription_userId_partial` index), and the owner can already have one — for example a member who kept a personal subscription and was later promoted to owner. When both rows exist, the outcome depends on which subscriptions are still live in Stripe:
@@ -316,9 +322,10 @@ Step 3 above reassigns the organization's subscription row to the owner. A user 
 |-----------|---------|
 | Dissolution requested with `cancelSubscription` (queued by the `customer.subscription.deleted` webhook) | The org's Stripe subscription is already cancelled, so its row is deleted and the owner keeps their personal subscription |
 | Owner's personal subscription is not billing (no Stripe subscription, or `canceled` / `incomplete_expired`) | The owner's inactive row is deleted and the org's paid subscription replaces it |
+| The org's subscription ended after the job was queued, and the owner's personal one is live | The org's row is deleted and the owner keeps their personal subscription |
 | Both are billing in Stripe | The job fails with an `UnrecoverableError` and is left for manual review |
 
-The last case is deliberate: deleting either row would orphan a subscription that is still charging the customer. It raises `UnrecoverableError` rather than a plain error so BullMQ does not burn the remaining retries on a conflict that cannot resolve itself. The transaction rolls back and the organization stays in `dissolving` status until an operator resolves the duplicate.
+The last case is deliberate: deleting either row would orphan a subscription that is still charging the customer. It raises `UnrecoverableError` rather than a plain error so BullMQ does not burn the remaining retries on a conflict that cannot resolve itself. The transaction rolls back and the organization stays in `dissolving` status until an operator resolves the duplicate; the hourly recovery then finishes the dissolution.
 
 The error message names the owner, both subscription IDs and the organization, but nothing logs it when the job fails: the dissolution processor has no failure handler. It is stored as the job's `failedReason` in BullMQ, and only reaches the application log if the dissolution is queued again (the removal of the failed job logs the reason). To catch these, alert on `bullmq_queue_jobs{queue="orgDissolution",state="failed"} > 0` (see [Observability](./OBSERVABILITY.md#queues)) and read the reason from the failed job.
 

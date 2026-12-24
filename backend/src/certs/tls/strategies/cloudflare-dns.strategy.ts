@@ -9,6 +9,9 @@ import { ConfigService } from '@nestjs/config/dist/config.service';
 /** Records per page when reading the whole zone. */
 const LIST_PAGE_SIZE = 1000;
 
+/** Cloudflare's code for "An identical record already exists." */
+const IDENTICAL_RECORD_EXISTS = 81058;
+
 @Injectable()
 export class CloudflareDnsStrategy implements DnsProvider {
   private readonly client: Cloudflare;
@@ -23,6 +26,11 @@ export class CloudflareDnsStrategy implements DnsProvider {
     ) as string;
   }
 
+  /**
+   * Publishes the value. One that is already there counts as published: an
+   * interrupted order leaves its values behind, and the CA can hand the
+   * next attempt the same order, with the same values.
+   */
   async createRecord(
     clientDomain: string,
     challengeToken: string,
@@ -31,13 +39,18 @@ export class CloudflareDnsStrategy implements DnsProvider {
     const hostname = clientDomain.replace(/^_acme-challenge\./, '');
     const recordName = `${hostname.replace(/\./g, '-')}.${this.authZoneDomain}`;
 
-    await this.client.dns.records.create({
-      zone_id: zoneId || '',
-      type: 'TXT',
-      name: recordName,
-      content: challengeToken,
-      ttl: 60, // ACME challenges should have low TTL for fast verification
-    });
+    try {
+      await this.client.dns.records.create({
+        zone_id: zoneId || '',
+        type: 'TXT',
+        name: recordName,
+        content: challengeToken,
+        ttl: 60, // ACME challenges should have low TTL for fast verification
+      });
+    } catch (err) {
+      const { errors } = err as { errors?: { code?: number }[] };
+      if (!errors?.some((e) => e.code === IDENTICAL_RECORD_EXISTS)) throw err;
+    }
   }
 
   /**

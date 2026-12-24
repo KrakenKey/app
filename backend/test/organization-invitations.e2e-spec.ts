@@ -5,9 +5,11 @@ import request from 'supertest';
 import { BillingService } from '../src/billing/billing.service';
 import { PlanLimitsService } from '../src/billing/limits/plan-limits.service';
 import { FunnelService } from '../src/funnel/funnel.service';
+import { AlertsService } from '../src/notifications/channels/alerts.service';
 import { EmailService } from '../src/notifications/email.service';
 import { OrganizationInvitation } from '../src/organizations/entities/organization-invitation.entity';
 import { Organization } from '../src/organizations/entities/organization.entity';
+import { OrganizationImpactService } from '../src/organizations/organization-impact.service';
 import { OrganizationsController } from '../src/organizations/organizations.controller';
 import { OrganizationsService } from '../src/organizations/organizations.service';
 import { User } from '../src/users/entities/user.entity';
@@ -113,7 +115,10 @@ describe('Organization invitations (e2e)', () => {
         },
         {
           provide: BillingService,
-          useValue: { getSubscription: () => Promise.resolve(null) },
+          useValue: {
+            getSubscription: () => Promise.resolve(null),
+            expireOpenCheckouts: () => Promise.resolve(),
+          },
         },
         {
           provide: PlanLimitsService,
@@ -126,6 +131,8 @@ describe('Organization invitations (e2e)', () => {
           },
         },
         { provide: EmailService, useValue: email },
+        { provide: AlertsService, useValue: {} },
+        { provide: OrganizationImpactService, useValue: {} },
         {
           provide: FunnelService,
           useValue: { carryFirstPaid: async () => {} },

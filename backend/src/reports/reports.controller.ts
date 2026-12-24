@@ -175,12 +175,12 @@ export class ReportsController {
   @Delete(':id/share')
   @HttpCode(204)
   @RequireScope('account:write')
+  // Open to viewers: a link they shared before they became one is theirs to
+  // take back
   @ApiOperation({ summary: 'Revoke the share link' })
   @ApiParam({ name: 'id', description: 'Report UUID' })
   @ApiResponse({ status: 204, description: 'Revoked' })
   @ApiResponse({ status: 404, description: 'Report not found' })
-  @ApiResponse({ status: 403, description: 'Viewers cannot change reports' })
-  @Roles('owner', 'admin', 'member')
   @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_WRITE)
   async revokeShare(
     @Request() req: RequestWithUser,

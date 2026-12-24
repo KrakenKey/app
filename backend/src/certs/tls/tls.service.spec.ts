@@ -1,3 +1,5 @@
+import { mockManager } from '../../billing/limits/account-lock.testing';
+import { CertificateUsage } from './entities/certificate-usage.entity';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   NotFoundException,
@@ -29,6 +31,7 @@ describe('TlsService', () => {
   let certUtilService: CertUtilService;
   let domainsService: DomainsService;
   let mockAcme: Record<string, jest.Mock>;
+  let mockUsage: { sum: jest.Mock };
   let mockRepository: any;
   let mockQueue: any;
   let billingService: { resolveUserTier: jest.Mock };
@@ -91,13 +94,11 @@ describe('TlsService', () => {
       ({ where }: { where?: { renewalQueuedAt?: unknown } } = {}) =>
         Promise.resolve(where?.renewalQueuedAt ? claimed : []),
     );
-    const mockManager = {
-      query: jest.fn().mockResolvedValue([]),
-      getRepository: () => mockRepository,
-    };
-    mockRepository.manager = {
-      transaction: jest.fn((run: (m: unknown) => unknown) => run(mockManager)),
-    };
+    mockUsage = { sum: jest.fn().mockResolvedValue(null) };
+    mockRepository.manager = mockManager(
+      [TlsCrt, mockRepository],
+      [CertificateUsage, mockUsage],
+    );
 
     mockQueue = {
       add: jest.fn().mockResolvedValue({}),
@@ -1214,16 +1215,27 @@ describe('TlsService', () => {
       // Claimed only while still issued
       expect(mockRepository.update).toHaveBeenCalledWith(
         { id: 1, status: 'issued' },
-        { status: 'revoking', renewalQueuedAt: null, inFlightSince: null },
+        {
+          status: 'revoking',
+          revocationReason: 4,
+          renewalQueuedAt: null,
+          inFlightSince: expect.any(Date),
+          recoveryCount: 0,
+        },
       );
       expect(mockAcme.revoke).toHaveBeenCalledWith(issuedCert.crtPem, 4);
-      expect(mockRepository.update).toHaveBeenCalledWith(1, {
-        status: 'revoked',
-        revocationReason: 4,
-        revokedAt: expect.any(Date),
-        renewalFailedAt: null,
-        failureReason: null,
-      });
+      expect(mockRepository.update).toHaveBeenCalledWith(
+        { id: 1, status: 'revoking', inFlightSince: expect.any(Date) },
+        {
+          status: 'revoked',
+          revocationReason: 4,
+          revokedAt: expect.any(Date),
+          inFlightSince: null,
+          recoveryCount: 0,
+          renewalFailedAt: null,
+          failureReason: null,
+        },
+      );
       expect(result).toEqual({ id: 1, status: 'revoked' });
     });
 
@@ -1232,13 +1244,10 @@ describe('TlsService', () => {
 
       await service.revoke(1, userId);
 
-      expect(mockRepository.update).toHaveBeenCalledWith(1, {
-        status: 'revoked',
-        revocationReason: 0,
-        revokedAt: expect.any(Date),
-        renewalFailedAt: null,
-        failureReason: null,
-      });
+      expect(mockRepository.update).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ status: 'revoked', revocationReason: 0 }),
+      );
     });
 
     it('throws BadRequestException when cert is not issued', async () => {
@@ -1270,9 +1279,10 @@ describe('TlsService', () => {
       await expect(service.revoke(1, userId)).rejects.toThrow(
         InternalServerErrorException,
       );
-      expect(mockRepository.update).toHaveBeenCalledWith(1, {
-        status: 'issued',
-      });
+      expect(mockRepository.update).toHaveBeenLastCalledWith(
+        { id: 1, status: 'revoking', inFlightSince: expect.any(Date) },
+        { status: 'issued', revocationReason: null, inFlightSince: null },
+      );
     });
   });
 

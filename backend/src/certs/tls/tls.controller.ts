@@ -207,7 +207,7 @@ export class TlsController {
   @ApiOperation({
     summary: 'Revoke a certificate',
     description:
-      "Revokes an issued certificate. A certificate whose renewal is still waiting for a slot (status 'renewing', renewalQueuedAt set) can be revoked too; the waiting renewal is dropped.",
+      "Revokes an issued certificate. A certificate whose renewal is still waiting for a slot (status 'renewing', renewalQueuedAt set) can be revoked too; the waiting renewal is dropped. Organization owners and admins can revoke any certificate of their organization, other members their own.",
   })
   @ApiParam({ name: 'id', description: 'Certificate ID' })
   @ApiResponse({ status: 200, description: 'Certificate revocation initiated' })
@@ -271,6 +271,8 @@ export class TlsController {
       '`awaiting_csr` certificate, { csrPem } is required and its names must ' +
       'equal `requestedNames`; the certificate is then issued like a new ' +
       "request (status 'pending'), and ifDue always treats it as due. " +
+      'The same goes for a `failed` connector-managed certificate, at most ' +
+      'once an hour. ' +
       'A renewal past the concurrent pending limit is not refused: it ' +
       "waits (202, queued: true, status 'renewing', renewalQueuedAt set) " +
       'and starts on its own, oldest first, as earlier requests finish. ' +
@@ -312,22 +314,23 @@ export class TlsController {
   @ApiResponse({
     status: 400,
     description:
-      'Certificate not issued (pending, issuing, failed, revoking, revoked) or missing CSR data, invalid CSR, ' +
+      'Certificate not issued (pending, issuing, failed unless connector-managed and sent with csrPem, revoking, revoked) or missing CSR data, invalid CSR, ' +
       "'CSR names must match the certificate', or 'This certificate is " +
       "waiting for a CSR' (awaiting_csr without csrPem)",
   })
   @ApiResponse({
     status: 402,
     description:
-      'Completing an awaiting_csr certificate only: monthly or concurrent ' +
-      'pending limit reached. Renewals are never refused for plan limits.',
+      'Completing an awaiting_csr certificate, or issuing a failed ' +
+      'connector-managed one again: a certificate limit was reached. Renewals are never refused for plan limits.',
   })
   @ApiResponse({
     status: 409,
     description:
       "A renewal of the certificate is already running or waiting (status 'renewing', " +
       'without ifDue), another request started one at the same moment, or ' +
-      'another request completed the awaiting_csr certificate meanwhile',
+      'another request completed the awaiting_csr certificate meanwhile. Also ' +
+      'when a connector requests a failed certificate again within an hour',
   })
   @ApiResponse({
     status: 403,

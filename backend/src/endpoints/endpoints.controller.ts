@@ -65,6 +65,7 @@ export class EndpointsController {
     @Request() req: RequestWithUser,
     @Body() dto: CreateEndpointDto,
   ) {
+    this.keyAccess.assertCanChange(req.user, 'endpoints');
     await this.keyAccess.assertCanMonitorHost(req.user, dto.host);
     return this.endpointsService.create(req.user.userId, dto);
   }
@@ -117,6 +118,7 @@ export class EndpointsController {
   @ApiOperation({ summary: 'Update endpoint' })
   @ApiParam({ name: 'id', description: 'Endpoint UUID' })
   @ApiResponse({ status: 200, description: 'Endpoint updated' })
+  @ApiResponse({ status: 400, description: 'Unknown probe id' })
   @ApiResponse({ status: 404, description: 'Endpoint not found' })
   @Roles('owner', 'admin', 'member')
   @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_WRITE)
@@ -125,6 +127,7 @@ export class EndpointsController {
     @Param('id') id: string,
     @Body() dto: UpdateEndpointDto,
   ) {
+    this.keyAccess.assertCanChange(req.user, 'endpoints');
     await this.checkKeyAccess(req, id);
     return this.endpointsService.update(id, req.user.userId, dto);
   }
@@ -138,6 +141,7 @@ export class EndpointsController {
   @Roles('owner', 'admin', 'member')
   @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_WRITE)
   async remove(@Request() req: RequestWithUser, @Param('id') id: string) {
+    this.keyAccess.assertCanChange(req.user, 'endpoints');
     await this.checkKeyAccess(req, id);
     return this.endpointsService.delete(id, req.user.userId);
   }
@@ -166,6 +170,7 @@ export class EndpointsController {
     @Param('id') id: string,
     @Body() dto: AssignProbesDto,
   ) {
+    this.keyAccess.assertCanChange(req.user, 'endpoints');
     await this.checkKeyAccess(req, id);
     return this.endpointsService.assignProbes(
       id,
@@ -188,6 +193,7 @@ export class EndpointsController {
     @Param('id') id: string,
     @Param('probeId') probeId: string,
   ) {
+    this.keyAccess.assertCanChange(req.user, 'endpoints');
     await this.checkKeyAccess(req, id);
     return this.endpointsService.unassignProbe(id, req.user.userId, probeId);
   }
@@ -206,6 +212,7 @@ export class EndpointsController {
     @Param('id') id: string,
     @Body() dto: AddHostedRegionDto,
   ) {
+    this.keyAccess.assertCanChange(req.user, 'endpoints');
     await this.checkKeyAccess(req, id);
     return this.endpointsService.addHostedRegion(
       id,
@@ -228,6 +235,7 @@ export class EndpointsController {
     @Param('id') id: string,
     @Param('region') region: string,
   ) {
+    this.keyAccess.assertCanChange(req.user, 'endpoints');
     await this.checkKeyAccess(req, id);
     return this.endpointsService.removeHostedRegion(
       id,
@@ -251,6 +259,7 @@ export class EndpointsController {
   @Roles('owner', 'admin', 'member')
   @RateLimitCategoryDecorator(RateLimitCategory.AUTHENTICATED_WRITE)
   async requestScan(@Request() req: RequestWithUser, @Param('id') id: string) {
+    this.keyAccess.assertCanChange(req.user, 'endpoints');
     await this.checkKeyAccess(req, id);
     return this.endpointsService.requestScan(id, req.user.userId);
   }

@@ -53,8 +53,8 @@ Scan intervals follow the endpoint owner's plan (the organization's plan for an 
 `POST /probes/report`:
 
 - Matches results on host, port **and SNI** (the endpoint's SNI, or its host), so endpoints of different accounts on the same host and port with different SNI each get their own result.
-- Matches a connected probe's results only to the owner's endpoints **assigned to that probe**, and a hosted probe's only to endpoints with a hosted region equal to the region the probe **registered** with (a probe registered as connected can't send hosted results).
-- Takes at most one result per endpoint per report, at most 1,000 results (`MAX_REPORT_RESULTS`) and a body up to 2 MB for requests with a `kk_` or `kk_svc_` bearer token (other requests get the usual 100 kB). A connected probe scans at most its owner's monitored endpoints (300 on Business), all in one report on older versions; 2 MB holds that many results even when every certificate has 100 names.
+- Matches a connected probe's results only to endpoints **assigned to that probe** that belong to its owner or another member of the owner's organization, and a hosted probe's only to endpoints with a hosted region equal to the region the probe **registered** with (a probe registered as connected can't send hosted results).
+- Takes at most one result per endpoint per report, at most 1,000 results (`MAX_REPORT_RESULTS`) and a body up to 2 MB for requests with a `kk_` or `kk_svc_` bearer token (other requests get the usual 100 kB). A connected probe scans at most the monitored endpoints of its owner's account (300 on Business), all in one report on older versions; 2 MB holds that many results even when every certificate has 100 names.
 - Cleans the text a scanned server controls before storing it, and never refuses a report for it: control characters are replaced by `U+FFFD`, each text field keeps at most 1,000 characters, and a certificate keeps its first 500 names of at most 253 characters each.
 - Stores the results together. If Postgres refuses one (a value it can't hold, an endpoint deleted meanwhile), the results are stored one by one and only the refused ones are skipped and logged. Any other database error answers `500`, so the probe sends the report again.
 - Marks a probe that was `stale` as `active` again, as registering does.
@@ -123,6 +123,8 @@ PATCH /endpoints/:id
   "isActive": false
 }
 ```
+
+It also takes `probeIds` and `hostedRegions`. `probeIds` and `hostedRegions` are whole lists: probes and regions missing from them are removed, new ones are added (new regions count toward the plan's limits), and the rest stays. An unknown probe id returns `400`. When any part is refused, nothing changes.
 
 ### Delete Endpoint
 

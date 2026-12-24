@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, MoreThan, Not, Repository } from 'typeorm';
 import { User } from '../entities/user.entity';
 import { TlsCrt } from '../../certs/tls/entities/tls-crt.entity';
 import { Domain } from '../../domains/entities/domain.entity';
@@ -72,27 +72,9 @@ export class AccountDeletionService {
     // Before anything is deleted: this fails when the billing can't be ended.
     await this.billing.endBillingForAccountDeletion(userId);
 
-    // 1. Revoke issued certs via ACME (best-effort)
-    const issuedCerts = await this.tlsCrtRepo.find({
-      where: { userId, status: CertStatus.ISSUED },
-    });
-
-    let certsRevoked = 0;
-    for (const cert of issuedCerts) {
-      if (cert.crtPem) {
-        try {
-          await this.acmeIssuer.revoke(
-            cert.crtPem,
-            REASON_CESSATION_OF_OPERATION,
-          );
-          certsRevoked++;
-        } catch (err) {
-          this.logger.warn(
-            `Failed to revoke cert #${cert.id} during account deletion: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-    }
+    // 1. Revoke every certificate that is still valid (best-effort)
+    const { revoked: certsRevoked, tried: validCerts } =
+      await this.revokeValidCerts(userId);
 
     // 2. Delete all certificate records
     await this.tlsCrtRepo.delete({ userId });
@@ -118,9 +100,49 @@ export class AccountDeletionService {
     void this.funnel.record('account.deleted', userId, {}, { user });
 
     this.logger.log(
-      `Account deleted: user=${userId}, certsRevoked=${certsRevoked}, issuedCerts=${issuedCerts.length}`,
+      `Account deleted: user=${userId}, certsRevoked=${certsRevoked}, validCerts=${validCerts}`,
     );
 
     return { deleted: true, certsRevoked };
+  }
+
+  /**
+   * Revokes every certificate of the user that is still valid, whatever its
+   * status: one that is being renewed keeps its current certificate until
+   * the new one is there. Reads the certificates again until there is
+   * nothing new, so one that finished renewing meanwhile is revoked too.
+   */
+  private async revokeValidCerts(
+    userId: string,
+  ): Promise<{ revoked: number; tried: number }> {
+    const tried = new Set<string>();
+    let revoked = 0;
+    for (;;) {
+      const certs = await this.tlsCrtRepo.find({
+        where: {
+          userId,
+          status: Not(CertStatus.REVOKED),
+          crtPem: Not(IsNull()),
+          expiresAt: MoreThan(new Date()),
+        },
+      });
+      const found = certs.filter((c) => c.crtPem && !tried.has(c.crtPem));
+      if (found.length === 0) return { revoked, tried: tried.size };
+
+      for (const cert of found) {
+        tried.add(cert.crtPem!);
+        try {
+          await this.acmeIssuer.revoke(
+            cert.crtPem!,
+            REASON_CESSATION_OF_OPERATION,
+          );
+          revoked++;
+        } catch (err) {
+          this.logger.warn(
+            `Failed to revoke cert #${cert.id} during account deletion: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    }
   }
 }

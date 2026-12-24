@@ -15,6 +15,16 @@ import type { EntityManager } from 'typeorm';
 import { Organization } from './entities/organization.entity';
 import { OrganizationInvitation } from './entities/organization-invitation.entity';
 import { EmailService } from '../notifications/email.service';
+import { AlertsService } from '../notifications/channels/alerts.service';
+import {
+  emailConnectorAccessLoss,
+  findConnectorAccessLoss,
+  type ConnectorAccessLoss,
+} from '../connectors/connector-access-loss';
+import { removeSharedProbeAssignments } from '../endpoints/shared-probe-assignments';
+import { Domain } from '../domains/entities/domain.entity';
+import { newVerificationCode } from '../domains/domains.service';
+import { OrganizationImpactService } from './organization-impact.service';
 import { FunnelService } from '../funnel/funnel.service';
 import { User } from '../users/entities/user.entity';
 import { BillingService } from '../billing/billing.service';
@@ -27,6 +37,8 @@ import {
 import { planLabel } from '@krakenkey/shared';
 import type {
   InviteMemberResponse,
+  OrgChange,
+  OrgChangeImpact,
   OrgInvitation,
   OrgRole,
   PendingInvitation,
@@ -62,6 +74,8 @@ export class OrganizationsService {
     private readonly planLimits: PlanLimitsService,
     private readonly emailService: EmailService,
     private readonly funnel: FunnelService,
+    private readonly alerts: AlertsService,
+    private readonly impact: OrganizationImpactService,
   ) {}
 
   /**
@@ -82,19 +96,24 @@ export class OrganizationsService {
       );
     }
 
-    const existing = await this.userRepo.findOne({
-      where: { id: ownerId },
-      select: { id: true, organizationId: true },
-    });
-    if (existing?.organizationId) {
-      throw new ConflictException(
-        'You are already a member of an organization',
-      );
-    }
+    const org = await this.orgRepo.manager.transaction(async (manager) => {
+      // Locked, so that a second request, or accepting an invitation at the
+      // same moment, waits and then sees the membership
+      const owner = await manager.findOne(User, {
+        where: { id: ownerId },
+        select: { id: true, organizationId: true },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (owner?.organizationId) {
+        throw new ConflictException(
+          'You are already a member of an organization',
+        );
+      }
 
-    return this.orgRepo.manager.transaction(async (manager) => {
-      const org = manager.create(Organization, { name, ownerId });
-      const savedOrg = await manager.save(Organization, org);
+      const savedOrg = await manager.save(
+        Organization,
+        manager.create(Organization, { name, ownerId }),
+      );
 
       await manager.update(User, ownerId, {
         organizationId: savedOrg.id,
@@ -111,12 +130,34 @@ export class OrganizationsService {
 
       return savedOrg;
     });
+
+    // The organization pays from now on
+    await this.billingService.expireOpenCheckouts(ownerId);
+    return org;
   }
 
+  /**
+   * The organization with its members. Members only see what a member list
+   * needs of each other, not the rest of the account record.
+   */
   async findById(orgId: string): Promise<Organization> {
     const org = await this.orgRepo.findOne({
       where: { id: orgId },
-      relations: ['members'],
+      relations: { members: true },
+      select: {
+        id: true,
+        name: true,
+        ownerId: true,
+        status: true,
+        createdAt: true,
+        members: {
+          id: true,
+          username: true,
+          email: true,
+          displayName: true,
+          role: true,
+        },
+      },
     });
     if (!org) throw new NotFoundException(`Organization ${orgId} not found`);
     return org;
@@ -166,19 +207,19 @@ export class OrganizationsService {
           "Cannot change the owner's role. Transfer ownership first.",
         );
       }
-      await this.userRepo.update(target.id, { role });
+      await this.setRole(orgId, target, role);
       return { status: 'role_updated' };
     }
-    if (target.organizationId) {
+    // One answer for both, so that an invitation doesn't tell the inviter
+    // whether someone has a plan or an organization of their own
+    if (
+      target.organizationId ||
+      (await this.activePaidPlan(target.id)) !== null
+    ) {
       throw new ConflictException(
-        'That user is already a member of another organization',
+        "This user can't join your organization: they are in another organization or have a paid plan of their own. They have to leave the organization or cancel the plan first.",
       );
     }
-    await this.assertNoActivePaidPlan(
-      target.id,
-      (plan) =>
-        `This user has an active ${plan} subscription. They must cancel it before joining your organization.`,
-    );
 
     if (!this.emailService.isConfigured) {
       throw new ServiceUnavailableException(
@@ -369,11 +410,12 @@ export class OrganizationsService {
         'You are already a member of an organization. Leave it before accepting another invitation.',
       );
     }
-    await this.assertNoActivePaidPlan(
-      userId,
-      (plan) =>
+    const plan = await this.activePaidPlan(userId);
+    if (plan !== null) {
+      throw new ConflictException(
         `You have an active ${plan} subscription. Cancel it before joining an organization.`,
-    );
+      );
+    }
 
     // The seat limit is the organization's plan, so it is resolved from
     // the owner, not from the user joining
@@ -422,6 +464,9 @@ export class OrganizationsService {
         await manager.getRepository(OrganizationInvitation).delete({ userId });
       },
     );
+
+    // The organization pays from now on
+    await this.billingService.expireOpenCheckouts(userId);
   }
 
   /** Declines (deletes) one of the signed-in user's invitations. */
@@ -473,26 +518,58 @@ export class OrganizationsService {
     return toInvitationDto(row);
   }
 
-  /** Refuses a user who pays for a plan of their own and hasn't cancelled it. */
-  private async assertNoActivePaidPlan(
-    userId: string,
-    message: (plan: string) => string,
-  ): Promise<void> {
+  /** The label of the paid plan a user has of their own and hasn't cancelled. */
+  private async activePaidPlan(userId: string): Promise<string | null> {
     const sub = await this.billingService.getSubscription(userId);
-    if (
-      sub &&
+    return sub &&
       sub.plan !== 'free' &&
       hasPlanEntitlement(sub) &&
       !sub.cancelAtPeriodEnd
-    ) {
-      throw new ConflictException(message(planLabel(sub.plan)));
+      ? planLabel(sub.plan)
+      : null;
+  }
+
+  /**
+   * What a change would do to domains and certificates, to show before it is
+   * confirmed. Members may ask about leaving themselves; only owners and
+   * admins about someone else, and only the owner about deleting the
+   * organization.
+   */
+  async changeImpact(
+    orgId: string,
+    actorId: string,
+    change: OrgChange,
+    userId?: string,
+  ): Promise<OrgChangeImpact> {
+    const actor = await this.userRepo.findOne({
+      where: { id: actorId },
+      select: { id: true, organizationId: true, role: true },
+    });
+    if (!actor || actor.organizationId !== orgId) {
+      throw new NotFoundException(`Organization ${orgId} not found`);
     }
+    if (change === 'organization_deleted') {
+      if (actor.role !== 'owner') {
+        throw new ForbiddenException(
+          'Only the organization owner can delete the organization',
+        );
+      }
+    } else if (userId !== actorId) {
+      await this.assertOrgAdmin(orgId, actorId);
+    }
+    return this.impact.describe(orgId, change, userId);
   }
 
   /**
    * Removes a member from the organization (resets their role and organizationId to null).
    * Only owners and admins may remove members. The owner cannot be removed.
    * Anyone else, viewers included, may only remove themselves.
+   *
+   * Their domains and certificates stay with them, but the domains have to
+   * be verified again with a new code: the old TXT record may have been
+   * added by the organization, which stops sharing the domain here.
+   * Probes and endpoints of the member and of the others no longer go
+   * together.
    */
   async removeMember(
     orgId: string,
@@ -504,25 +581,117 @@ export class OrganizationsService {
       await this.assertOrgAdmin(orgId, actorId);
     }
 
-    const target = await this.userRepo.findOne({
-      where: { id: targetUserId },
-      select: { id: true, organizationId: true, role: true },
-    });
-    if (!target || target.organizationId !== orgId) {
-      throw new NotFoundException(
-        `User ${targetUserId} is not a member of this organization`,
-      );
-    }
-    if (target.role === 'owner') {
-      throw new BadRequestException(
-        'The organization owner cannot be removed. Transfer ownership first.',
-      );
-    }
+    const { member, unverified, losses, organization } =
+      await this.orgRepo.manager.transaction(async (manager) => {
+        const target = await manager.findOne(User, {
+          where: { id: targetUserId },
+          select: {
+            id: true,
+            username: true,
+            email: true,
+            organizationId: true,
+            role: true,
+          },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!target || target.organizationId !== orgId) {
+          throw new NotFoundException(
+            `User ${targetUserId} is not a member of this organization`,
+          );
+        }
+        if (target.role === 'owner') {
+          throw new BadRequestException(
+            'The organization owner cannot be removed. Transfer ownership first.',
+          );
+        }
 
-    await this.userRepo.update(targetUserId, {
-      organizationId: null,
-      role: null,
+        const losses = await this.connectorLosses(
+          orgId,
+          'member_leaves',
+          targetUserId,
+          manager,
+        );
+        await manager.update(User, targetUserId, {
+          organizationId: null,
+          role: null,
+        });
+        await removeSharedProbeAssignments(manager, [targetUserId]);
+        const org = await manager.findOne(Organization, {
+          where: { id: orgId },
+          select: { id: true, name: true },
+        });
+        return {
+          member: target,
+          losses,
+          unverified: await this.resetVerification(manager, targetUserId),
+          organization: org?.name ?? 'your organization',
+        };
+      });
+
+    this.inBackground(this.notifyUnverified(member, unverified, organization));
+    this.inBackground(
+      emailConnectorAccessLoss(
+        this.orgRepo.manager,
+        this.emailService,
+        losses,
+        {
+          change: 'member_leaves',
+          organization,
+          userId: member.id,
+        },
+      ),
+    );
+  }
+
+  /**
+   * Gives every domain of the user a new verification code and marks it as
+   * unverified. Returns the ones that were verified.
+   */
+  private async resetVerification(
+    manager: EntityManager,
+    userId: string,
+  ): Promise<Domain[]> {
+    const domains = await manager.find(Domain, {
+      where: { userId },
+      order: { hostname: 'ASC' },
+      lock: { mode: 'pessimistic_write' },
     });
+    const unverified: Domain[] = [];
+    for (const domain of domains) {
+      const verificationCode = newVerificationCode();
+      await manager.update(Domain, domain.id, {
+        verificationCode,
+        isVerified: false,
+        verificationCheckFailures: 0,
+      });
+      if (domain.isVerified) unverified.push({ ...domain, verificationCode });
+    }
+    return unverified;
+  }
+
+  /** The email and alert for domains that need verifying again. */
+  private async notifyUnverified(
+    owner: User,
+    domains: Domain[],
+    organization: string,
+  ): Promise<void> {
+    for (const domain of domains) {
+      await this.emailService.sendDomainVerificationFailed({
+        userId: owner.id,
+        username: owner.username,
+        email: owner.email,
+        hostname: domain.hostname,
+        verificationCode: domain.verificationCode,
+        leftOrganization: organization,
+      });
+      await this.alerts.emit(owner.id, 'domain.verification_failed', {
+        subject: domain.hostname,
+        resource: { type: 'domain', id: domain.id },
+        details: {
+          reason: `No longer a member of ${organization}: the domain has to be verified again with a new TXT record`,
+        },
+      });
+    }
   }
 
   /**
@@ -630,7 +799,62 @@ export class OrganizationsService {
       );
     }
 
-    await this.userRepo.update(targetUserId, { role });
+    await this.setRole(orgId, target, role);
+  }
+
+  /**
+   * Changes a member's role. Their connectors stop renewing certificates
+   * when they become a viewer; the owners of those get an email.
+   */
+  private async setRole(
+    orgId: string,
+    target: Pick<User, 'id' | 'role'>,
+    role: Exclude<OrgRole, 'owner'>,
+  ): Promise<void> {
+    const losses =
+      role === 'viewer' && target.role !== 'viewer'
+        ? await this.connectorLosses(orgId, 'member_becomes_viewer', target.id)
+        : [];
+    await this.userRepo.update(target.id, { role });
+    if (losses.length === 0) return;
+    const org = await this.orgRepo.findOne({
+      where: { id: orgId },
+      select: { id: true, name: true },
+    });
+    this.inBackground(
+      emailConnectorAccessLoss(
+        this.orgRepo.manager,
+        this.emailService,
+        losses,
+        {
+          change: 'member_becomes_viewer',
+          organization: org?.name ?? 'your organization',
+          userId: target.id,
+        },
+      ),
+    );
+  }
+
+  private async connectorLosses(
+    organizationId: string,
+    change: OrgChange,
+    userId: string,
+    manager = this.orgRepo.manager,
+  ): Promise<ConnectorAccessLoss[]> {
+    const members = await manager.find(User, {
+      where: { organizationId },
+      select: { id: true, role: true },
+    });
+    return findConnectorAccessLoss(manager, members, change, userId);
+  }
+
+  /** Not awaited: there can be many emails to send. */
+  private inBackground(work: Promise<void>): void {
+    void work.catch((err: unknown) =>
+      this.logger.error(
+        `Could not send the emails about an organization change: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
   }
 
   // ---------------------------------------------------------------------------
