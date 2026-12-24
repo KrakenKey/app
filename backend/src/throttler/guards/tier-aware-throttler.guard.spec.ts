@@ -30,6 +30,7 @@ describe('TierAwareThrottlerGuard', () => {
   // Stands in for the hashed-key database lookup in AuthService
   let findApiKeyOwner: jest.Mock;
   let isLockedOut: jest.Mock;
+  let recordFailure: jest.Mock;
 
   beforeEach(() => {
     mockTierResolver = { resolve: jest.fn() };
@@ -37,9 +38,10 @@ describe('TierAwareThrottlerGuard', () => {
     mockStorageService = {};
     findApiKeyOwner = jest.fn().mockResolvedValue(null);
     isLockedOut = jest.fn().mockResolvedValue(false);
+    recordFailure = jest.fn().mockResolvedValue(undefined);
     const apiKeyUserResolver = new ApiKeyUserResolverService(
       { findApiKeyOwner } as any,
-      { isLockedOut } as any,
+      { isLockedOut, recordFailure } as any,
     );
 
     guard = new TierAwareThrottlerGuard(

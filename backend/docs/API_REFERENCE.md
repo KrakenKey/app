@@ -282,7 +282,7 @@ No authentication. Rate-limited as a public route.
 { "token": "<GitHub Actions OIDC JWT>", "trustId": "optional uuid" }
 ```
 
-The token must be signed by GitHub (`https://token.actions.githubusercontent.com`, keys from its JWKS, RS256 only), unexpired, and issued for the audience `https://api.krakenkey.io` (`KK_GITHUB_OIDC_AUDIENCE` on other environments). Then it must match exactly one trust policy:
+The token must be signed by GitHub (`https://token.actions.githubusercontent.com`, keys from its JWKS, RS256 only), unexpired, and issued for the audience `https://api.krakenkey.io` (`KK_GITHUB_OIDC_AUDIENCE` on other environments). `trustId` names the trust policy to use. Always send it: another account can have a policy for the same repository, and without `trustId` the policies of all accounts are considered. Then the token must match exactly one trust policy:
 
 - `repository` equals the token's `repository` (case-insensitive), and its numeric `repository_id` equals the one pinned on the policy. The id is pinned when the policy is created (see below) or else from the first token, so a repository deleted and re-created under the same name is refused.
 - If the policy has `allowedRefs`, the token's `ref` equals one of them, or starts with an entry ending in `*` (`refs/tags/v*`).
@@ -300,7 +300,7 @@ The token must be signed by GitHub (`https://token.actions.githubusercontent.com
 }
 ```
 
-`401` for an invalid, expired or wrong-audience token; `403` when no policy matches (the message names the token's event); `409` with `trustIds` when several do (pass `trustId`). These keys are not listed under `GET /auth/api-keys`, don't count toward the plan's key limit, and are deleted an hour after they expire. Every exchange is logged with the repository, ref, event, workflow, commit, run id and actor; the policy records when it was last used and from which ref.
+`401` for an invalid, expired or wrong-audience token; `403` when no policy matches (the message names the token's event); `409` when several do, possibly of other accounts (pass `trustId`; the response doesn't list their ids). These keys are not listed under `GET /auth/api-keys`, don't count toward the plan's key limit, and are deleted an hour after they expire. Every exchange is logged with the repository, ref, event, workflow, commit, run id and actor; the policy records when it was last used and from which ref.
 
 #### GET /auth/github-oidc/trusts
 
@@ -1203,7 +1203,7 @@ KRAKENKEY-CONNECTOR-ROTATE-V1
 
 Returns `204`. From then on only the new key is accepted, and every API key issued to the connector so far is revoked, so rotating after a suspected compromise of the host also cuts off any key taken from it. The connector gets a fresh key with the new key pair. `newPublicKey` must differ from the current key (`400`) and follows the rules of `newKeyAlgorithm` (default `ed25519`). A missing or wrong `newKeySignature` is the usual `401`. Rotating from P-384 to Ed25519 is a `400`, and rotating to Ed25519 while `KK_CONNECTOR_ED25519_ALLOWED=false` is a `403`.
 
-A key issued to a connector that has been revoked or has expired gets `401` but does not count toward the per-IP failed-key lockout (10 failures in 15 minutes): it is a known key, not a guess, and many connectors at one site using their keys after a revocation must not lock that site's address out of API key auth. Failed `/connectors/token` and `/connectors/rotate` requests don't count toward it either.
+A key issued to a connector that has been revoked or has expired gets `401` but does not count toward the failed-key lockout (10 failures in 15 minutes, per IPv4 address or IPv6 /64 network): it is a known key, not a guess, and many connectors at one site using their keys after a revocation must not lock that site's address out of API key auth. Failed `/connectors/token` and `/connectors/rotate` requests don't count toward it either.
 
 ### POST /connectors/report
 

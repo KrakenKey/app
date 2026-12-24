@@ -67,8 +67,7 @@ describe('githubOidc utils', () => {
     });
   });
 
-  it('adds trust-id to the snippet only when given', () => {
-    expect(workflowSnippet()).not.toContain('trust-id');
+  it('names the policy in the snippet', () => {
     expect(workflowSnippet('abc')).toContain('      trust-id: abc\n');
   });
 });

@@ -1,7 +1,7 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
-  HttpException,
   Injectable,
   Logger,
   NotFoundException,
@@ -206,14 +206,10 @@ export class GithubOidcService {
       );
     }
     if (matching.length > 1) {
-      throw new HttpException(
-        {
-          statusCode: 409,
-          message:
-            'Several trust policies match this repository; pass trust-id to choose one',
-          trustIds: matching.map((t) => t.id),
-        },
-        409,
+      // The caller isn't signed in to an account, so don't tell it which
+      // policies these are: some may belong to other accounts.
+      throw new ConflictException(
+        "More than one trust policy matches this repository, possibly another KrakenKey account's. Set trust-id to the id of your own policy, shown with its workflow in the dashboard",
       );
     }
 

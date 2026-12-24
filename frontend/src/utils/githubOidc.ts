@@ -51,11 +51,11 @@ export function parseWorkflowList(text: string) {
 }
 
 /**
- * Workflow snippet for the cert action. `trustId` is only needed when more
- * than one policy covers the repository.
+ * Workflow snippet for the cert action. It always names the policy: another
+ * account may trust the same repository.
  */
-export function workflowSnippet(trustId?: string): string {
-  const lines = [
+export function workflowSnippet(trustId: string): string {
+  return [
     'permissions:',
     '  id-token: write',
     '  contents: read',
@@ -63,8 +63,7 @@ export function workflowSnippet(trustId?: string): string {
     '  - uses: krakenkey/cert-action@v1',
     '    with:',
     '      domain: example.com',
-  ];
-  if (trustId) lines.push(`      trust-id: ${trustId}`);
-  lines.push('      # no api-key: the action uses GitHub OIDC');
-  return lines.join('\n');
+    `      trust-id: ${trustId}`,
+    '      # no api-key: the action uses GitHub OIDC',
+  ].join('\n');
 }

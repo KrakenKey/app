@@ -12,6 +12,7 @@ describe('ApiKeyStrategy', () => {
     };
     mockSecurity = {
       isLockedOut: jest.fn().mockResolvedValue(false),
+      failureCounted: jest.fn().mockReturnValue(false),
       recordFailure: jest.fn().mockResolvedValue(undefined),
     };
     strategy = new ApiKeyStrategy(mockAuthService as any, mockSecurity as any);
@@ -91,7 +92,7 @@ describe('ApiKeyStrategy', () => {
       await expect(strategy.validate(req)).rejects.toThrow(
         UnauthorizedException,
       );
-      expect(mockSecurity.recordFailure).toHaveBeenCalledWith('10.0.0.1');
+      expect(mockSecurity.recordFailure).toHaveBeenCalledWith('10.0.0.1', req);
     });
 
     it('rejects locked-out IPs with 429 before any validation work', async () => {

@@ -51,7 +51,8 @@ export class GithubOidcController {
   })
   @ApiResponse({
     status: 409,
-    description: 'Several trust policies match; pass trustId',
+    description:
+      'Several trust policies match, possibly of other accounts; pass trustId',
   })
   @RateLimitCategoryDecorator(RateLimitCategory.PUBLIC)
   exchange(@Body() dto: GithubOidcExchangeDto, @Req() req: Request) {
