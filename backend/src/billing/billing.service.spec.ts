@@ -2396,7 +2396,7 @@ describe('BillingService', () => {
       // that changed the row meanwhile isn't undone.
       expect(mockRepository.update).toHaveBeenCalledWith(
         { id: ended.id, stripeCustomerId: expect.anything() },
-        { stripeCustomerId: 'cus_new' },
+        { stripeCustomerId: 'cus_new', updatedAt: expect.any(Function) },
       );
       expect(mockRepository.save).not.toHaveBeenCalled();
       expect(mockStripe.checkout.sessions.create).toHaveBeenCalledWith(

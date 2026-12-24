@@ -31,6 +31,12 @@ describeWithPostgres('checkouts on Postgres', () => {
     new Promise((resolve) => setTimeout(resolve, ms));
 
   const stripe = {
+    customers: { create: jest.fn().mockResolvedValue({ id: 'cus_owner' }) },
+    checkout: {
+      sessions: {
+        create: jest.fn().mockResolvedValue({ url: 'https://stripe.test' }),
+      },
+    },
     subscriptions: {
       retrieve: jest.fn(async (id: string) => {
         // As slow as a real request, so that two events overlap
@@ -187,6 +193,71 @@ describeWithPostgres('checkouts on Postgres', () => {
       expect.objectContaining({ stripeSubscriptionId: 'sub_1', plan: 'pro' }),
     ]);
     expect(stripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  describe('with a marketplace purchase on the account', () => {
+    const purchase = (columns: Partial<Subscription>) =>
+      ds.getRepository(Subscription).save({
+        userId: OWNER,
+        plan: 'free',
+        status: 'incomplete',
+        marketplaceSubscriptionId: 'purchase-1',
+        ...columns,
+      });
+
+    it.each([
+      [
+        'an AWS purchase waiting for its entitlement',
+        { source: 'aws_marketplace', marketplaceStatus: 'pending' },
+      ],
+      [
+        'a Microsoft purchase being activated',
+        {
+          source: 'marketplace',
+          marketplaceStatus: 'PendingFulfillmentStart',
+        },
+      ],
+    ] as const)('keeps %s and cancels the checkout', async (_name, columns) => {
+      await purchase(columns);
+      inStripe = { sub_1: 'active' };
+
+      await newService().handleWebhookEvent(completed('sub_1'));
+
+      expect(await rows()).toEqual([
+        expect.objectContaining({
+          ...columns,
+          plan: 'free',
+          marketplaceSubscriptionId: 'purchase-1',
+          stripeSubscriptionId: null,
+        }),
+      ]);
+      expect(inStripe).toEqual({ sub_1: 'canceled' });
+      expect(sendOpsNotification).toHaveBeenCalledTimes(1);
+    });
+
+    it('applies a checkout over a Microsoft purchase that was abandoned', async () => {
+      await purchase({
+        source: 'marketplace',
+        marketplaceStatus: 'PendingFulfillmentStart',
+        updatedAt: new Date(Date.now() - 60 * 60 * 1000),
+      });
+      inStripe = { sub_1: 'active' };
+      const service = newService();
+
+      // Starting the checkout stores the Stripe customer on the row
+      await service.createCheckoutSession(OWNER, 'o@example.com', 'pro');
+      await service.handleWebhookEvent(completed('sub_1'));
+
+      expect(await rows()).toEqual([
+        expect.objectContaining({
+          source: 'stripe',
+          plan: 'pro',
+          stripeSubscriptionId: 'sub_1',
+          marketplaceSubscriptionId: null,
+        }),
+      ]);
+      expect(stripe.subscriptions.cancel).not.toHaveBeenCalled();
+    });
   });
 
   it('replaces a subscription that ended in Stripe', async () => {

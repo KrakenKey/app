@@ -391,7 +391,12 @@ export class BillingService {
     if (existing) {
       await this.subscriptionRepository.update(
         { id: existing.id, stripeCustomerId: IsNull() },
-        { stripeCustomerId: customer.id },
+        {
+          stripeCustomerId: customer.id,
+          // Keep it: its age tells whether a Microsoft purchase is still
+          // being activated (isActivatingMarketplacePurchase)
+          updatedAt: () => '"updatedAt"',
+        },
       );
       const latest = await this.subscriptionRepository.findOne({
         where: { id: existing.id },
@@ -1460,9 +1465,15 @@ export class BillingService {
       // partial unique indexes which aren't compatible with conflictPaths.
       // The marketplaces write this row without locking the owner.
       const sub = await repo.findOne({ where: owner, lock });
-      if (sub && liveMarketplaceBiller(sub)) {
-        // Microsoft or AWS started billing this account (Marketplace) after
-        // the checkout was opened. Keep the Marketplace subscription.
+      if (
+        sub &&
+        (liveMarketplaceBiller(sub) ||
+          isActivatingMarketplacePurchase(sub) ||
+          isAwaitingAwsEntitlement(sub))
+      ) {
+        // The account was linked to a Microsoft or AWS Marketplace purchase
+        // after the checkout was opened. Keep that one, also while the
+        // marketplace still has to confirm it: it will bill the account.
         return {
           outcome: 'keep-other',
           subscriptionId: `${sub.source}:${sub.marketplaceSubscriptionId}`,
@@ -1586,7 +1597,7 @@ export class BillingService {
       to,
       '[KK billing] Refund needed: duplicate subscription canceled',
       [
-        'A checkout completed for an account that already had a live subscription.',
+        'A checkout completed for an account that already had a subscription or a marketplace purchase.',
         'The new subscription was canceled. Its first invoice was not refunded: refund it in Stripe.',
         '',
         `Account: ${owner}`,
