@@ -269,6 +269,48 @@ export function certRenewal(
   };
 }
 
+/** The last scan KrakenKey's hosted probe made for you in one region. */
+export interface HostedCheckIn {
+  region: string;
+  /** Null when it has not scanned any of your endpoints yet. */
+  lastScanAt: string | null;
+}
+
+/**
+ * Hosted regions in use, for the probe check-ins. The API lists only the
+ * account's own probes, so these come from the latest scans. A region whose
+ * scans could not be loaded is left out: it isn't known when it last ran.
+ */
+export function hostedCheckIns(
+  input: Pick<
+    HealthInput,
+    'endpoints' | 'latestResults' | 'resultsUnavailable'
+  >,
+): HostedCheckIn[] {
+  const unavailable = new Set(input.resultsUnavailable);
+  const lastScans = new Map<string, string | null>();
+  const unknown = new Set<string>();
+  for (const ep of input.endpoints) {
+    if (!ep.isActive) continue;
+    for (const { region } of ep.hostedRegions ?? []) {
+      if (unavailable.has(ep.id)) {
+        unknown.add(region);
+        continue;
+      }
+      let last = lastScans.get(region) ?? null;
+      for (const r of input.latestResults[ep.id] ?? []) {
+        if (r.probeMode !== 'hosted' || r.probeRegion !== region) continue;
+        if (!last || new Date(r.scannedAt) > new Date(last)) last = r.scannedAt;
+      }
+      lastScans.set(region, last);
+    }
+  }
+  return [...lastScans]
+    .filter(([region, last]) => last || !unknown.has(region))
+    .map(([region, lastScanAt]) => ({ region, lastScanAt }))
+    .sort((a, b) => a.region.localeCompare(b.region));
+}
+
 /* ── The list ──────────────────────────────────────────────────────────── */
 
 export interface HealthInput {

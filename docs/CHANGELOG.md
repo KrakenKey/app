@@ -11,6 +11,7 @@ From 1.0.0 on, releases follow [Semantic Versioning](https://semver.org/) and ar
 ## [Unreleased]
 
 ### Added
+- The Overview's probe check-ins list KrakenKey's hosted probe too: one row per region your active endpoints use, with the time of its last scan.
 - "View", "Inspect" and "Verify" links in the Overview's attention list, and the names in its renewal schedule, open the certificate, endpoint or domain they are about: its row is scrolled into view, opened and highlighted. Certificates a connector renews link to that connector.
 - The Organization page shows how many of the plan's members are in use ("2 of 3 members"). At the limit "Invite member" is disabled, with a note on which plan has room for more; before, the invitation failed only after it was filled in.
 - **An email when an organization change stops a connector from renewing a certificate.** When a member leaves or becomes a viewer, or the organization is deleted, the owner of each affected certificate is told which connector no longer renews it. The dashboard names those certificates before the change and asks to confirm making a member a viewer.

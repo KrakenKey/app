@@ -11,6 +11,7 @@ import {
   balancePanels,
   certRenewal,
   computeAttention,
+  hostedCheckIns,
   countByArea,
   estimatePanelHeight,
   fleetCounts,
@@ -898,5 +899,46 @@ describe('balancePanels', () => {
       left: ['attention', 'endpoints'],
       right: ['schedule', 'connectors'],
     });
+  });
+});
+
+describe('hostedCheckIns', () => {
+  const ep = (id: string, regions: string[], isActive = true) =>
+    ({
+      id,
+      isActive,
+      hostedRegions: regions.map((region) => ({ id: region, region })),
+    }) as unknown as Endpoint;
+  const scan = (probeRegion: string, days: number, probeMode = 'hosted') =>
+    ({ probeMode, probeRegion, scannedAt: inDays(days) }) as ProbeScanResult;
+
+  it('gives each region in use its newest hosted scan', () => {
+    expect(
+      hostedCheckIns({
+        endpoints: [
+          ep('a', ['us-east-1']),
+          ep('b', ['us-east-1', 'eu-west-1']),
+          ep('off', ['ap-south-1'], false),
+        ],
+        latestResults: {
+          a: [scan('us-east-1', -2), scan('us-east-1', -0.1, 'connected')],
+          b: [scan('us-east-1', -1)],
+          off: [scan('ap-south-1', -1)],
+        },
+      }),
+    ).toEqual([
+      { region: 'eu-west-1', lastScanAt: null },
+      { region: 'us-east-1', lastScanAt: inDays(-1) },
+    ]);
+  });
+
+  it('leaves out a region whose scans could not be loaded', () => {
+    expect(
+      hostedCheckIns({
+        endpoints: [ep('a', ['us-east-1'])],
+        latestResults: {},
+        resultsUnavailable: ['a'],
+      }),
+    ).toEqual([]);
   });
 });
