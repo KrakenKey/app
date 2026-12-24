@@ -319,12 +319,32 @@ export function certRenewedTemplate(
   );
 }
 
+/** What the owner of an expiring certificate has to do, if anything. */
+function expiryAdvice(ctx: CertEmailContext): string {
+  const renewNow = `renew it from the dashboard or run \`krakenkey cert renew ${ctx.certId}\``;
+  switch (ctx.renewal) {
+    case 'connector':
+      return "Your connector renews this certificate, and normally does so well before this point. Check that it is running and that the dashboard doesn't show an error for it.";
+    case 'paused':
+      return `KrakenKey won't renew this certificate: auto-renewal on your account is paused until you confirm it in the dashboard. Confirm it there, or ${renewNow}.`;
+    case 'off':
+      return `Auto-renewal is off for this certificate, so KrakenKey won't renew it. If you still use it, ${renewNow}.`;
+    default:
+      return "KrakenKey renews this certificate before then and you don't need to do anything. If the renewal fails, we'll email you.";
+  }
+}
+
 export function certExpiryWarningTemplate(
   ctx: CertEmailContext,
   brand: EmailBranding,
 ): EmailContent {
   const days = ctx.daysUntilExpiry ?? 0;
-  const when = days === 1 ? 'tomorrow' : `in ${days} days`;
+  const when =
+    days < 1
+      ? 'in less than a day'
+      : days === 1
+        ? 'tomorrow'
+        : `in ${days} days`;
   return render(
     {
       tone: 'warning',
@@ -336,9 +356,7 @@ export function certExpiryWarningTemplate(
           `Hi ${ctx.username}, your TLS certificate expires ${when}. Once it expires, browsers and API clients will refuse to connect.`,
         ),
         certRows(ctx, 'Expires'),
-        para(
-          `If auto-renewal is on for this certificate, KrakenKey renews it before then and you don't need to do anything. Otherwise, renew it from the dashboard or run \`krakenkey cert renew ${ctx.certId}\`.`,
-        ),
+        para(expiryAdvice(ctx)),
         button('Review certificate', `${brand.appUrl}/dashboard/certificates`),
       ],
       reason: CERT_REASON,

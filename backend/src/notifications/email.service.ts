@@ -27,6 +27,13 @@ import type { EmailBranding, EmailContent } from './templates';
 import { User } from '../users/entities/user.entity';
 import { NotificationType } from '@krakenkey/shared';
 
+/**
+ * Who renews an expiring certificate: KrakenKey, a customer's connector, or
+ * nobody, because auto-renewal is paused for the account (Starter owners
+ * confirm it every six months) or off for the certificate.
+ */
+export type ExpiringCertRenewal = 'krakenkey' | 'connector' | 'paused' | 'off';
+
 export interface CertEmailContext {
   userId?: string;
   username: string;
@@ -36,6 +43,8 @@ export interface CertEmailContext {
   expiresAt?: Date;
   daysUntilExpiry?: number;
   errorMessage?: string;
+  /** Expiry warnings: who renews the certificate. */
+  renewal?: ExpiringCertRenewal;
   /** Renewal failures: the CA asked for early replacement (ARI). */
   replacementRequested?: boolean;
   /**

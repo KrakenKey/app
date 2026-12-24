@@ -322,6 +322,31 @@ describe('EmailService', () => {
       );
     });
 
+    it.each([
+      [undefined, /KrakenKey renews this certificate before then/],
+      ['krakenkey', /KrakenKey renews this certificate before then/],
+      ['connector', /Your connector renews this certificate/],
+      ['paused', /auto-renewal on your account is paused until you confirm/],
+      ['off', /Auto-renewal is off for this certificate/],
+    ] as const)(
+      'sendCertExpiryWarning says who renews the certificate (%s)',
+      async (renewal, text) => {
+        await service.sendCertExpiryWarning({
+          ...certCtx,
+          daysUntilExpiry: 0,
+          renewal,
+        });
+
+        const mail = mockSendMail.mock.calls[0][0];
+        expect(mail.text).toMatch(text);
+        expect(mail.text).toMatch(/expires in less than a day/);
+        // Who has to act is told how
+        expect(/krakenkey cert renew \d+/.test(mail.text)).toBe(
+          renewal === 'paused' || renewal === 'off',
+        );
+      },
+    );
+
     it('sendCertFailed sends correct subject', async () => {
       await service.sendCertFailed({
         ...certCtx,

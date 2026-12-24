@@ -332,7 +332,8 @@ KrakenKey automatically monitors and renews certificates.
 - **CertMonitorService** runs daily at **06:00 UTC**
 - Finds all `issued` certificates with `autoRenew: true` that are expiring within the renewal window
 - Queues renewal jobs to the `tlsCertRenewal` BullMQ queue
-- Sends expiry warning emails for certificates approaching expiration
+- Sends an expiry warning email and a `cert.expiring` alert for every certificate inside the plan's renewal window, whoever is supposed to renew it. The email says who that is: KrakenKey, a connector, or nobody, because auto-renewal is paused (a Starter owner hasn't confirmed it in six months) or off for the certificate
+- Warns once a day until the certificate expires. With auto-renewal off, only on the first day of the window and 14, 7, 3, 2, 1 and 0 days before expiry. On the day the "auto-renewal is paused" email goes out, the owner doesn't get a second email for each certificate; the alert is still sent
 - Runs once even when two API processes are up (a blue/green deploy, or more than one replica): the first to claim `cron-lock:cert-monitor:<hour>` in Redis runs it. The ARI, domain re-verification and activation reminder jobs use the same lock. A run that crashes is not repeated in the same hour; the next scheduled run picks up what it missed
 - Connector-managed certificates (`managedBy: "connector"`) get the warning but are never renewed here; see [Connector-Managed Certificates](#connector-managed-certificates)
 

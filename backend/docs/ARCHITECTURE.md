@@ -261,14 +261,16 @@ CertIssuerConsumer.process()
 
 ```
 CertMonitorService (daily 06:00 UTC)
-  ├─ Query: status=issued, autoRenew=true, expiring within window
+  ├─ Query: status=issued or renewing, expiring within window
   ├─ Filter by user tier (free: 10 days, paid: 30 days)
-  ├─ For each cert: TlsService.renewInternal()
+  ├─ Send expiry warning emails and alerts, whoever renews the certificate
+  ├─ For each cert KrakenKey renews: TlsService.renewInternal()
   │  ├─ Claim: UPDATE ... SET status 'renewing', renewalQueuedAt now WHERE status 'issued'
   │  └─ startQueuedRenewals(): under a per-account advisory lock, start waiting
   │     renewals oldest first while the account has concurrent pending room
   │     (clear renewalQueuedAt, enqueue tlsCertRenewal BullMQ job)
-  └─ Send expiry warning emails
+  └─ Not renewed: managed by a connector, autoRenew off, or free plan without
+     a current auto-renewal confirmation
 
 Waiting renewals also start when any issuance or renewal job ends, and from
 RenewalQueueService's sweep every minute.

@@ -1372,7 +1372,7 @@ URLs and webhook secrets are stored encrypted (AES-256-GCM, key derived from `KK
 | `cert.issued` | A new certificate was issued |
 | `cert.renewed` | A certificate was renewed |
 | `cert.failed` | Issuance or renewal failed after all retries |
-| `cert.expiring` | The daily expiry check found a certificate inside its renewal window |
+| `cert.expiring` | The daily expiry check found a certificate inside its plan's renewal window, whoever renews it. Daily until it expires; with auto-renewal off on the first day of the window and 14, 7, 3, 2, 1 and 0 days before expiry |
 | `cert.revoked` | A certificate was revoked |
 | `cert.replacement_requested` | The CA asked for early replacement (ACME ARI) |
 | `domain.verification_failed` | A verified domain failed its daily TXT re-check: the record is gone (`reason: TXT verification record not found`), or DNS lookups for it got no answer on 3 daily checks in a row (`reason` says it could not be checked, `dnsError` has the last DNS error code) |
