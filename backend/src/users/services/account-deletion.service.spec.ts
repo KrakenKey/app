@@ -5,6 +5,7 @@ import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Organization } from '../../organizations/entities/organization.entity';
 import { BillingService } from '../../billing/billing.service';
 import { AccountDeletionService } from './account-deletion.service';
+import { SignInAccountService } from './sign-in-account.service';
 import { User } from '../entities/user.entity';
 import { TlsCrt } from '../../certs/tls/entities/tls-crt.entity';
 import { Domain } from '../../domains/entities/domain.entity';
@@ -23,6 +24,7 @@ describe('AccountDeletionService', () => {
   let mockAcmeIssuer: Record<string, jest.Mock>;
   let mockOrgsRepo: Record<string, jest.Mock>;
   let mockBilling: Record<string, jest.Mock>;
+  let mockSignIn: { queueDeletion: jest.Mock };
 
   const userId = 'user-to-delete';
 
@@ -34,6 +36,7 @@ describe('AccountDeletionService', () => {
     mockFeedbackRepo = { update: jest.fn() };
     mockAcmeIssuer = { revoke: jest.fn() };
     mockOrgsRepo = { findOne: jest.fn().mockResolvedValue(null) };
+    mockSignIn = { queueDeletion: jest.fn().mockResolvedValue(undefined) };
     mockBilling = {
       endBillingForAccountDeletion: jest.fn().mockResolvedValue(undefined),
     };
@@ -57,6 +60,7 @@ describe('AccountDeletionService', () => {
         { provide: AcmeIssuerStrategy, useValue: mockAcmeIssuer },
         { provide: getRepositoryToken(Organization), useValue: mockOrgsRepo },
         { provide: BillingService, useValue: mockBilling },
+        { provide: SignInAccountService, useValue: mockSignIn },
       ],
     }).compile();
 
@@ -111,7 +115,7 @@ describe('AccountDeletionService', () => {
       // The event needs isInternal, which is not selected by default
       expect(mockUsersRepo.findOne).toHaveBeenCalledWith({
         where: { id: userId },
-        select: { id: true, isInternal: true },
+        select: { id: true, email: true, isInternal: true },
       });
       // Only reported once the account is gone
       expect(record.mock.invocationCallOrder[0]).toBeGreaterThan(
@@ -126,6 +130,7 @@ describe('AccountDeletionService', () => {
       expect(mockFeedbackRepo.update).not.toHaveBeenCalled();
       expect(mockApiKeysRepo.delete).not.toHaveBeenCalled();
       expect(mockUsersRepo.delete).not.toHaveBeenCalled();
+      expect(mockSignIn.queueDeletion).not.toHaveBeenCalled();
     };
 
     it.each([
@@ -162,6 +167,33 @@ describe('AccountDeletionService', () => {
         ServiceUnavailableException,
       );
       expectNothingDeleted();
+    });
+
+    it('queues the sign-in account for deletion before the user is gone', async () => {
+      mockUsersRepo.findOne.mockResolvedValue({
+        id: userId,
+        email: 'a@example.com',
+      });
+      mockTlsCrtRepo.find.mockResolvedValue([]);
+
+      await service.deleteAccount(userId);
+
+      expect(mockSignIn.queueDeletion).toHaveBeenCalledWith(
+        userId,
+        'a@example.com',
+      );
+      expect(mockSignIn.queueDeletion.mock.invocationCallOrder[0]).toBeLessThan(
+        mockUsersRepo.delete.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('keeps the user when the sign-in deletion cannot be queued', async () => {
+      mockUsersRepo.findOne.mockResolvedValue({ id: userId });
+      mockTlsCrtRepo.find.mockResolvedValue([]);
+      mockSignIn.queueDeletion.mockRejectedValue(new Error('redis down'));
+
+      await expect(service.deleteAccount(userId)).rejects.toThrow('redis down');
+      expect(mockUsersRepo.delete).not.toHaveBeenCalled();
     });
 
     it('does not wait for the funnel event or its email', async () => {

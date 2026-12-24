@@ -100,7 +100,8 @@ export class UsersController {
   @ApiParam({ name: 'id', description: 'User ID' })
   @ApiResponse({
     status: 200,
-    description: 'User and all associated data deleted',
+    description:
+      'User and all associated data deleted. The sign-in account is deleted shortly after.',
   })
   @ApiResponse({ status: 403, description: 'Access denied' })
   @ApiResponse({ status: 404, description: 'User not found' })

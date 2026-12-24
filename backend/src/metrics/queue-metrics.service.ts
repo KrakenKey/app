@@ -32,12 +32,14 @@ export class QueueMetricsService {
     @InjectQueue('orgDissolution') orgDissolutionQueue: Queue,
     @InjectQueue('notifications') notificationsQueue?: Queue,
     @InjectQueue('reportScan') reportScanQueue?: Queue,
+    @InjectQueue('signInDeletion') signInDeletionQueue?: Queue,
   ) {
     const queues = [
       tlsCertQueue,
       orgDissolutionQueue,
       notificationsQueue,
       reportScanQueue,
+      signInDeletionQueue,
     ].filter((q): q is Queue => Boolean(q));
     const logger = this.logger;
 

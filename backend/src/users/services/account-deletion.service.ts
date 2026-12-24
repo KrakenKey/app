@@ -15,6 +15,7 @@ import { Feedback } from '../../feedback/entities/feedback.entity';
 import { AcmeIssuerStrategy } from '../../certs/tls/strategies/acme-issuer.strategy';
 import { Organization } from '../../organizations/entities/organization.entity';
 import { BillingService } from '../../billing/billing.service';
+import { SignInAccountService } from './sign-in-account.service';
 import { CertStatus } from '@krakenkey/shared';
 
 /** RFC 5280 cessationOfOperation: the certificate is no longer used. */
@@ -40,6 +41,7 @@ export class AccountDeletionService {
     private readonly acmeIssuer: AcmeIssuerStrategy,
     private readonly billing: BillingService,
     private readonly funnel: FunnelService,
+    private readonly signInAccounts: SignInAccountService,
   ) {}
 
   async deleteAccount(userId: string) {
@@ -47,7 +49,7 @@ export class AccountDeletionService {
     // the row is gone by the time the event is recorded.
     const user = await this.usersRepo.findOne({
       where: { id: userId },
-      select: { id: true, isInternal: true },
+      select: { id: true, email: true, isInternal: true },
     });
     if (!user) {
       throw new NotFoundException(`User #${userId} not found`);
@@ -104,7 +106,11 @@ export class AccountDeletionService {
     // 5. Delete API keys (also handled by DB CASCADE, but explicit for clarity)
     await this.apiKeysRepo.delete({ userId });
 
-    // 6. Delete user
+    // 6. Queue the deletion of the sign-in account. Before the user goes: if
+    // this fails, they can still sign in and try again.
+    await this.signInAccounts.queueDeletion(userId, user.email);
+
+    // 7. Delete user
     await this.usersRepo.delete(userId);
 
     // Only once the account is really gone, and not awaited: a slow mail
