@@ -1203,7 +1203,7 @@ KRAKENKEY-CONNECTOR-ROTATE-V1
 
 Returns `204`. From then on only the new key is accepted, and every API key issued to the connector so far is revoked, so rotating after a suspected compromise of the host also cuts off any key taken from it. The connector gets a fresh key with the new key pair. `newPublicKey` must differ from the current key (`400`) and follows the rules of `newKeyAlgorithm` (default `ed25519`). A missing or wrong `newKeySignature` is the usual `401`. Rotating from P-384 to Ed25519 is a `400`, and rotating to Ed25519 while `KK_CONNECTOR_ED25519_ALLOWED=false` is a `403`.
 
-A key issued to a connector that has been revoked or has expired gets `401` but does not count toward the per-IP failed-key lockout (10 failures in 15 minutes): it is a known key, not a guess, and many connectors at one site using their keys after a revocation must not lock that site's address out of API key auth. Failed `/connectors/token` and `/connectors/rotate` requests don't count toward it either.
+A key issued to a connector that has been revoked or has expired gets `401` but does not count toward the failed-key lockout (10 failures in 15 minutes, per IPv4 address or IPv6 /64 network): it is a known key, not a guess, and many connectors at one site using their keys after a revocation must not lock that site's address out of API key auth. Failed `/connectors/token` and `/connectors/rotate` requests don't count toward it either.
 
 ### POST /connectors/report
 

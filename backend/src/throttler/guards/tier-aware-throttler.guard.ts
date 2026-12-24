@@ -186,6 +186,7 @@ export class TierAwareThrottlerGuard extends ThrottlerGuard {
       return await this.apiKeyUserResolver.resolveConnector(
         token,
         req.ip ?? '',
+        req,
       );
     } catch {
       return null;
@@ -222,7 +223,7 @@ export class TierAwareThrottlerGuard extends ThrottlerGuard {
 
     if (token.startsWith('kk_')) {
       try {
-        return await this.apiKeyUserResolver.resolve(token, req.ip ?? '');
+        return await this.apiKeyUserResolver.resolve(token, req.ip ?? '', req);
       } catch {
         return null;
       }

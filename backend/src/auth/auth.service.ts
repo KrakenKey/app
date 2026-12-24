@@ -18,7 +18,7 @@ import { Cron } from '@nestjs/schedule';
 import { UserApiKey } from './entities/user-api-key.entity';
 import { ServiceApiKey } from './entities/service-api-key.entity';
 import { InjectRepository } from '@nestjs/typeorm';
-import { createHmac, scryptSync, randomBytes } from 'crypto';
+import { createHmac, randomBytes } from 'crypto';
 import { User } from '../users/entities/user.entity';
 import { Domain } from '../domains/entities/domain.entity';
 import { TlsCrt } from '../certs/tls/entities/tls-crt.entity';
@@ -32,7 +32,11 @@ import {
   LOGIN_SOURCE_CONFIG,
   type LoginSource,
 } from './login-sources';
-import { ApiKeySecurityService } from './services/api-key-security.service';
+import {
+  ApiKeySecurityService,
+  apiKeyLockoutError,
+} from './services/api-key-security.service';
+import { KeyHasher } from './key-hasher';
 import { ipAllowed, parseIpEntry } from './api-key-restrictions';
 import { normalizeSignupSource } from '@krakenkey/shared';
 import type {
@@ -51,6 +55,14 @@ export interface ApiKeyRestrictions {
   allowedDomainIds?: string[];
   allowedCertIds?: number[];
   allowedIps?: string[];
+}
+
+/** What the rate limiter needs to know about an active key. */
+export interface ApiKeyOwner {
+  userId: string;
+  expiresAt: Date | null;
+  allowedIps: string[] | null;
+  connectorId?: string | null;
 }
 
 /** Revoked keys stay listed (and in the table) this long before the purge. */
@@ -127,20 +139,41 @@ export class AuthService implements OnModuleInit {
    * scrypt key hashing with a server-side secret as salt.
    * Prevents offline key verification if the DB is compromised without the secret.
    */
-  private hashKey(raw: string): string {
+  private readonly keyHasher = new KeyHasher(() => {
     const secret = this.config.get<string>('KK_HMAC_SECRET');
     if (!secret) {
       throw new Error(
         'KK_HMAC_SECRET must be set to use key-based authentication',
       );
     }
-    return scryptSync(raw, secret, 64).toString('hex');
+    return secret;
+  });
+
+  /**
+   * Hashes a user API key someone presented. If it had to wait its turn, the
+   * client may have been locked out meanwhile; then it isn't hashed.
+   */
+  private hashPresentedKey(rawKey: string, ip?: string): Promise<string> {
+    return this.keyHasher.hash(rawKey, {
+      beforeHash: async () => {
+        if (ip && (await this.apiKeySecurity.isLockedOut(ip))) {
+          throw apiKeyLockoutError();
+        }
+      },
+    });
+  }
+
+  /** Hashes a key the API is creating, ahead of its first use. */
+  private async hashNewKey(rawKey: string): Promise<string> {
+    const hash = await this.keyHasher.hash(rawKey, { own: true });
+    this.keyHasher.remember(rawKey, hash);
+    return hash;
   }
 
   /**
    * HMAC-SHA256 of a high-entropy secret other than an API key (such as a
    * connector enrollment token: 256 random bits), keyed with
-   * KK_HMAC_SECRET, for storage and lookup. Unlike hashKey this is cheap,
+   * KK_HMAC_SECRET, for storage and lookup. Unlike an API key hash this is cheap,
    * so public routes can afford it on every request; the secret's own
    * entropy, not a slow hash, is what stops guessing.
    */
@@ -166,7 +199,7 @@ export class AuthService implements OnModuleInit {
       return;
     }
 
-    const hash = this.hashKey(rawKey);
+    const hash = await this.hashNewKey(rawKey);
     const existing = await this.serviceApiKeyRepo.findOne({ where: { hash } });
     if (existing) return;
 
@@ -420,7 +453,7 @@ export class AuthService implements OnModuleInit {
     await this.assertApiKeyLimit(userId);
 
     const rawKey = `kk_${randomBytes(24).toString('hex')}`;
-    const hash = this.hashKey(rawKey);
+    const hash = await this.hashNewKey(rawKey);
 
     const apiKey = this.userApiKeyRepo.create({
       name,
@@ -633,7 +666,7 @@ export class AuthService implements OnModuleInit {
     const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
     const key = this.userApiKeyRepo.create({
       name: name.slice(0, 100),
-      hash: this.hashKey(rawKey),
+      hash: await this.hashNewKey(rawKey),
       user: { id: userId },
       expiresAt,
       source,
@@ -690,7 +723,7 @@ export class AuthService implements OnModuleInit {
    * failure mode attributable to a specific key), rate-limited per key.
    */
   async validateApiKey(rawKey: string, meta?: { ip?: string }) {
-    const hash = this.hashKey(rawKey);
+    const hash = await this.hashPresentedKey(rawKey, meta?.ip);
     const record = await this.userApiKeyRepo.findOne({
       where: { hash },
       relations: ['user'],
@@ -727,6 +760,7 @@ export class AuthService implements OnModuleInit {
         'This API key cannot be used from this IP address.',
       );
     }
+    this.keyHasher.remember(rawKey, hash);
     await this.recordKeyUse(record, meta?.ip);
     return record;
   }
@@ -734,20 +768,21 @@ export class AuthService implements OnModuleInit {
   /**
    * Looks up the owner of a user API key without any side effects: no
    * last-used update, no expiry notification, no logging. Returns null for
-   * unknown, revoked or expired keys. The IP allowlist is returned rather
-   * than checked so callers can cache the result and check it per request.
+   * unknown, revoked or expired keys, which count as a failed attempt, and
+   * 'ended' for a revoked or expired short-lived key, which doesn't (see
+   * validateApiKey). The IP allowlist is returned rather than checked so
+   * callers can cache the result and check it per request.
    *
    * Used by the rate limiter, which runs before authentication; the auth
    * guard still makes the real decision via validateApiKey.
    */
-  async findApiKeyOwner(rawKey: string): Promise<{
-    userId: string;
-    expiresAt: Date | null;
-    allowedIps: string[] | null;
-    connectorId?: string | null;
-  } | null> {
+  async findApiKeyOwner(
+    rawKey: string,
+    ip?: string,
+  ): Promise<ApiKeyOwner | 'ended' | null> {
+    const hash = await this.hashPresentedKey(rawKey, ip);
     const record = await this.userApiKeyRepo.findOne({
-      where: { hash: this.hashKey(rawKey) },
+      where: { hash },
       select: [
         'id',
         'userId',
@@ -755,10 +790,17 @@ export class AuthService implements OnModuleInit {
         'revokedAt',
         'allowedIps',
         'connectorId',
+        'source',
       ],
     });
-    if (!record || record.revokedAt) return null;
-    if (record.expiresAt && record.expiresAt < new Date()) return null;
+    if (!record) return null;
+    if (
+      record.revokedAt ||
+      (record.expiresAt && record.expiresAt < new Date())
+    ) {
+      return record.source ? 'ended' : null;
+    }
+    this.keyHasher.remember(rawKey, hash);
     return {
       userId: record.userId,
       expiresAt: record.expiresAt ?? null,
@@ -950,11 +992,12 @@ export class AuthService implements OnModuleInit {
   // --- Service API Key Management ---
 
   async validateServiceKey(rawKey: string): Promise<ServiceApiKey | null> {
-    const hash = this.hashKey(rawKey);
+    const hash = await this.keyHasher.hash(rawKey);
     const record = await this.serviceApiKeyRepo.findOne({ where: { hash } });
     if (!record) return null;
     if (record.revokedAt) return null;
     if (record.expiresAt && record.expiresAt < new Date()) return null;
+    this.keyHasher.remember(rawKey, hash);
     return record;
   }
 
@@ -963,7 +1006,7 @@ export class AuthService implements OnModuleInit {
     expiresAt?: string,
   ): Promise<{ apiKey: string; id: string; name: string }> {
     const rawKey = `kk_svc_${randomBytes(24).toString('hex')}`;
-    const hash = this.hashKey(rawKey);
+    const hash = await this.hashNewKey(rawKey);
 
     const key = this.serviceApiKeyRepo.create({
       name,

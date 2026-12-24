@@ -103,6 +103,8 @@ Details that matter when changing this code:
 - **`PUBLIC`, `PUBLIC_STRICT` and `CONNECTOR_TOKEN` routes ignore the token entirely** and always key by IP at the default tier.
 - **An IPv6 client is keyed by its /64 network**, since one client can use any address in its own. IPv4 clients are keyed by address.
 - **API key requests key by the key's owner**, and the owner's plan sets the tier, so all of a user's keys share one bucket and keys from different users behind one NAT don't. The owner comes from `ApiKeyUserResolverService` (`backend/src/auth/services/api-key-user-resolver.service.ts`), which caches lookups in process for 60 seconds (never past the key's `expiresAt`), checks the IP lockout before any hashing, and applies the key's IP allowlist on every request. A key it can't resolve falls back to client IP at the default tier. Service keys always key by IP.
+- **A failed API key counts toward the lockout even when the limiter answers `429`.** The limiter looks the key up first, so it records the failure (`ApiKeySecurityService.recordFailure`), and `ApiKeyStrategy` doesn't count the same request again. Ten failures in 15 minutes lock the client out for 15 minutes, by address for IPv4 and by /64 network for IPv6.
+- **Key hashes run one at a time, off the event loop** (`backend/src/auth/key-hasher.ts`). A key already in use needs no new hash. At most 100 other keys wait; past that, a request with a key not seen since the last start gets `503`.
 - `req.ip` is used, never `req.ips[0]`. `req.ip` resolves the client through the trusted proxy chain (`backend/src/config/trusted-proxies.ts`); the leftmost `X-Forwarded-For` entry is client-controlled and forgeable, so keying on it would let a caller mint unlimited buckets.
 
 ---

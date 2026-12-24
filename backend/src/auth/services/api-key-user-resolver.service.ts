@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { createHmac, randomBytes } from 'crypto';
 import { AuthService } from '../auth.service';
 import { ApiKeySecurityService } from './api-key-security.service';
@@ -24,6 +24,8 @@ interface CacheEntry {
     allowedIps: string[] | null;
     connectorId: string | null;
   } | null;
+  /** Using this key counts toward the client's failed-key lockout. */
+  failed: boolean;
   cachedUntil: number;
 }
 
@@ -47,17 +49,26 @@ export class ApiKeyUserResolverService implements ApiKeyUserResolver {
     private readonly apiKeySecurity: ApiKeySecurityService,
   ) {}
 
-  async resolve(rawKey: string, ip: string): Promise<string | null> {
-    return (await this.resolveOwner(rawKey, ip))?.userId ?? null;
+  async resolve(
+    rawKey: string,
+    ip: string,
+    request?: object,
+  ): Promise<string | null> {
+    return (await this.resolveOwner(rawKey, ip, request))?.userId ?? null;
   }
 
-  async resolveConnector(rawKey: string, ip: string): Promise<string | null> {
-    return (await this.resolveOwner(rawKey, ip))?.connectorId ?? null;
+  async resolveConnector(
+    rawKey: string,
+    ip: string,
+    request?: object,
+  ): Promise<string | null> {
+    return (await this.resolveOwner(rawKey, ip, request))?.connectorId ?? null;
   }
 
   private async resolveOwner(
     rawKey: string,
     ip: string,
+    request?: object,
   ): Promise<CacheEntry['owner']> {
     const cacheKey = createHmac('sha256', this.cacheSecret)
       .update(rawKey)
@@ -65,17 +76,25 @@ export class ApiKeyUserResolverService implements ApiKeyUserResolver {
     const now = Date.now();
 
     let entry = this.get(cacheKey, now);
-    if (!entry) {
+    if (!entry?.owner) {
       // Same order as ApiKeyStrategy: a locked-out client gets no hashing
-      // work, and the result isn't cached so the lockout keeps applying.
+      // work and counts no further failures, and the result isn't cached so
+      // the lockout keeps applying.
       if (await this.apiKeySecurity.isLockedOut(ip)) return null;
-      entry = await this.lookup(rawKey, now);
+    }
+    if (!entry) {
+      entry = await this.lookup(rawKey, ip, now);
       if (!entry) return null;
       this.set(cacheKey, entry);
     }
 
     const { owner } = entry;
-    if (!owner) return null;
+    if (!owner) {
+      // Counted here because the request may never reach ApiKeyStrategy: the
+      // rate limiter can refuse it first.
+      if (entry.failed) await this.apiKeySecurity.recordFailure(ip, request);
+      return null;
+    }
     if (owner.allowedIps && !ipAllowed(ip, owner.allowedIps)) return null;
     return owner;
   }
@@ -83,10 +102,12 @@ export class ApiKeyUserResolverService implements ApiKeyUserResolver {
   /** Returns undefined (and caches nothing) if the lookup itself fails. */
   private async lookup(
     rawKey: string,
+    ip: string,
     now: number,
   ): Promise<CacheEntry | undefined> {
     try {
-      const found = await this.authService.findApiKeyOwner(rawKey);
+      const result = await this.authService.findApiKeyOwner(rawKey, ip);
+      const found = result === 'ended' ? null : result;
       let cachedUntil = now + API_KEY_USER_CACHE_TTL_MS;
       // Never reuse an entry past the key's own expiry (short-lived keys
       // from the GitHub OIDC exchange can expire within the TTL).
@@ -101,9 +122,13 @@ export class ApiKeyUserResolverService implements ApiKeyUserResolver {
               connectorId: found.connectorId ?? null,
             }
           : null,
+        failed: result === null,
         cachedUntil,
       };
     } catch (err) {
+      // Locked out while waiting, or too many keys waiting to be hashed.
+      // ApiKeyStrategy answers the client if the limiter lets it through.
+      if (err instanceof HttpException) return undefined;
       this.logger.warn(
         `API key owner lookup failed, rate limiting by IP: ${err instanceof Error ? err.message : String(err)}`,
       );
