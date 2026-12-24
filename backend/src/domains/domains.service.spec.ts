@@ -14,6 +14,12 @@ jest.mock('dns/promises', () => ({
   resolveTxt: (...args: any[]) => mockResolveTxt(...args),
 }));
 
+const mockResolveTxtAuthoritative = jest.fn();
+jest.mock('../common/net/authoritative-dns', () => ({
+  resolveTxtAuthoritative: (hostname: string) =>
+    mockResolveTxtAuthoritative(hostname) as unknown,
+}));
+
 // Mock crypto.randomBytes to return deterministic value
 jest.mock('crypto', () => {
   const actual = jest.requireActual('crypto');
@@ -359,6 +365,47 @@ describe('DomainsService', () => {
 
   // ─── checkVerificationRecord ──────────────────────────────────────────
   describe('checkVerificationRecord', () => {
+    beforeEach(() => {
+      mockResolveTxtAuthoritative.mockReset().mockResolvedValue(null);
+    });
+
+    it.each([
+      ['an old "no such record"', () => Promise.reject(dnsError('ENODATA'))],
+      ['an old "no such name"', () => Promise.reject(dnsError('ENOTFOUND'))],
+      ['older records', () => Promise.resolve([['v=spf1 -all']])],
+    ])(
+      'is verified when the resolver still has %s but the nameservers have the code',
+      async (_, answer) => {
+        mockResolveTxt.mockImplementation(answer);
+        mockResolveTxtAuthoritative.mockResolvedValue([
+          [mockDomain.verificationCode],
+        ]);
+
+        expect(await service.checkVerificationRecord(mockDomain)).toEqual({
+          status: 'verified',
+        });
+        expect(mockResolveTxtAuthoritative).toHaveBeenCalledWith(
+          mockDomain.hostname,
+        );
+      },
+    );
+
+    it('is missing when the nameservers have no code either', async () => {
+      mockResolveTxt.mockRejectedValue(dnsError('ENODATA'));
+      mockResolveTxtAuthoritative.mockResolvedValue([['unrelated']]);
+
+      expect(await service.checkVerificationRecord(mockDomain)).toEqual({
+        status: 'missing',
+        errorCode: 'ENODATA',
+      });
+    });
+
+    it('does not ask the nameservers when the resolver has the code', async () => {
+      mockResolveTxt.mockResolvedValue([[mockDomain.verificationCode]]);
+      await service.checkVerificationRecord(mockDomain);
+      expect(mockResolveTxtAuthoritative).not.toHaveBeenCalled();
+    });
+
     it('is verified when a TXT record carries the code', async () => {
       mockResolveTxt.mockResolvedValue([
         ['v=spf1 -all'],

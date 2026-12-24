@@ -12,6 +12,7 @@ import { User } from '../users/entities/user.entity';
 import { CreateDomainDto } from './dto/create-domain.dto';
 import { randomBytes } from 'crypto';
 import { resolveTxt } from 'dns/promises';
+import { resolveTxtAuthoritative } from '../common/net/authoritative-dns';
 import { MetricsService } from '../metrics/metrics.service';
 import { FunnelService } from '../funnel/funnel.service';
 import { BillingService } from '../billing/billing.service';
@@ -266,12 +267,17 @@ export class DomainsService {
   async checkVerificationRecord(
     domain: Pick<Domain, 'hostname' | 'verificationCode'>,
   ): Promise<VerificationRecordCheck> {
-    let records: string[][];
+    let result: VerificationRecordCheck;
     try {
-      records = await resolveTxt(domain.hostname);
+      const records = await resolveTxt(domain.hostname);
+      result = {
+        status: this.hasVerificationCode(domain, records)
+          ? 'verified'
+          : 'missing',
+      };
     } catch (err) {
       const errorCode = dnsErrorCode(err);
-      return {
+      result = {
         status: DEFINITIVE_DNS_ERRORS.has(errorCode)
           ? 'missing'
           : 'inconclusive',
@@ -279,18 +285,32 @@ export class DomainsService {
       };
     }
 
+    // The resolver may still hold an answer from before the record was
+    // added, for example when someone clicked Verify too early.
+    if (result.status === 'missing') {
+      const current = await resolveTxtAuthoritative(domain.hostname);
+      if (current && this.hasVerificationCode(domain, current)) {
+        this.logger.debug(
+          `DNS lookup for ${domain.hostname}: found on its nameservers, not yet in the resolver`,
+        );
+        return { status: 'verified' };
+      }
+    }
+    return result;
+  }
+
+  private hasVerificationCode(
+    domain: Pick<Domain, 'hostname' | 'verificationCode'>,
+    records: string[][],
+  ): boolean {
+    this.logger.debug(
+      `DNS lookup for ${domain.hostname}: found ${records.length} TXT records`,
+    );
     // TXT records can be split into 255-character chunks (DNS spec).
     // Join chunks to get the full record content.
-    const flatRecords = records.map((chunk) => chunk.join(''));
-
-    this.logger.debug(
-      `DNS lookup for ${domain.hostname}: found ${flatRecords.length} TXT records`,
+    return records.some((chunks) =>
+      chunks.join('').includes(domain.verificationCode),
     );
-
-    const found = flatRecords.some((record) =>
-      record.includes(domain.verificationCode),
-    );
-    return { status: found ? 'verified' : 'missing' };
   }
 
   /**
