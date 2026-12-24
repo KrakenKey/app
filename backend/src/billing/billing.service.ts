@@ -202,6 +202,8 @@ function marketplaceBilledError(
 export class BillingService {
   private readonly logger = new Logger(BillingService.name);
   private readonly stripe: Stripe;
+  /** The last webhook handler started for each Stripe subscription. */
+  private readonly webhookQueue = new Map<string, Promise<void>>();
   private readonly prices: StripePriceMap;
   private readonly webhookSecret: string;
 
@@ -1208,8 +1210,9 @@ export class BillingService {
         );
         break;
       case 'customer.subscription.updated':
-        await this.handleSubscriptionUpdated(
-          event.data.object as Stripe.Subscription,
+        await this.withCurrentSubscription(
+          (event.data.object as Stripe.Subscription).id,
+          (current) => this.handleSubscriptionUpdated(current),
         );
         break;
       case 'customer.subscription.deleted':
@@ -1218,15 +1221,47 @@ export class BillingService {
         );
         break;
       case 'invoice.payment_failed':
-        await this.handleInvoicePaymentFailed(
-          event.data.object as Stripe.Invoice,
+      case 'invoice.paid': {
+        const id = invoiceSubscriptionId(event.data.object as Stripe.Invoice);
+        // One-off invoices have no subscription.
+        if (!id) break;
+        await this.withCurrentSubscription(id, (current) =>
+          event.type === 'invoice.paid'
+            ? this.handleInvoicePaid(current)
+            : this.handleInvoicePaymentFailed(current),
         );
         break;
-      case 'invoice.paid':
-        await this.handleInvoicePaid(event.data.object as Stripe.Invoice);
-        break;
+      }
       default:
         this.logger.debug(`Unhandled Stripe event: ${event.type}`);
+    }
+  }
+
+  /**
+   * Runs a webhook handler with the subscription as it is in Stripe now.
+   * Stripe doesn't deliver events in order, so an event's own copy can be out
+   * of date: a late "past_due" would undo a payment that came after it.
+   *
+   * Handlers for the same subscription run one after the other, so that the
+   * one that read Stripe last also saves last.
+   */
+  private async withCurrentSubscription(
+    stripeSubscriptionId: string,
+    handle: (current: Stripe.Subscription) => Promise<void>,
+  ): Promise<void> {
+    const work = async () =>
+      handle(await this.stripe.subscriptions.retrieve(stripeSubscriptionId));
+
+    const previous =
+      this.webhookQueue.get(stripeSubscriptionId) ?? Promise.resolve();
+    const run = previous.then(work, work);
+    this.webhookQueue.set(stripeSubscriptionId, run);
+    try {
+      await run;
+    } finally {
+      if (this.webhookQueue.get(stripeSubscriptionId) === run) {
+        this.webhookQueue.delete(stripeSubscriptionId);
+      }
     }
   }
 
@@ -1565,21 +1600,15 @@ export class BillingService {
     this.logger.log(`Subscription canceled: user=${sub.userId}`);
   }
 
-  /** Our subscription row for an invoice, or null for one-off invoices. */
-  private async findInvoiceSubscription(
-    invoice: Stripe.Invoice,
-  ): Promise<Subscription | null> {
-    const stripeSubscriptionId = invoiceSubscriptionId(invoice);
-    if (!stripeSubscriptionId) return null;
-    return this.subscriptionRepository.findOne({
-      where: { stripeSubscriptionId },
-    });
-  }
-
   private async handleInvoicePaymentFailed(
-    invoice: Stripe.Invoice,
+    current: Stripe.Subscription,
   ): Promise<void> {
-    const sub = await this.findInvoiceSubscription(invoice);
+    // Paid in the meantime, or an invoice that doesn't affect the plan.
+    if (current.status !== 'past_due') return;
+
+    const sub = await this.subscriptionRepository.findOne({
+      where: { stripeSubscriptionId: current.id },
+    });
     if (!sub) return;
 
     const ownerLabel = sub.organizationId
@@ -1605,8 +1634,13 @@ export class BillingService {
     if (graceStarted) await this.notifyPaymentFailed(sub);
   }
 
-  private async handleInvoicePaid(invoice: Stripe.Invoice): Promise<void> {
-    const sub = await this.findInvoiceSubscription(invoice);
+  private async handleInvoicePaid(current: Stripe.Subscription): Promise<void> {
+    // Another invoice can still be open.
+    if (current.status !== 'active') return;
+
+    const sub = await this.subscriptionRepository.findOne({
+      where: { stripeSubscriptionId: current.id },
+    });
     if (!sub) return;
     if (sub.status !== 'past_due' && sub.status !== 'unpaid') return;
 
