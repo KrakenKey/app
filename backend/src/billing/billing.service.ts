@@ -181,6 +181,12 @@ function invoiceSubscriptionId(invoice: Stripe.Invoice): string | null {
  */
 const CHECKOUT_IDEMPOTENCY_WINDOW_MS = 60_000;
 
+/**
+ * How long creating or joining an organization waits for each Stripe request
+ * that closes the user's open checkouts.
+ */
+const CHECKOUT_EXPIRY_TIMEOUT_MS = 5000;
+
 /** Narrows an unknown error to a Stripe SDK error of the given type. */
 function isStripeError(
   err: unknown,
@@ -518,6 +524,53 @@ export class BillingService {
     }
 
     return session.url;
+  }
+
+  /**
+   * Closes the personal checkouts a user still has open. Call it after they
+   * created or joined an organization, which bills for them from then on.
+   * Never throws: a checkout that stays open and is paid anyway is canceled
+   * as a duplicate when it completes.
+   */
+  async expireOpenCheckouts(userId: string): Promise<void> {
+    try {
+      const user = await this.userRepository.findOne({
+        where: { id: userId },
+        select: { id: true, organizationId: true },
+      });
+      // Creating an organization moves the owner's row, and with it the
+      // Stripe customer, to the organization
+      const subs = await this.subscriptionRepository.find({
+        where: [
+          { userId },
+          ...(user?.organizationId
+            ? [{ organizationId: user.organizationId }]
+            : []),
+        ],
+      });
+      const options = {
+        timeout: CHECKOUT_EXPIRY_TIMEOUT_MS,
+        maxNetworkRetries: 0,
+      };
+      for (const { stripeCustomerId: customer } of subs) {
+        if (!customer) continue;
+        for await (const session of this.stripe.checkout.sessions.list(
+          { customer, status: 'open' },
+          options,
+        )) {
+          // Checkouts for the organization share the customer; leave them
+          if (session.metadata?.userId !== userId) continue;
+          await this.stripe.checkout.sessions.expire(session.id, {}, options);
+          this.logger.log(
+            `Expired open checkout: user=${userId} session=${session.id}`,
+          );
+        }
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Could not expire open checkouts: user=${userId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   async createPortalSession(
@@ -1439,6 +1492,7 @@ export class BillingService {
       // The lock an update of the owner takes. It doesn't block rows that
       // refer to the owner (new domains, certificates) from being added.
       const lock = { mode: 'for_no_key_update' } as const;
+      let joinedOrganizationId: string | null = null;
       if ('organizationId' in owner) {
         await manager.getRepository(Organization).findOne({
           where: { id: owner.organizationId },
@@ -1446,11 +1500,12 @@ export class BillingService {
           lock,
         });
       } else {
-        await manager.getRepository(User).findOne({
+        const user = await manager.getRepository(User).findOne({
           where: { id: owner.userId },
-          select: { id: true },
+          select: { id: true, organizationId: true },
           lock,
         });
+        joinedOrganizationId = user?.organizationId ?? null;
       }
 
       const repo = manager.getRepository(Subscription);
@@ -1459,6 +1514,14 @@ export class BillingService {
       // could roll back a plan change made since, so do nothing.
       if (await repo.existsBy({ stripeSubscriptionId })) {
         return { outcome: 'already-applied' };
+      }
+      if (joinedOrganizationId) {
+        // A personal checkout, finished after its user created or joined an
+        // organization: the organization's plan applies to them now.
+        return {
+          outcome: 'keep-other',
+          subscriptionId: `org=${joinedOrganizationId}`,
+        };
       }
 
       // We can't use TypeORM upsert here because userId/organizationId use
@@ -1597,7 +1660,7 @@ export class BillingService {
       to,
       '[KK billing] Refund needed: duplicate subscription canceled',
       [
-        'A checkout completed for an account that already had a subscription or a marketplace purchase.',
+        'A checkout completed for an account that already had a subscription or a marketplace purchase, or that is now in an organization.',
         'The new subscription was canceled. Its first invoice was not refunded: refund it in Stripe.',
         '',
         `Account: ${owner}`,

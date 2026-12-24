@@ -35,6 +35,8 @@ describeWithPostgres('checkouts on Postgres', () => {
     checkout: {
       sessions: {
         create: jest.fn().mockResolvedValue({ url: 'https://stripe.test' }),
+        list: jest.fn(),
+        expire: jest.fn(),
       },
     },
     subscriptions: {
@@ -257,6 +259,122 @@ describeWithPostgres('checkouts on Postgres', () => {
         }),
       ]);
       expect(stripe.subscriptions.cancel).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('for someone now in an organization', () => {
+    const OTHER = 'billing-pg-other';
+
+    /** What creating an organization does, in its transaction. */
+    const createOrganization = (ownerId: string, pause = 0) =>
+      ds.transaction(async (manager) => {
+        const { id } = await manager
+          .getRepository(Organization)
+          .save({ name: 'Org', ownerId });
+        await manager
+          .getRepository(User)
+          .update(ownerId, { organizationId: id, role: 'owner' });
+        await newService().convertToOrgSubscription(ownerId, id, manager);
+        await wait(pause);
+        return id;
+      });
+
+    beforeEach(async () => {
+      inStripe = { sub_org: 'active', sub_1: 'active' };
+      await addUser(OTHER);
+      await ds.getRepository(Subscription).insert({
+        userId: OWNER,
+        stripeCustomerId: 'cus_owner',
+        stripeSubscriptionId: 'sub_org',
+        plan: 'business',
+      });
+    });
+
+    const expectOnlyOrganizationPlan = async (organizationId: string) => {
+      expect(await rows()).toEqual([
+        expect.objectContaining({
+          organizationId,
+          userId: null,
+          stripeSubscriptionId: 'sub_org',
+          plan: 'business',
+        }),
+      ]);
+      expect(inStripe).toEqual({ sub_org: 'active', sub_1: 'canceled' });
+      expect(sendOpsNotification).toHaveBeenCalledTimes(1);
+      const text = (sendOpsNotification.mock.calls as string[][])[0][2];
+      expect(text).toContain(`Kept: org=${organizationId}`);
+      expect(text).toContain('Canceled: sub_1');
+    };
+
+    it("cancels the owner's personal checkout", async () => {
+      const id = await createOrganization(OWNER);
+      await newService().handleWebhookEvent(completed('sub_1'));
+      await expectOnlyOrganizationPlan(id);
+    });
+
+    it("cancels a member's personal checkout", async () => {
+      const id = await createOrganization(OWNER);
+      await ds.getRepository(User).update(OTHER, { organizationId: id });
+      await newService().handleWebhookEvent(
+        completed('sub_1', { userId: OTHER }),
+      );
+      await expectOnlyOrganizationPlan(id);
+    });
+
+    it('cancels it when it completes while the organization is being created', async () => {
+      const creating = createOrganization(OWNER, 300);
+      await wait(100);
+      await newService().handleWebhookEvent(completed('sub_1'));
+      await expectOnlyOrganizationPlan(await creating);
+    });
+
+    it('ignores a late copy of the event the organization plan came from', async () => {
+      const id = await createOrganization(OWNER);
+      await newService().handleWebhookEvent(completed('sub_org'));
+      expect(await rows()).toEqual([
+        expect.objectContaining({
+          organizationId: id,
+          stripeSubscriptionId: 'sub_org',
+          plan: 'business',
+        }),
+      ]);
+      expect(stripe.subscriptions.cancel).not.toHaveBeenCalled();
+    });
+
+    it('closes only their own open checkouts', async () => {
+      const id = await createOrganization(OWNER);
+      await ds.getRepository(User).update(OTHER, { organizationId: id });
+      await ds
+        .getRepository(Subscription)
+        .insert({ userId: OTHER, stripeCustomerId: 'cus_other' });
+      const open: Record<string, object[]> = {
+        cus_owner: [
+          { id: 'cs_owner', metadata: { userId: OWNER } },
+          { id: 'cs_org', metadata: { organizationId: id } },
+        ],
+        cus_other: [{ id: 'cs_other', metadata: { userId: OTHER } }],
+      };
+      stripe.checkout.sessions.list.mockImplementation(
+        ({ customer }: { customer: string }) => open[customer],
+      );
+      const expired = () =>
+        (stripe.checkout.sessions.expire.mock.calls as string[][]).map(
+          ([session]) => session,
+        );
+
+      await newService().expireOpenCheckouts(OWNER);
+      expect(expired()).toEqual(['cs_owner']);
+      await newService().expireOpenCheckouts(OTHER);
+      expect(expired()).toEqual(['cs_owner', 'cs_other']);
+    });
+
+    it("doesn't fail when Stripe can't be reached", async () => {
+      stripe.checkout.sessions.list.mockImplementation(() => {
+        throw new Error('network');
+      });
+      await expect(
+        newService().expireOpenCheckouts(OWNER),
+      ).resolves.toBeUndefined();
     });
   });
 

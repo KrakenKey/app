@@ -243,6 +243,8 @@ A card payment has cleared by the time checkout completes, so the subscription i
 
 If the record already points at a different subscription that Stripe still reports as live (for example, two checkout tabs were completed), the webhook keeps the existing subscription, cancels the new one immediately, and logs an error with both IDs. The new subscription's first invoice is not refunded automatically; refund it from the Stripe dashboard. With `KK_OPS_NOTIFY_EMAIL` set, a notice with the ids and a link to the canceled subscription goes to that address. A repeated delivery of the same event changes nothing. Checkouts for one owner are applied one at a time: the transaction that writes the subscription record locks the user's (or organization's) row, so this also holds when two events arrive at the same moment at different API processes. Stripe is never called while the lock is held.
 
+A personal checkout doesn't outlive the move to an organization. Creating or joining an organization expires the checkouts the user still has open (`BillingService.expireOpenCheckouts`, best effort), and one that completes anyway counts as a duplicate: the organization's plan applies, the new subscription is canceled and the refund notice is sent.
+
 ### Plan Upgrade
 1. User requests upgrade preview to see prorated cost
 2. User confirms upgrade
