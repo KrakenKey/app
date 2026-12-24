@@ -1,4 +1,4 @@
-import { http, HttpResponse } from 'msw';
+import { http, HttpResponse } from 'msw/http';
 import userEvent from '@testing-library/user-event';
 import type { Endpoint } from '@krakenkey/shared';
 import { API_URL } from '../../services/api';

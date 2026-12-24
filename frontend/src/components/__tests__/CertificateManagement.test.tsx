@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { render } from '../../test/test-utils';
-import { http, HttpResponse } from 'msw';
+import { http, HttpResponse } from 'msw/http';
 import { server } from '../../test/mocks/server';
 import { mockAwaitingCsrCert, mockCerts } from '../../test/mocks/data';
 import { mockDeployments } from '../../test/mocks/connectors';

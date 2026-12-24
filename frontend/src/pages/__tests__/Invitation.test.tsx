@@ -1,6 +1,6 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
+import { http, HttpResponse } from 'msw/http';
 import { render } from '../../test/test-utils';
 import { server } from '../../test/mocks/server';
 import { API_URL } from '../../services/api';
