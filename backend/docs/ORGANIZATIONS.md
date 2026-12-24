@@ -87,7 +87,7 @@ Inviting does not add the user. It creates a pending invitation, valid for 7 day
 
 - The invited user must already have an account (have logged in at least once). The email address is matched without regard to letter case; when more than one account matches, the invitation is refused (`409`)
 - The user must not belong to another organization
-- The user must not have an active paid subscription
+- The user must not have an active paid subscription. The answer (`409`) is the same as for a user in another organization, so it doesn't say which of the two applies
 - The organization must have a free member seat (checked again on accept)
 - Default role is `member` if not specified
 - Available roles for invitation: `admin`, `member`, `viewer`

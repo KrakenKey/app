@@ -825,7 +825,7 @@ Invite a user. Requires `owner` or `admin` role. Creates a pending invitation (7
 
 **Response (201):** `{ "status": "invited", "invitation": { ... } }` or `{ "status": "role_updated" }`. The emailed link is never in the response.
 
-**Errors:** `404` when no account has this address. `409` when more than one account matches it, or the user is in another organization or has an active paid plan. `402` when the organization has no free seat. `503` when the invitation email couldn't be sent or email isn't set up: nobody is invited, so try again later. When this was a second invitation, the first one is gone too.
+**Errors:** `404` when no account has this address. `409` when more than one account matches it, or the user is in another organization or has an active paid plan (one message for both). `402` when the organization has no free seat. `503` when the invitation email couldn't be sent or email isn't set up: nobody is invited, so try again later. When this was a second invitation, the first one is gone too.
 
 ### GET /organizations/invitations
 

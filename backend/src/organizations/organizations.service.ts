@@ -203,16 +203,16 @@ export class OrganizationsService {
       await this.setRole(orgId, target, role);
       return { status: 'role_updated' };
     }
-    if (target.organizationId) {
+    // One answer for both, so that an invitation doesn't tell the inviter
+    // whether someone has a plan or an organization of their own
+    if (
+      target.organizationId ||
+      (await this.activePaidPlan(target.id)) !== null
+    ) {
       throw new ConflictException(
-        'That user is already a member of another organization',
+        "This user can't join your organization: they are in another organization or have a paid plan of their own. They have to leave the organization or cancel the plan first.",
       );
     }
-    await this.assertNoActivePaidPlan(
-      target.id,
-      (plan) =>
-        `This user has an active ${plan} subscription. They must cancel it before joining your organization.`,
-    );
 
     if (!this.emailService.isConfigured) {
       throw new ServiceUnavailableException(
@@ -403,11 +403,12 @@ export class OrganizationsService {
         'You are already a member of an organization. Leave it before accepting another invitation.',
       );
     }
-    await this.assertNoActivePaidPlan(
-      userId,
-      (plan) =>
+    const plan = await this.activePaidPlan(userId);
+    if (plan !== null) {
+      throw new ConflictException(
         `You have an active ${plan} subscription. Cancel it before joining an organization.`,
-    );
+      );
+    }
 
     // The seat limit is the organization's plan, so it is resolved from
     // the owner, not from the user joining
@@ -507,20 +508,15 @@ export class OrganizationsService {
     return toInvitationDto(row);
   }
 
-  /** Refuses a user who pays for a plan of their own and hasn't cancelled it. */
-  private async assertNoActivePaidPlan(
-    userId: string,
-    message: (plan: string) => string,
-  ): Promise<void> {
+  /** The label of the paid plan a user has of their own and hasn't cancelled. */
+  private async activePaidPlan(userId: string): Promise<string | null> {
     const sub = await this.billingService.getSubscription(userId);
-    if (
-      sub &&
+    return sub &&
       sub.plan !== 'free' &&
       hasPlanEntitlement(sub) &&
       !sub.cancelAtPeriodEnd
-    ) {
-      throw new ConflictException(message(planLabel(sub.plan)));
-    }
+      ? planLabel(sub.plan)
+      : null;
   }
 
   /**

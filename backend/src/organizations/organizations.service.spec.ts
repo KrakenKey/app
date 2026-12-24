@@ -537,6 +537,37 @@ describe('OrganizationsService', () => {
       ).rejects.toThrow(ConflictException);
     });
 
+    it('gives the same answer for another organization and a paid plan', async () => {
+      mockUserRepo.findOne.mockReset().mockResolvedValue({
+        id: ownerId,
+        organizationId: orgId,
+        role: 'owner',
+      });
+      const refusal = (organizationId: string | null, plan: string) => {
+        mockUserRepo.find.mockResolvedValueOnce([
+          { id: 'target', organizationId, role: null },
+        ]);
+        mockBillingService.getSubscription.mockResolvedValue({
+          plan,
+          status: 'active',
+          cancelAtPeriodEnd: false,
+        });
+        return service
+          .inviteMember(orgId, ownerId, 'someone@example.com', 'member')
+          .catch((err: ConflictException) => err.getResponse());
+      };
+
+      const answers = [
+        await refusal('other-org', 'free'),
+        await refusal(null, 'pro'),
+        await refusal(null, 'business'),
+      ];
+
+      expect(answers[0]).toMatchObject({ statusCode: 409 });
+      expect(answers[1]).toEqual(answers[0]);
+      expect(answers[2]).toEqual(answers[0]);
+    });
+
     it('should throw if target is past_due within the grace period', async () => {
       mockUserRepo.find.mockResolvedValueOnce([
         {

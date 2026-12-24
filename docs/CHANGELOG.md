@@ -47,6 +47,7 @@ From 1.0.0 on, releases follow [Semantic Versioning](https://semver.org/) and ar
 - `GET /endpoints/results/latest` returns the latest scan result per probe for all of the caller's endpoints in one request (#173): a flat list of the same results as `GET /endpoints/:id/results/latest`, with the same access rules (the organization's endpoints are pooled, a key limited to specific domains only gets hosts under them, `endpoints:read` scope, one read against the rate limit). It takes a fixed number of queries whatever the number of endpoints. `API_ROUTES.ENDPOINTS.ALL_LATEST_RESULTS` in `@krakenkey/shared`; the per-endpoint route is unchanged.
 
 ### Changed
+- Inviting a user who is in another organization or has a paid plan of their own gives one `409` message for both.
 - `GET` and `PATCH /organizations/:id` return only `id`, `username`, `email`, `displayName` and `role` for each member.
 - **Domains of a member who leaves an organization have to be verified again.** They stay in the member's account with their certificates, but get a new verification code and are unverified until the new TXT record is found. The member gets the usual domain verification email and `domain.verification_failed` alert. To keep using such a domain, the organization adds it to another member's account.
 - `POST /domains/:id/verify` returns `409` when the domain's verification code changed during the DNS lookup.
