@@ -17,7 +17,7 @@ Content-Type: text/plain; version=0.0.4; charset=utf-8
 
 The endpoint has no authentication guard. It must not be exposed publicly: scrape it from inside the cluster or restrict it at the ingress. Some declared series carry customer-identifying labels (`endpoint_cert_expiry_days` is labelled by `host` and `port`, `probe_reports_total` by `probe_id`). Nothing populates them yet (see [Probes and endpoints](#probes-and-endpoints)), but once something does, an open `/metrics` would leak the customer endpoint inventory.
 
-`/metrics` has no rate-limit category decorator, so the global `TierAwareThrottlerGuard` still runs on it and hits Redis before the controller. If Redis is unavailable, the scrape fails with a `500` regardless of the queue gauge's own timeouts below.
+`/metrics` has no rate-limit category decorator, so the global `TierAwareThrottlerGuard` still runs on it and hits Redis before the controller. If Redis is unavailable, the guard counts in memory and the scrape still answers `200`, without the queue gauge.
 
 Node process and GC metrics are included: `MetricsService.onModuleInit()` calls `collectDefaultMetrics()` against the same registry, so the standard `process_*` and `nodejs_*` series are present alongside the application metrics below.
 
@@ -95,7 +95,7 @@ Three behaviors matter when reading or changing this gauge:
 
 - **Counts are read at scrape time, not polled.** The gauge supplies a `collect()` callback, so the Redis round-trip happens while Prometheus is scraping. Scrape interval therefore sets the sampling rate, and nothing queries Redis when nobody is scraping.
 - **The gauge is `reset()` on every collection.** A queue whose counts could not be read contributes no series for that scrape rather than a stale one. Alerts on these series should tolerate gaps: use `max_over_time(...)` or an `absent()` companion rather than assuming continuity.
-- **A slow job-count read degrades one queue, not the whole scrape.** Each `getJobCounts()` call is bounded by a 2-second timeout and wrapped individually; a failure logs a warning and omits that queue's series, and `/metrics` still returns every other metric with a `200`. This only covers slow or failing reads. If Redis is down entirely, the throttler fails the request first (see [above](#the-metrics-endpoint)).
+- **A slow job-count read degrades one queue, not the whole scrape.** Each `getJobCounts()` call is bounded by a 2-second timeout and wrapped individually; a failure omits that queue's series, and `/metrics` still returns every other metric with a `200`. The warning is logged once, not on every scrape, until the queue can be read again.
 
 Adding a queue means registering it in `metrics.module.ts` (`BullModule.registerQueue`) *and* injecting it into `QueueMetricsService`. Registering alone does not add it to the gauge.
 

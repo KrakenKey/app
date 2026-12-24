@@ -1,4 +1,8 @@
-import { AlertsService, ALERT_JOB_OPTIONS } from './alerts.service';
+import {
+  AlertsService,
+  ALERT_JOB_OPTIONS,
+  QUEUE_RETRY_DELAYS_MS,
+} from './alerts.service';
 
 describe('AlertsService', () => {
   let repo: { find: jest.Mock };
@@ -71,6 +75,35 @@ describe('AlertsService', () => {
     await expect(service.emit('user-1', 'cert.failed', payload)).resolves.toBe(
       0,
     );
+  });
+
+  describe('while Redis is down', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      repo.find.mockResolvedValue([{ id: 'c1', events: ['cert.failed'] }]);
+    });
+    afterEach(() => jest.useRealTimers());
+
+    it('queues the alert later, under the same id', async () => {
+      queue.add.mockRejectedValueOnce(new Error('Connection is closed.'));
+      await expect(
+        service.emit('user-1', 'cert.failed', payload),
+      ).resolves.toBe(0);
+
+      await jest.advanceTimersByTimeAsync(QUEUE_RETRY_DELAYS_MS[0]);
+      expect(queue.add).toHaveBeenCalledTimes(2);
+      expect(queue.add.mock.calls[1]).toEqual(queue.add.mock.calls[0]);
+
+      await jest.advanceTimersByTimeAsync(600_000);
+      expect(queue.add).toHaveBeenCalledTimes(2);
+    });
+
+    it('gives up after the last retry', async () => {
+      queue.add.mockRejectedValue(new Error('Connection is closed.'));
+      await service.emit('user-1', 'cert.failed', payload);
+      await jest.advanceTimersByTimeAsync(600_000);
+      expect(queue.add).toHaveBeenCalledTimes(1 + QUEUE_RETRY_DELAYS_MS.length);
+    });
   });
 
   it('keeps queuing other channels when one enqueue fails', async () => {

@@ -520,7 +520,7 @@ describe('TlsService', () => {
         expect.stringMatching(new RegExp(`^tls:idem:${userId}:[0-9a-f]{64}$`)),
         '__pending__',
         'EX',
-        900,
+        60,
         'NX',
       );
       expect(mockRedis.set).toHaveBeenNthCalledWith(
@@ -578,6 +578,33 @@ describe('TlsService', () => {
       expect(mockRedis.del).toHaveBeenCalledWith(
         expect.stringMatching(new RegExp(`^tls:idem:${userId}:`)),
       );
+    });
+
+    it('leaves no certificate behind when the job cannot be queued', async () => {
+      mockQueue.add.mockRejectedValue(new Error('queue down'));
+      mockRepository.delete.mockResolvedValue({ affected: 1 });
+
+      await expect(service.create(userId, createDto)).rejects.toThrow(
+        'queue down',
+      );
+      // Only while no job has touched it
+      expect(mockRepository.delete).toHaveBeenCalledWith({
+        id: 1,
+        status: 'pending',
+        inFlightSince: expect.any(Date),
+      });
+    });
+
+    it('succeeds when the job was queued although Redis gave an error', async () => {
+      mockQueue.add.mockRejectedValue(new Error('Connection is closed.'));
+      // A worker has the certificate already
+      mockRepository.delete.mockResolvedValue({ affected: 0 });
+
+      await expect(service.create(userId, createDto)).resolves.toEqual({
+        id: 1,
+        status: 'pending',
+      });
+      expect(mockRedis.del).not.toHaveBeenCalled();
     });
 
     it('proceeds without idempotency when Redis is unavailable', async () => {
@@ -865,6 +892,19 @@ describe('TlsService', () => {
         'Example.com',
         'WWW.example.com',
       ]);
+    });
+
+    it('goes back to waiting for a CSR when the job cannot be queued', async () => {
+      mockRepository.update.mockResolvedValue({ affected: 1 });
+      mockQueue.add.mockRejectedValue(new Error('redis down'));
+
+      await expect(service.renew(5, userId, { csrPem })).rejects.toThrow(
+        'redis down',
+      );
+      expect(mockRepository.update).toHaveBeenLastCalledWith(
+        { id: 5, status: 'pending', inFlightSince: expect.any(Date) },
+        expect.objectContaining({ status: 'awaiting_csr', rawCsr: null }),
+      );
     });
 
     it('stores the CSR and queues a first issuance when the names match', async () => {
@@ -1905,6 +1945,28 @@ describe('TlsService', () => {
         'CSR contains unauthorized domains: example.com',
       );
       expect(mockQueue.addBulk).not.toHaveBeenCalled();
+    });
+
+    it('leaves the certificate failed when the job cannot be queued', async () => {
+      mockRepository.findOneBy.mockResolvedValue({ ...failedCert });
+      mockRepository.update.mockResolvedValue({ affected: 1 });
+      mockQueue.add.mockRejectedValue(new Error('redis down'));
+
+      await expect(service.retry(1, userId)).rejects.toThrow('redis down');
+      expect(mockRepository.update).toHaveBeenLastCalledWith(
+        { id: 1, status: 'pending', inFlightSince: expect.any(Date) },
+        expect.objectContaining({ status: 'failed' }),
+      );
+    });
+
+    it('reports the queue error when the certificate cannot be put back', async () => {
+      mockRepository.findOneBy.mockResolvedValue({ ...failedCert });
+      mockRepository.update
+        .mockResolvedValueOnce({ affected: 1 })
+        .mockRejectedValueOnce(new Error('db down'));
+      mockQueue.add.mockRejectedValue(new Error('redis down'));
+
+      await expect(service.retry(1, userId)).rejects.toThrow('redis down');
     });
 
     it('throws BadRequestException when cert is not failed', async () => {

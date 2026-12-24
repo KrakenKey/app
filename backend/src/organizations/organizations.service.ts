@@ -724,6 +724,7 @@ export class OrganizationsService {
       );
     }
 
+    await this.billingService.assertCanQueueDissolution();
     // Dissolution marks org as dissolving, then handles resource transfer,
     // member cleanup, sub conversion, and org deletion
     await this.billingService.queueDissolution(orgId);

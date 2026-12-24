@@ -87,7 +87,7 @@ Handles authentication via Authentik OIDC, JWT validation, and API key managemen
 3. Approval (`POST /auth/device/approve`) checks the plan's API key limit, so a full plan shows a 402 on the page, and records who approved. It does not create a key.
 4. The CLI polls `POST /auth/device/token` every `interval` seconds. The poll that finds the request approved removes it with `GETDEL` and creates a normal `kk_` API key named `CLI login: <client>` for the approving user through `AuthService.createApiKey`, then returns it. Later polls return `expired`.
 
-Approve, deny and lookup require a dashboard (JWT) session; an API key gets 403, so a key can't mint further keys without a person. State lives in Redis under `device-auth:` with a 10-minute TTL. Device codes are stored as SHA-256 hashes, and no API key is ever written to Redis: the raw key exists only in the poll response, as with `POST /auth/api-keys`. Unlike API key lockout, the flow fails closed when Redis is unavailable.
+Approve, deny and lookup require a dashboard (JWT) session; an API key gets 403, so a key can't mint further keys without a person. State lives in Redis under `device-auth:` with a 10-minute TTL. Device codes are stored as SHA-256 hashes, and no API key is ever written to Redis: the raw key exists only in the poll response, as with `POST /auth/api-keys`. Unlike the API key lockout, which counts in memory when Redis is unavailable, the flow then fails closed.
 
 ---
 

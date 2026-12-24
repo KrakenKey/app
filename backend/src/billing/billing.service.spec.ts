@@ -846,6 +846,31 @@ describe('BillingService', () => {
       );
     });
 
+    it('marks the organization before its subscription, for a redelivery', async () => {
+      mockRepository.findOne.mockResolvedValue({
+        ...mockSubscription,
+        plan: 'business',
+        organizationId: 'org-1',
+      });
+      jest
+        .spyOn(service, 'queueDissolution')
+        .mockRejectedValue(new Error('redis down'));
+
+      // Stripe gets an error; the hourly recovery finds the marked organization
+      await expect(
+        service.handleWebhookEvent({
+          type: 'customer.subscription.deleted',
+          data: { object: { id: 'sub_test123' } },
+        } as any),
+      ).rejects.toThrow('redis down');
+      expect(mockOrgRepo.update).toHaveBeenCalledWith('org-1', {
+        status: 'dissolving',
+      });
+      expect(mockOrgRepo.update.mock.invocationCallOrder[0]).toBeLessThan(
+        mockRepository.update.mock.invocationCallOrder[0],
+      );
+    });
+
     it('syncs plan from price ID on subscription.updated', async () => {
       mockRepository.findOne.mockResolvedValue({ ...mockSubscription });
 

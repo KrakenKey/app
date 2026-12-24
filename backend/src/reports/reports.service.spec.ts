@@ -151,6 +151,15 @@ describe('ReportsService', () => {
       });
     });
 
+    it('leaves no report behind when the scan cannot be queued', async () => {
+      queue.add.mockRejectedValue(new Error('redis down'));
+      await expect(
+        service.create(USER, { hosts: ['a.example.com'] }),
+      ).rejects.toThrow('redis down');
+      expect(reportRepo.delete).toHaveBeenCalledWith({ id: saved.report!.id });
+      expect(funnel.record).not.toHaveBeenCalled();
+    });
+
     it('rejects invalid and private hosts with every reason', async () => {
       const err = await service
         .create(USER, { hosts: ['ok.example.com', '192.168.1.1', 'localhost'] })

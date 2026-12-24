@@ -94,6 +94,11 @@ export type TlsCrtResponse = TlsCrt & {
 const IDEMPOTENCY_TTL_SECONDS = 15 * 60;
 /** Placeholder stored while the original request is still being processed. */
 const IDEMPOTENCY_PENDING = '__pending__';
+/**
+ * How long the placeholder lasts (seconds): longer than any create request,
+ * but short, since it can't be removed when Redis goes away in between.
+ */
+const IDEMPOTENCY_PENDING_TTL_SECONDS = 60;
 
 /** Which plan limits apply to a request; see TlsService.enforceCertLimits. */
 interface CertLimitOptions {
@@ -255,7 +260,9 @@ export class TlsService {
           }),
         );
         // Queue background job for ACME issuance
-        await this.queueIssuance(savedCsr.id, inFlightSince);
+        await this.queueIssuance(savedCsr.id, inFlightSince, (request) =>
+          this.TlsCrtRepository.delete(request),
+        );
         return savedCsr;
       },
     );
@@ -413,7 +420,7 @@ export class TlsService {
         idemKey,
         IDEMPOTENCY_PENDING,
         'EX',
-        IDEMPOTENCY_TTL_SECONDS,
+        IDEMPOTENCY_PENDING_TTL_SECONDS,
         'NX',
       );
       if (claimed === 'OK') return null;
@@ -447,7 +454,7 @@ export class TlsService {
           idemKey,
           IDEMPOTENCY_PENDING,
           'EX',
-          IDEMPOTENCY_TTL_SECONDS,
+          IDEMPOTENCY_PENDING_TTL_SECONDS,
           'NX',
         );
         if (reclaimed !== 'OK') {
@@ -999,7 +1006,17 @@ export class TlsService {
     );
     if (result?.affected === 0) throw new ConflictException(opts.conflict);
 
-    await this.queueIssuance(cert.id, inFlightSince);
+    await this.queueIssuance(cert.id, inFlightSince, (request) =>
+      this.TlsCrtRepository.update(request, {
+        rawCsr: cert.rawCsr,
+        parsedCsr: cert.parsedCsr as QueryDeepPartialEntity<ParsedCsr>,
+        status: cert.status,
+        failureReason: cert.failureReason,
+        inFlightSince: cert.inFlightSince,
+        lastRenewalAttemptAt: cert.lastRenewalAttemptAt,
+        recoveryCount: cert.recoveryCount,
+      }),
+    );
 
     return { id: cert.id, status: CertStatus.PENDING, skipped: false };
   }
@@ -1132,7 +1149,13 @@ export class TlsService {
       }),
     );
 
-    await this.queueIssuance(cert.id, inFlightSince);
+    await this.queueIssuance(cert.id, inFlightSince, (request) =>
+      this.TlsCrtRepository.update(request, {
+        status: cert.status,
+        inFlightSince: cert.inFlightSince,
+        recoveryCount: cert.recoveryCount,
+      }),
+    );
 
     const response: RetryTlsCertResponse = {
       id: cert.id,
@@ -1166,13 +1189,46 @@ export class TlsService {
     };
   }
 
-  /** Queues an issuance job carrying the certificate's fencing token. */
-  private async queueIssuance(certId: number, inFlightSince: Date) {
+  /**
+   * Queues an issuance job carrying the certificate's fencing token.
+   *
+   * When Redis can't take the job, `undo` puts back what the request changed,
+   * so the caller gets an error and can simply try again. `undo` gets the
+   * conditions that hold while no job has touched the certificate: Redis may
+   * have added the job without its answer getting here. If a worker already
+   * has it, the request went through after all; if it comes later, the worker
+   * drops it, because its token no longer matches.
+   */
+  private async queueIssuance(
+    certId: number,
+    inFlightSince: Date,
+    undo: (
+      request: FindOptionsWhere<TlsCrt>,
+    ) => Promise<{ affected?: number | null }>,
+  ): Promise<void> {
     const jobPayload: TlsCertJobPayload = {
       certId,
       inFlightSince: inFlightSince.getTime(),
     };
-    await this.tlsCertQueue.add('tlsCertIssuance', jobPayload, CERT_JOB_OPTS);
+    try {
+      await this.tlsCertQueue.add('tlsCertIssuance', jobPayload, CERT_JOB_OPTS);
+    } catch (err) {
+      let undone: { affected?: number | null };
+      try {
+        undone = await undo({
+          id: certId,
+          status: CertStatus.PENDING,
+          inFlightSince,
+        });
+      } catch (undoErr) {
+        // recoverStuck() marks it failed later
+        this.logger.error(
+          `Could not undo the request for cert #${certId} after queuing it failed: ${undoErr instanceof Error ? undoErr.message : String(undoErr)}`,
+        );
+        throw err;
+      }
+      if (undone.affected !== 0) throw err;
+    }
   }
 
   // --- Internal System Methods (No User Check) ---

@@ -325,11 +325,14 @@ describe('API key checks on a request', () => {
     }
   });
 
-  it('keeps working without a lockout while Redis is down', async () => {
+  it('keeps working, with the same lockout, while Redis is down', async () => {
     redis.down = true;
-    for (let i = 0; i < THRESHOLD + 2; i++) {
+    expect((await get('198.51.100.6', `Bearer ${VALID_KEY}`)).status).toBe(200);
+    for (let i = 0; i < THRESHOLD; i++) {
       expect((await get('198.51.100.6', unknownKey())).status).toBe(401);
     }
-    expect((await get('198.51.100.6', `Bearer ${VALID_KEY}`)).status).toBe(200);
+    expect((await get('198.51.100.6', unknownKey())).status).toBe(429);
+    // Other addresses are not affected
+    expect((await get('198.51.100.7', `Bearer ${VALID_KEY}`)).status).toBe(200);
   });
 });

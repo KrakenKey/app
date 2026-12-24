@@ -99,6 +99,7 @@ All errors follow a consistent JSON format:
 | 422 | Validation errors (detailed) |
 | 429 | Rate limit exceeded |
 | 500 | Internal server error |
+| 503 | Temporarily unavailable, for example during a database outage. Nothing is wrong with the request or its credentials: send it again after the seconds in `Retry-After` |
 
 ---
 

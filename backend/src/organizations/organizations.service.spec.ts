@@ -72,6 +72,7 @@ describe('OrganizationsService', () => {
       convertToOrgSubscription: jest.fn(),
       getSubscription: jest.fn(),
       queueDissolution: jest.fn(),
+      assertCanQueueDissolution: jest.fn(),
       expireOpenCheckouts: jest.fn().mockResolvedValue(undefined),
     };
 
@@ -1094,6 +1095,22 @@ describe('OrganizationsService', () => {
       await service.delete(orgId, ownerId);
 
       expect(mockBillingService.queueDissolution).toHaveBeenCalledWith(orgId);
+    });
+
+    it('changes nothing while the dissolution cannot be queued', async () => {
+      mockUserRepo.findOne.mockResolvedValueOnce({
+        id: ownerId,
+        organizationId: orgId,
+        role: 'owner',
+      });
+      mockBillingService.assertCanQueueDissolution.mockRejectedValueOnce(
+        new Error('redis down'),
+      );
+
+      await expect(service.delete(orgId, ownerId)).rejects.toThrow(
+        'redis down',
+      );
+      expect(mockBillingService.queueDissolution).not.toHaveBeenCalled();
     });
 
     it('should throw if caller is not the owner', async () => {

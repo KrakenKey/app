@@ -1,35 +1,36 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnApplicationShutdown } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   HealthIndicatorResult,
   HealthIndicatorService,
 } from '@nestjs/terminus';
-import Redis from 'ioredis';
+import type Redis from 'ioredis';
+import { createRedis } from '../common/redis/redis-client';
 
 @Injectable()
-export class RedisHealthIndicator {
+export class RedisHealthIndicator implements OnApplicationShutdown {
+  /** Kept open, so that the check fails at once while Redis is down. */
+  private readonly redis: Redis;
+
   constructor(
-    private readonly config: ConfigService,
+    config: ConfigService,
     private readonly healthIndicatorService: HealthIndicatorService,
-  ) {}
+  ) {
+    this.redis = createRedis(config);
+  }
 
   async isHealthy(key: string): Promise<HealthIndicatorResult> {
     const indicator = this.healthIndicatorService.check(key);
-    const redis = new Redis({
-      host: this.config.get<string>('KK_BULLMQ_HOST', 'localhost'),
-      port: parseInt(this.config.get('KK_BULLMQ_PORT', '6379')),
-      password: this.config.get<string>('KK_BULLMQ_PASSWORD', '') || undefined,
-      connectTimeout: 3000,
-      lazyConnect: true,
-    });
     try {
-      await redis.connect();
-      await redis.ping();
+      await this.redis.ping();
       return indicator.up();
-    } catch (err) {
-      return indicator.down({ message: (err as Error).message });
-    } finally {
-      redis.disconnect();
+    } catch {
+      // The reason can hold an internal address; it is in the log
+      return indicator.down({ message: 'Redis is unavailable' });
     }
+  }
+
+  onApplicationShutdown() {
+    this.redis.disconnect();
   }
 }

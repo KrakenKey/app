@@ -9,6 +9,7 @@ import {
 import { STATUS_CODES } from 'http';
 import { Request, Response } from 'express';
 import { QueryFailedError } from 'typeorm';
+import { isOutageError, OUTAGE_RETRY_AFTER_SECONDS } from '../common/outage';
 import {
   CONNECTOR_KEY_ALGORITHM_NOT_ALLOWED,
   type ApiErrorResponse,
@@ -121,6 +122,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const request = ctx.getRequest<Request>();
 
     // Determine status code
+    // Postgres or Redis can't be reached: temporary, unlike a bug of ours
+    const outage = isOutageError(exception);
     const malformedId = isMalformedIdInUrl(exception, request);
     const clientError = malformedId
       ? HttpStatus.BAD_REQUEST
@@ -128,7 +131,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const status =
       exception instanceof HttpException
         ? exception.getStatus()
-        : (clientError ?? HttpStatus.INTERNAL_SERVER_ERROR);
+        : outage
+          ? HttpStatus.SERVICE_UNAVAILABLE
+          : (clientError ?? HttpStatus.INTERNAL_SERVER_ERROR);
 
     // Extract error message
     let message: string | string[] = 'Internal server error';
@@ -155,6 +160,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
           codeFields = pickKeyAlgorithmFields(responseObj);
         }
       }
+    } else if (outage) {
+      message = 'The service is temporarily unavailable. Try again shortly.';
     } else if (malformedId) {
       message = 'The id in the URL is not valid';
     } else if (clientError !== null) {
@@ -164,7 +171,12 @@ export class HttpExceptionFilter implements ExceptionFilter {
     // upstream service's answer, so it is only logged.
 
     // Log the error (useful for debugging)
-    if (status >= 500) {
+    if (outage) {
+      // One line: during an outage every request ends here
+      this.logger.error(
+        `${request.method} ${request.url} - ${status} - ${(exception as Error).message}`,
+      );
+    } else if (status >= 500) {
       this.logger.error(
         `${request.method} ${request.url}`,
         exception instanceof Error ? exception.stack : exception,
@@ -173,6 +185,14 @@ export class HttpExceptionFilter implements ExceptionFilter {
       this.logger.warn(
         `${request.method} ${request.url} - ${status} - ${message}`,
       );
+    }
+
+    // Every 503 of ours is temporary. Clients honor Retry-After on it.
+    if (
+      status === HttpStatus.SERVICE_UNAVAILABLE.valueOf() &&
+      !response.getHeader('Retry-After')
+    ) {
+      response.setHeader('Retry-After', OUTAGE_RETRY_AFTER_SECONDS);
     }
 
     // Send consistent error response

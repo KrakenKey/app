@@ -79,6 +79,7 @@ describeWithPostgres('organization changes on Postgres', () => {
     };
     alerts = { emit: jest.fn() };
     const queue = {
+      getJobCounts: () => Promise.resolve({ active: 0 }),
       getJob: (id: string) => {
         const job = jobs.get(id);
         return Promise.resolve(

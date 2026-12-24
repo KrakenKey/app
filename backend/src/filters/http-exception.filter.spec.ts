@@ -1,4 +1,9 @@
-import { HttpException, HttpStatus, BadRequestException } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  BadRequestException,
+  Logger,
+} from '@nestjs/common';
 import { QueryFailedError } from 'typeorm';
 import { HttpExceptionFilter } from './http-exception.filter';
 
@@ -14,6 +19,8 @@ describe('HttpExceptionFilter', () => {
     mockResponse = {
       status: jest.fn().mockReturnThis(),
       json: jest.fn(),
+      getHeader: jest.fn(),
+      setHeader: jest.fn(),
     };
     mockRequest = {
       method: 'GET',
@@ -41,6 +48,63 @@ describe('HttpExceptionFilter', () => {
         path: '/test',
       }),
     );
+  });
+
+  describe('outages', () => {
+    const terminated = new Error('Connection terminated unexpectedly');
+
+    it('answers 503 with Retry-After and no internals', () => {
+      const refused = Object.assign(
+        new Error('connect ECONNREFUSED 10.0.0.5:5432'),
+        { code: 'ECONNREFUSED', syscall: 'connect' },
+      );
+      filter.catch(refused, mockHost);
+
+      expect(mockResponse.status).toHaveBeenCalledWith(503);
+      expect(mockResponse.setHeader).toHaveBeenCalledWith('Retry-After', 5);
+      expect(mockResponse.json).toHaveBeenCalledWith({
+        statusCode: 503,
+        message: 'The service is temporarily unavailable. Try again shortly.',
+        error: 'Service Unavailable',
+        timestamp: expect.any(String),
+        path: '/test',
+      });
+    });
+
+    it('covers a query that was cut off', () => {
+      filter.catch(new QueryFailedError('SELECT 1', [], terminated), mockHost);
+      expect(mockResponse.status).toHaveBeenCalledWith(503);
+    });
+
+    it('logs one line without a stack', () => {
+      const error = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      filter.catch(terminated, mockHost);
+      expect(error.mock.calls).toEqual([
+        ['GET /test - 503 - Connection terminated unexpectedly'],
+      ]);
+      error.mockRestore();
+    });
+
+    it('keeps a query error a 500', () => {
+      const syntax = Object.assign(new Error('syntax error'), {
+        code: '42601',
+      });
+      filter.catch(new QueryFailedError('SELEC', [], syntax), mockHost);
+      expect(mockResponse.status).toHaveBeenCalledWith(500);
+      expect(mockResponse.setHeader).not.toHaveBeenCalled();
+    });
+
+    it('adds Retry-After to any 503, but keeps one that is set', () => {
+      const unavailable = new HttpException('Unavailable', 503);
+      filter.catch(unavailable, mockHost);
+      expect(mockResponse.setHeader).toHaveBeenCalledTimes(1);
+
+      mockResponse.getHeader.mockReturnValue('30');
+      filter.catch(unavailable, mockHost);
+      expect(mockResponse.setHeader).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('labels a string-message 429 as Too Many Requests', () => {

@@ -52,7 +52,7 @@ describe('ApiKeySecurityService', () => {
       expect(mockRedis.exists).not.toHaveBeenCalled();
     });
 
-    it('fails open on Redis errors', async () => {
+    it('locks nobody out because of a Redis error', async () => {
       mockRedis.exists.mockRejectedValue(new Error('down'));
       expect(await service.isLockedOut('1.2.3.4')).toBe(false);
     });
@@ -109,9 +109,19 @@ describe('ApiKeySecurityService', () => {
       );
     });
 
-    it('swallows Redis errors (fail open)', async () => {
+    it('counts in memory while Redis is down', async () => {
       mockRedis.incr.mockRejectedValue(new Error('down'));
-      await expect(service.recordFailure('1.2.3.4')).resolves.toBeUndefined();
+      mockRedis.exists.mockRejectedValue(new Error('down'));
+      for (let i = 0; i < 9; i++) await service.recordFailure('1.2.3.4');
+      expect(await service.isLockedOut('1.2.3.4')).toBe(false);
+
+      await service.recordFailure('1.2.3.4');
+      expect(await service.isLockedOut('1.2.3.4')).toBe(true);
+      expect(await service.isLockedOut('1.2.3.5')).toBe(false);
+
+      // The lockout stays when Redis is back
+      mockRedis.exists.mockResolvedValue(0);
+      expect(await service.isLockedOut('1.2.3.4')).toBe(true);
     });
   });
 

@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { BullModule } from '@nestjs/bullmq';
+import { registerQueue } from '../common/redis/fail-fast-queue';
 import { Subscription } from './entities/subscription.entity';
 import { User } from '../users/entities/user.entity';
 import { Organization } from '../organizations/entities/organization.entity';
@@ -39,7 +39,7 @@ import { GithubOidcTrust } from '../auth/entities/github-oidc-trust.entity';
       NotificationChannel,
       GithubOidcTrust,
     ]),
-    BullModule.registerQueue({
+    registerQueue({
       name: 'orgDissolution',
     }),
   ],

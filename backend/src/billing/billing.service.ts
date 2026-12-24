@@ -24,6 +24,7 @@ import {
   findConnectorAccessLoss,
 } from '../connectors/connector-access-loss';
 import { removeSharedProbeAssignments } from '../endpoints/shared-probe-assignments';
+import { assertQueueAvailable } from '../common/redis/fail-fast-queue';
 import { moveDomainsToOwner } from './dissolution/move-domains';
 import type { OrgDissolutionJobPayload } from './processors/org-dissolution.processor';
 import { EmailService } from '../notifications/email.service';
@@ -1072,6 +1073,11 @@ export class BillingService {
   // Org Dissolution (triggered by downgrade below team or sub deletion)
   // ---------------------------------------------------------------------------
 
+  /** Throws while a dissolution can't be queued, before anything changes. */
+  async assertCanQueueDissolution(): Promise<void> {
+    await assertQueueAvailable(this.dissolutionQueue);
+  }
+
   /**
    * Queues an org dissolution job. Used by webhook handlers and org deletion.
    * The job handles resource transfer, member cleanup, and org deletion.
@@ -1080,13 +1086,15 @@ export class BillingService {
    * waiting or running, `cancelSubscription` included. So a caller whose
    * subscription has ended resets the row first: what the job does with the
    * plan then follows from the row, whichever job runs.
+   *
+   * If the job can't be queued this throws, and DissolutionRecoveryService
+   * queues it later, since the organization is already marked.
    */
   async queueDissolution(
     organizationId: string,
     cancelSubscription = false,
   ): Promise<void> {
-    // Mark org as dissolving to block further operations
-    await this.orgRepository.update(organizationId, { status: 'dissolving' });
+    await this.markDissolving(organizationId);
 
     // BullMQ ignores add() for a jobId that already exists, so a failed
     // earlier attempt would silently block every retry for this org.
@@ -1110,6 +1118,11 @@ export class BillingService {
       },
     );
     this.logger.log(`Queued org dissolution job: org=${organizationId}`);
+  }
+
+  /** Blocks further operations, and leaves a record that a job must follow. */
+  private async markDissolving(organizationId: string): Promise<void> {
+    await this.orgRepository.update(organizationId, { status: 'dissolving' });
   }
 
   /**
@@ -1762,6 +1775,16 @@ export class BillingService {
       sub.plan = LEGACY_PLAN_ALIASES[sub.plan] ?? sub.plan;
     }
 
+    // Downgraded to a plan that can't back an organization. Marked before the
+    // new plan is saved: if this stops in between, Stripe sends the event
+    // again, and then only the old plan still says it is a downgrade.
+    const dissolves =
+      sub.organizationId &&
+      ORG_ELIGIBLE_PLANS.has(previousPlan) &&
+      !ORG_ELIGIBLE_PLANS.has(normalizePlan(sub.plan))
+        ? sub.organizationId
+        : null;
+    if (dissolves) await this.markDissolving(dissolves);
     await this.subscriptionRepository.save(sub);
 
     const ownerLabel = sub.organizationId
@@ -1772,16 +1795,11 @@ export class BillingService {
     );
     if (graceStarted) await this.notifyPaymentFailed(sub);
 
-    // Detect a downgrade to a plan that can't back an organization
-    if (
-      sub.organizationId &&
-      ORG_ELIGIBLE_PLANS.has(previousPlan) &&
-      !ORG_ELIGIBLE_PLANS.has(normalizePlan(sub.plan))
-    ) {
+    if (dissolves) {
       this.logger.warn(
-        `Org subscription downgraded below an organization plan: org=${sub.organizationId} ${previousPlan} -> ${sub.plan}`,
+        `Org subscription downgraded below an organization plan: org=${dissolves} ${previousPlan} -> ${sub.plan}`,
       );
-      await this.queueDissolution(sub.organizationId);
+      await this.queueDissolution(dissolves);
     }
   }
 
@@ -1792,6 +1810,10 @@ export class BillingService {
       where: { stripeSubscriptionId: stripeSub.id },
     });
     if (!sub) return;
+
+    // Before the row changes: Stripe sends the event again if this stops in
+    // between, and by then the row no longer has the subscription's id.
+    if (sub.organizationId) await this.markDissolving(sub.organizationId);
 
     // The plan ends here, also for an organization: its limits must not wait
     // for the dissolution job. Only these columns are written, so a job that

@@ -8,6 +8,7 @@ import { Reflector } from '@nestjs/core';
 import { AuthGuard } from '@nestjs/passport';
 import { Logger } from '@nestjs/common';
 import { MetricsService } from '../../metrics/metrics.service';
+import { isOutageError } from '../../common/outage';
 import { bearerToken } from '../bearer-token';
 import { SESSION_ONLY_KEY } from '../decorators/session-only.decorator';
 import { assertApiKeyScope } from '../decorators/require-scope.decorator';
@@ -27,7 +28,8 @@ export class JwtOrApiKeyGuard extends AuthGuard(['jwt', 'api-key']) {
     try {
       result = (await super.canActivate(context)) as boolean;
     } catch (e) {
-      Logger.error('Authentication guard failed', e);
+      // The exception filter logs an outage, in one line
+      if (!isOutageError(e)) Logger.error('Authentication guard failed', e);
       this.metricsService.authTotal.inc({
         method: guessMethod(req),
         status: 'failed',
@@ -67,7 +69,7 @@ export class JwtOrApiKeyGuard extends AuthGuard(['jwt', 'api-key']) {
     context: ExecutionContext,
     status?: any,
   ) {
-    if (err || !user) {
+    if ((err || !user) && !isOutageError(err)) {
       const req = context.switchToHttp().getRequest();
       Logger.warn(`Authentication failed for ${req.url}`);
     }
