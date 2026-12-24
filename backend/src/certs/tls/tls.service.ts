@@ -60,6 +60,7 @@ import {
 import { certDnsNames, nameCovered } from '../../auth/api-key-restrictions';
 import {
   certDisplayName,
+  certNames,
   normalizeRequestedNames,
   normalizedNames,
   sameNames,
@@ -119,6 +120,12 @@ const LIVE_JOB_STATES: JobType[] = [
   'paused',
   'waiting-children',
 ];
+
+/**
+ * How many of an account's jobs may run at once, over all API processes.
+ * Below ISSUANCE_CONCURRENCY, so one account can't take every worker slot.
+ */
+export const MAX_RUNNING_PER_ACCOUNT = 2;
 
 /** BullMQ options for issuance and renewal jobs. */
 const CERT_JOB_OPTS = {
@@ -1079,6 +1086,66 @@ export class TlsService {
 
   /**
    * @internal
+   * For the worker: why a job that was just picked up should give its slot
+   * back and run later, or null when it may run now. It waits for the jobs
+   * that became active before it, in any API process:
+   * - one for a certificate with a name in common. The CA gives orders for
+   *   the same names one shared order, so two at once would remove each
+   *   other's challenge value and finalize the same order twice. Run one
+   *   after the other, the later one also finds the shared names already
+   *   validated;
+   * - MAX_RUNNING_PER_ACCOUNT of the same account (organization or user).
+   *
+   * Only earlier jobs count, so the first active job always runs and no two
+   * jobs can wait for each other. Redis keeps the active list in the order
+   * the jobs were picked up. If it can't be read, the job runs.
+   */
+  async reasonToWait(jobId: string, certId: number): Promise<string | null> {
+    try {
+      const active = (
+        await withTimeout(
+          this.tlsCertQueue.getJobs(['active'], 0, -1, true),
+          QUEUE_ADD_TIMEOUT_MS,
+          'Listing active jobs',
+        )
+      ).filter((j): j is NonNullable<typeof j> => !!j);
+      const position = active.findIndex((j) => j.id === jobId);
+      if (position <= 0) return null;
+      const earlier = active
+        .slice(0, position)
+        .map((j) => (j.data as TlsCertJobPayload).certId);
+
+      const certs = await this.TlsCrtRepository.find({
+        where: { id: In([certId, ...earlier]) },
+        relations: { user: true },
+      });
+      const byId = new Map(certs.map((c) => [c.id, c]));
+      const cert = byId.get(certId);
+      if (!cert) return null;
+      const names = new Set(normalizedNames(certNames(cert)));
+
+      let running = 0;
+      for (const id of earlier) {
+        const other = byId.get(id);
+        if (!other) continue;
+        if (normalizedNames(certNames(other)).some((n) => names.has(n))) {
+          return `certificate #${id} has a name in common and is being issued`;
+        }
+        if (accountKey(other) === accountKey(cert)) running++;
+      }
+      return running >= MAX_RUNNING_PER_ACCOUNT
+        ? `the account already has ${running} requests running`
+        : null;
+    } catch (err) {
+      this.logger.warn(
+        `Could not check the running jobs before cert #${certId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * @internal
    * For the worker: moves a certificate into processing (issuing, or
    * renewing), but only while it is in the state the job was queued for
    * and, for jobs that carry one, with the same inFlightSince token.
@@ -1795,6 +1862,13 @@ export class TlsService {
       },
     });
   }
+}
+
+/** The account a certificate counts for: the owner's organization, or the owner. */
+function accountKey(cert: TlsCrt): string {
+  return cert.user?.organizationId
+    ? `org:${cert.user.organizationId}`
+    : `user:${cert.userId}`;
 }
 
 /**

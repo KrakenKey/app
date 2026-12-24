@@ -126,6 +126,7 @@ openssl req -new -key domain.key -out domain.csr \
 | Key types | RSA (min 2048-bit, recommended 4096) or ECDSA (P-256, P-384) |
 | Signature | CSR must be self-signed with the corresponding private key |
 | Max size | 10,000 characters |
+| Names | At most 100 (CN + SANs), Let's Encrypt's own limit per certificate |
 | Subject | At most one Common Name (CN) |
 | Extensions | At most one extension request, no extension repeated, and subjectAltName entries must be DNS names (no IP addresses, emails or URIs) |
 | Domains | All domains in the CSR (CN + SANs) must be verified in your account, when the certificate is requested and again on every issuance, renewal and retry |
@@ -191,7 +192,7 @@ The BullMQ job processor handles issuance asynchronously:
 ```
 ┌──────────────┐     ┌──────────────┐     ┌──────────────────┐
 │  Check CNAME │────▶│  Create ACME │────▶│  Create DNS      │
-│  Delegation  │     │    Order     │     │  TXT Record      │
+│  Delegation  │     │    Order     │     │  TXT Records     │
 └──────────────┘     └──────────────┘     └────────┬─────────┘
                                                    │
                                           15 attempts × 10s
@@ -199,7 +200,7 @@ The BullMQ job processor handles issuance asynchronously:
                                                    ▼
 ┌──────────────┐     ┌──────────────┐     ┌──────────────────┐
 │  Finalize    │◄────│  Complete    │◄────│  Wait for DNS    │
-│    Order     │     │  Challenge   │     │  Propagation     │
+│    Order     │     │  Challenges  │     │  Propagation     │
 └──────┬───────┘     └──────────────┘     └──────────────────┘
        │
        ▼
@@ -218,18 +219,33 @@ The BullMQ job processor handles issuance asynchronously:
 
 1. **Challenge delegation checked** for every domain in the CSR, before any order is created (see [Challenge delegation precheck](#challenge-delegation-precheck) below)
 2. **ACME order created** with Let's Encrypt for all domains in the CSR
-3. **For each domain**, a TXT record is created:
+3. **A TXT record is created for every domain** the CA hasn't already validated, all of them before the next step:
    - Record name: `_acme-challenge.{domain}` (dots flattened to dashes in the hostname)
    - Record value: ACME challenge token
    - TTL: 60 seconds
    - Zone: The configured `KK_ACME_AUTH_ZONE_DOMAIN`
-4. **DNS propagation polling**: Up to 15 attempts at 10-second intervals
-5. **Challenge completed** with the ACME server
+4. **DNS propagation polling**: Up to 15 attempts at 10-second intervals, until every record is visible, then one 30-second cooldown for the whole order
+5. **Challenges completed** with the ACME server, then their results are awaited
 6. **Order finalized** with the original CSR
 7. **Certificate PEM** retrieved and stored
 8. **DNS TXT records cleaned up**: each challenge removes only its own value, so other orders publishing at the same record keep theirs
 
 A value whose order never cleaned it up (the worker died mid-order, for example during a redeploy, or the cleanup failed) is removed by `ChallengeRecordSweeperService`, hourly at :50. It removes values in the auth zone that look like a key authorization (43 base64url characters), are at least an hour old (Cloudflare's `created_on`; on Route53, which keeps no creation time, the first run that saw the value, stored in `acme_challenge_txt_seen`) and are not at the record of a certificate that is `pending`, `issuing` or a started `renewing`. It cleans at most 100 records a run. Removal goes through the DNS strategy, so on Route53 it is the same compare-and-swap batch an order uses.
+
+So a certificate with many names takes about as long as one with a single name.
+
+### Requests Running at Once
+
+Each API process runs five jobs at a time (`ISSUANCE_CONCURRENCY`). A job takes about a minute and spends nearly all of it waiting for DNS and the CA. The number follows from Let's Encrypt's limit on new orders for KrakenKey's one ACME account (300 per 3 hours, refilled at 100 an hour; renewals that name the certificate they replace are exempt), not from CPU or memory.
+
+A job that has just been picked up gives its slot back, and is looked at again 10 seconds later, while a job picked up before it (in any API process)
+
+- is for a certificate with a name in common. The CA answers two orders for the same names with one shared order, so running both would make them remove each other's TXT value; or
+- is one of two already running for the same account, organizations counted as one (`MAX_RUNNING_PER_ACCOUNT`), so one account with many requests can't take every slot.
+
+Waiting this way uses none of the job's attempts, and the certificate stays `pending` or `renewing`.
+
+When the CA answers a request with a rate limit, the job waits up to two minutes for it to clear. A longer limit, such as too many certificates for the same names, fails the job at once with the CA's message.
 
 ### Challenge delegation precheck
 

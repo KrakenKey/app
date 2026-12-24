@@ -48,11 +48,11 @@ const IN_FLIGHT: CertStatus[] = [
  * - not at the record of a certificate that is in flight (pending, issuing
  *   or a started renewal), whose order could still need it.
  *
- * Both of the last two are needed. A live order usually needs only the
- * value of the challenge it is working on, published a few minutes
- * earlier, but the CA can hand a retry the same pending order again, which
- * needs the same, by then old, value. So age alone proves nothing, and the
- * in-flight check is repeated right before each removal.
+ * Both of the last two are needed. A live order publishes the values of all
+ * its names at once and needs them until the CA has checked them, normally
+ * within a few minutes. But the CA can hand a retry the same pending order
+ * again, which needs the same, by then old, values. So age alone proves
+ * nothing, and the in-flight check is repeated right before each removal.
  *
  * Removal goes through the provider, so on Route53 it is the same
  * compare-and-swap batch an order uses, and a value an order adds to the

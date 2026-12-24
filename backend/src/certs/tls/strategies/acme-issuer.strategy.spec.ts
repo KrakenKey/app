@@ -462,6 +462,138 @@ describe('AcmeIssuerStrategy', () => {
       expect(mockDnsProvider.createRecord).toHaveBeenCalledTimes(2);
     });
 
+    describe('with several names', () => {
+      const NAMES = Array.from({ length: 30 }, (_, i) => `h${i}.example.com`);
+      const valueFor = (i: number) => `v${String(i).padStart(42, '0')}`;
+      const authzs = () =>
+        NAMES.map((value, i) => ({
+          identifier: { value },
+          status: 'pending',
+          challenges: [{ type: 'dns-01', url: `https://acme/chall/${i}`, i }],
+        }));
+      let published: Set<string>;
+      const events: string[] = [];
+
+      beforeEach(() => {
+        events.length = 0;
+        published = new Set();
+        jest
+          .spyOn(acme.crypto, 'readCsrDomains')
+          .mockReturnValue({ commonName: NAMES[0], altNames: NAMES });
+        mockClient.getAuthorizations.mockResolvedValue(authzs());
+        mockClient.getChallengeKeyAuthorization.mockImplementation(
+          (c: { i: number }) => Promise.resolve(valueFor(c.i)),
+        );
+        mockDnsProvider.createRecord.mockImplementation((_, value) => {
+          events.push('publish');
+          published.add(value);
+          return Promise.resolve();
+        });
+        mockClient.completeChallenge.mockImplementation(() => {
+          events.push('complete');
+          return Promise.resolve({});
+        });
+        mockResolveTxt.mockImplementation(() =>
+          Promise.resolve([[...published]]),
+        );
+      });
+
+      it('publishes every value first and waits once for all of them', async () => {
+        const promise = strategy.issue(FAKE_CSR_PEM, NAMES, mockDnsProvider);
+        // One cooldown, not one per name
+        await jest.advanceTimersByTimeAsync(30_000);
+        await expect(promise).resolves.toBe(FAKE_CERT_PEM);
+
+        expect(events).toEqual([
+          ...NAMES.map(() => 'publish'),
+          ...NAMES.map(() => 'complete'),
+        ]);
+        expect(mockDnsProvider.removeRecord).toHaveBeenCalledTimes(30);
+      });
+
+      it('looks up again only the values that are still missing', async () => {
+        let late = false;
+        mockResolveTxt.mockImplementation((target: string) =>
+          target.startsWith('h7-') && !late
+            ? Promise.reject(dnsError('ENOTFOUND'))
+            : Promise.resolve([[...published]]),
+        );
+        const promise = strategy.issue(FAKE_CSR_PEM, NAMES, mockDnsProvider);
+        await jest.advanceTimersByTimeAsync(5_000);
+        expect(mockClient.completeChallenge).not.toHaveBeenCalled();
+        late = true;
+        await jest.advanceTimersByTimeAsync(35_000);
+        await promise;
+
+        expect(mockResolveTxt).toHaveBeenCalledTimes(NAMES.length + 1);
+      });
+
+      it('names the records that never appeared, and completes nothing', async () => {
+        mockResolveTxt.mockResolvedValue([['something-else']]);
+        const promise = strategy
+          .issue(FAKE_CSR_PEM, NAMES, mockDnsProvider)
+          .catch((e) => e);
+        await jest.advanceTimersByTimeAsync(150_000);
+        const err = await promise;
+
+        expect(err.message).toBe(
+          'DNS propagation failed for h0-example-com.auth.example.com, h1-example-com.auth.example.com, h2-example-com.auth.example.com, h3-example-com.auth.example.com, h4-example-com.auth.example.com and 25 more',
+        );
+        expect(mockClient.completeChallenge).not.toHaveBeenCalled();
+        expect(mockDnsProvider.removeRecord).toHaveBeenCalledTimes(30);
+      });
+
+      it('removes what it published when publishing fails part way', async () => {
+        mockDnsProvider.createRecord.mockImplementation((name) =>
+          name.includes('h2.')
+            ? Promise.reject(new Error('timeout'))
+            : Promise.resolve(),
+        );
+        await expect(
+          strategy.issue(FAKE_CSR_PEM, NAMES, mockDnsProvider),
+        ).rejects.toThrow('timeout');
+
+        // Including the one that failed: it may have been created anyway
+        expect(
+          mockDnsProvider.removeRecord.mock.calls.map(([name]) => name),
+        ).toEqual(NAMES.slice(0, 3).map((name) => `_acme-challenge.${name}`));
+      });
+
+      it('skips names the CA has already validated', async () => {
+        mockClient.getAuthorizations.mockResolvedValue(
+          authzs().map((a) => ({ ...a, status: 'valid' })),
+        );
+        await expect(
+          strategy.issue(FAKE_CSR_PEM, NAMES, mockDnsProvider),
+        ).resolves.toBe(FAKE_CERT_PEM);
+        expect(mockDnsProvider.createRecord).not.toHaveBeenCalled();
+        expect(mockClient.finalizeOrder).toHaveBeenCalled();
+      });
+
+      it('publishes both values of a domain and its wildcard, which share a record', async () => {
+        const names = ['example.com', '*.example.com'];
+        jest
+          .spyOn(acme.crypto, 'readCsrDomains')
+          .mockReturnValue({ commonName: names[0], altNames: names });
+        // The CA names the base domain in a wildcard's authorization
+        mockClient.getAuthorizations.mockResolvedValue(
+          authzs()
+            .slice(0, 2)
+            .map((a) => ({ ...a, identifier: { value: 'example.com' } })),
+        );
+        const promise = strategy.issue(FAKE_CSR_PEM, names, mockDnsProvider);
+        await jest.advanceTimersByTimeAsync(30_000);
+        await promise;
+
+        const calls = [0, 1].map((i) => [
+          '_acme-challenge.example.com',
+          valueFor(i),
+        ]);
+        expect(mockDnsProvider.createRecord.mock.calls).toEqual(calls);
+        expect(mockDnsProvider.removeRecord.mock.calls).toEqual(calls);
+      });
+    });
+
     it('tolerates DNS cleanup failures', async () => {
       mockDnsProvider.removeRecord.mockRejectedValue(
         new Error('Cleanup failed'),

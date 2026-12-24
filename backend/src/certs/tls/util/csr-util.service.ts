@@ -1,5 +1,6 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
 import * as x509 from '@peculiar/x509';
+import { MAX_REQUESTED_NAMES } from '@krakenkey/shared';
 import type { ParsedCsr, ParsedCsrPublicKey } from '@krakenkey/shared';
 
 const SAN_OID = '2.5.29.17';
@@ -37,6 +38,12 @@ export class CsrUtilService {
       this.assertUnambiguous(csr);
 
       const dnsNames = this.getDnsNames(csr);
+      // The CA's own limit, so no certificate ever issued has more
+      if (dnsNames.length > MAX_REQUESTED_NAMES) {
+        throw new BadRequestException(
+          `CSR must contain at most ${MAX_REQUESTED_NAMES} names`,
+        );
+      }
 
       const algorithm = csr.publicKey.algorithm;
 

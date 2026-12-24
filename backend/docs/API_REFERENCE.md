@@ -426,6 +426,7 @@ Submit a Certificate Signing Request for issuance, or create a [pending certific
 
 **Validation:**
 - PEM format, max 10,000 characters
+- At most 100 names (CN + SANs), as for `names`; more returns `400` `CSR must contain at most 100 names`
 - CSR signature verified against embedded public key
 - RSA (min 2048-bit) or ECDSA (P-256, P-384)
 - All domains (CN + SANs) must be verified in the user's account
@@ -1633,7 +1634,7 @@ Rate limits are applied per IP address, per user, and per API key. Limits vary b
 - **Key types**: RSA (min 2048-bit, recommended 4096) or ECDSA (P-256, P-384)
 - **Signature**: Must be self-signed with the corresponding private key
 - **Domains**: CN and/or SANs — all must be verified in your account
-- **Max size**: 10,000 characters
+- **Max size**: 10,000 characters, at most 100 names
 - **Wildcards**: Supported (e.g. `*.example.com`) — requires base domain verification
 
 See [Certificate Flow](./CERTIFICATE_FLOW.md) for CSR generation examples.
