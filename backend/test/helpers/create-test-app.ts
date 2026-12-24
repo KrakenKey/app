@@ -10,7 +10,7 @@ import { DataSource } from 'typeorm';
 import { JwtOrApiKeyGuard } from '../../src/auth/guards/jwt-or-api-key.guard';
 import {
   BODY_PARSING_OPTIONS,
-  useConnectorBodyParser,
+  useReportBodyParser,
 } from '../../src/config/body-parsing';
 import { HttpExceptionFilter } from '../../src/filters/http-exception.filter';
 import { ApiKeyAccessService } from '../../src/auth/access/api-key-access.service';
@@ -122,7 +122,7 @@ export async function createTestApp(options: CreateTestAppOptions) {
 
   // Match production setup (src/main.ts)
   app.use(cookieParser());
-  useConnectorBodyParser(app);
+  useReportBodyParser(app);
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   app.useGlobalFilters(new HttpExceptionFilter());
 

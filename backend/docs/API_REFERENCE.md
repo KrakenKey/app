@@ -94,7 +94,7 @@ All errors follow a consistent JSON format:
 | 403 | Insufficient permissions (wrong role) |
 | 404 | Resource not found |
 | 409 | Conflict (duplicate resource) |
-| 413 | Request body too large (100 kB, or 2 MB for connector reports and config summaries) |
+| 413 | Request body too large (100 kB, or 2 MB for probe reports, connector reports and connector config summaries) |
 | 415 | Unsupported `Content-Encoding` or charset |
 | 422 | Validation errors (detailed) |
 | 429 | Rate limit exceeded |
