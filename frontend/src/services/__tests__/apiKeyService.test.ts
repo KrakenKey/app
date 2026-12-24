@@ -1,4 +1,4 @@
-import { http, HttpResponse } from 'msw';
+import { http, HttpResponse } from 'msw/http';
 import { server } from '../../test/mocks/server';
 import { API_URL } from '../api';
 import { createApiKey } from '../apiKeyService';

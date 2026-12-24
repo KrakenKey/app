@@ -14,7 +14,7 @@ if (typeof HTMLDialogElement !== 'undefined') {
 }
 
 // Start MSW server before all tests
-beforeAll(() => server.listen({ onUnhandledRequest: 'warn' }));
+beforeAll(() => server.listen({ onUnhandledFrame: 'warn' }));
 
 // Reset handlers and cleanup after each test
 afterEach(() => {

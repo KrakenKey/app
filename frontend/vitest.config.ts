@@ -7,6 +7,9 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'jsdom',
+    // The API's origin, see src/test/mocks: requests to another origin would
+    // each need a mocked CORS preflight
+    environmentOptions: { jsdom: { url: 'https://api-dev.krakenkey.io' } },
     exclude: ['e2e/**', 'node_modules/**'],
     setupFiles: ['./src/test/setup.ts'],
     coverage: {

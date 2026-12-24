@@ -6,7 +6,7 @@ import {
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
+import { http, HttpResponse } from 'msw/http';
 import { DEFAULT_ALERT_EVENTS } from '@krakenkey/shared';
 import type {
   CreateNotificationChannelResponse,
